@@ -6,7 +6,7 @@
 
 export const compressAvatarImage = (
   file,
-  { maxWidth = 400, maxHeight = 400, quality = 0.8 } = {}
+  { maxWidth = 400, quality = 0.8 } = {}
 ) => {
   return new Promise((resolve, reject) => {
     if (!file || !(file instanceof Blob)) {

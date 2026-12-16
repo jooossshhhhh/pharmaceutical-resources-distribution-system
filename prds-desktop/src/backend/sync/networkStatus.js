@@ -8,7 +8,6 @@ import { useEffect, useState } from "react";
 const PING_INTERVAL_MS = 20000; // 20 seconds
 const listeners = new Set();
 let isOnlineState = typeof navigator !== "undefined" ? navigator.onLine : true;
-let pingTimerId = null;
 
 const SUPABASE_URL = import.meta.env?.VITE_SUPABASE_URL;
 
@@ -68,7 +67,7 @@ if (typeof window !== "undefined") {
   });
 
   // Start periodic background check
-  pingTimerId = setInterval(() => {
+  setInterval(() => {
     verifyAndNotify();
   }, PING_INTERVAL_MS);
 }

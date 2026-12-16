@@ -4,13 +4,13 @@ import { formatReportDate } from "@shared/utils/reportUtils";
 
 export default function ReportHeader({
   facilities = [],
-  selectedFacilityId = "ALL",
+  selectedFacilityId = "",
   onSelectFacility,
   selectedDate = new Date(),
   reportScope = "daily",
   selectedPeriod = null,
   isBhw = false,
-  facilityName = "Vicente Mendiola Center for Health (City Health Office)",
+  facilityName = "City Health Office - City of Naga",
   onExportRis,
   onExportInventory,
   onExportDetailedInventory,
@@ -72,7 +72,6 @@ export default function ReportHeader({
               onChange={(e) => onSelectFacility(e.target.value)}
               className="appearance-none bg-[#F9FBFB] border border-[#CFDDE0] text-xs font-medium text-[#1B2B30] rounded-lg pl-3 pr-8 py-2 hover:border-[#34769B] focus:outline-none focus:ring-1 focus:ring-[#34769B] shadow-xs cursor-pointer transition-colors"
             >
-              <option value="ALL">All Health Centers</option>
               {facilities.map((f) => (
                 <option key={f.id} value={f.id}>
                   {f.facility_name}
@@ -179,7 +178,7 @@ export default function ReportHeader({
                   </>
                 )}
 
-                {/* 3. Daily Dispensing Slip (RIS) */}
+                {/* 3. Daily RIS Workbook Export */}
                 {canShowRis && (
                   <button
                     type="button"
@@ -192,10 +191,10 @@ export default function ReportHeader({
                     <FileSpreadsheet className="h-4 w-4 text-[#1F4E5A] shrink-0 mt-0.5" />
                     <div>
                       <div className="font-semibold text-[#1B2B30] group-hover:text-[#1F4E5A]">
-                        Daily Dispensing Slip (RIS)
+                        Daily RIS Report
                       </div>
                       <div className="text-[11px] text-[#5B7077] mt-0.5">
-                        2 Sheets: CHO clinic & Barangay Health Stations
+                        2 Sheets: CHO walk-in &amp; Barangay Health Centers
                       </div>
                     </div>
                   </button>

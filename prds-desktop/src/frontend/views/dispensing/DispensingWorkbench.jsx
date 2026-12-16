@@ -1,7 +1,8 @@
-import { useCallback, useContext, useEffect, useMemo, useState } from "react";
+import { useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { useLocation } from "react-router-dom";
 
 import AdminShell from "../../components/layout/AdminShell";
+import NotificationModal from "../../components/NotificationModal";
 import { ModalContainerContext } from "../../context/ModalContainerContext";
 import { useAuth } from "../../context/useAuth";
 import { logoutUser } from "@backend/services/auth/authService";
@@ -9,14 +10,16 @@ import { supabase } from "@backend/client/supabase";
 import { getSnapshot, saveSnapshot, STORAGE_KEYS } from "@backend/database/snapshotStore";
 import { getSqliteDb, isTauriEnvironment } from "@backend/database/sqliteClient";
 import { isChoFacility } from "@shared/utils/facilityUtils";
+import { createVisibilityCoalescedRefresher } from "@shared/utils/realtimeRefreshUtils";
 import {
   calculateAge,
+  formatDispensingPatientCategory,
   formatPatientCode,
   formatPatientName,
+  isPriorityPatientCategory,
 } from "@shared/utils/patientUtils";
 import {
   completeWalkInDispensing,
-  getClaimedPatientIds,
   getFacilityMedicineStockOverview,
   getLocalWalkInInventory,
   getPatientsMonthlyClaimOverview,
@@ -31,14 +34,18 @@ import {
   buildMedicineOptions,
   filterAndSortMedicineOptions,
   FOLLOW_UP_ACTIONS,
+  formatDispensingDate,
   formatDispensingDateTime,
   formatTransactionNumber,
   getCartLineError,
   getDispensingStepBlocker,
   getDefaultFollowUpDate,
   getFollowUpDisplay,
+  getLocalTodayIso,
   getMedicineFullLabel,
   getMedicineLabel,
+  getScopedSearchOverviewItems,
+  partitionPendingClaimItems,
 } from "@shared/utils/dispensingUtils";
 import {
   AlertTriangleIcon,
@@ -246,9 +253,7 @@ export default function DispensingWorkbench() {
   useEffect(() => {
     let active = true;
     const cached = getSnapshot(STORAGE_KEYS.FACILITIES, []);
-    if (cached && cached.length > 0) {
-      setFacilities(cached);
-    } else if (isTauriEnvironment()) {
+    if ((!cached || cached.length === 0) && isTauriEnvironment()) {
       getSqliteDb()
         .then((db) => db.select("SELECT * FROM facilities WHERE status = 'ACTIVE'"))
         .then((localFacs) => {
@@ -262,7 +267,7 @@ export default function DispensingWorkbench() {
 
     supabase
       .from("facilities")
-      .select("id, facility_name, facility_code, facility_type, status, address")
+      .select("id, facility_name, facility_code, facility_type, status, address, connectivity_mode")
       .eq("status", "ACTIVE")
       .then(({ data, error }) => {
         if (!error && data && active) {
@@ -298,26 +303,7 @@ export default function DispensingWorkbench() {
       (profile?.facility?.id && isChoFacility(profile.facility) ? profile.facility.id : null) ||
       "0b7e2eaa-1072-4fb1-8e14-d6fb46097aad"
     );
-  }, [profile?.facility_id, profile?.facility, choFacility?.id, isBhw]);
-
-  const currentFacility = useMemo(() => {
-    if (!isBhw) {
-      return (
-        choFacility ||
-        facilities.find((f) => isChoFacility(f)) || {
-          id: "0b7e2eaa-1072-4fb1-8e14-d6fb46097aad",
-          facility_name: "City Health Office - City of Naga",
-          facility_code: "CHO-NAGA",
-          facility_type: "CHO",
-        }
-      );
-    }
-    return (
-      profile?.facility ||
-      facilities.find((f) => f.id === profileFacilityId) ||
-      null
-    );
-  }, [isBhw, choFacility, facilities, profile?.facility, profileFacilityId]);
+  }, [profile, choFacility?.id, isBhw]);
 
   const isDispensingFromCho = useMemo(() => {
     if (isBhw) return false;
@@ -377,6 +363,8 @@ export default function DispensingWorkbench() {
   const [isFollowUpModalOpen, setIsFollowUpModalOpen] = useState(false);
   const [isUpdateFollowUpModalOpen, setIsUpdateFollowUpModalOpen] = useState(false);
   const [updateFollowUpPatientData, setUpdateFollowUpPatientData] = useState(null);
+  const [referralOverridePrompt, setReferralOverridePrompt] = useState(null);
+  const [followUpNotification, setFollowUpNotification] = useState(null);
 
   const [receipt, setReceipt] = useState(null);
   const [isSaving, setIsSaving] = useState(false);
@@ -384,14 +372,27 @@ export default function DispensingWorkbench() {
   const [otherPrograms, setOtherPrograms] = useState(() =>
     getSnapshot(STORAGE_KEYS.OTHER_PROGRAMS, [])
   );
+  const [cachedRequests, setCachedRequests] = useState(() =>
+    getSnapshot(STORAGE_KEYS.REQUESTS, [])
+  );
 
   useEffect(() => {
-    const handleProgramsChanged = () => {
+    const handleReservationSourceChanged = () => {
       setOtherPrograms(getSnapshot(STORAGE_KEYS.OTHER_PROGRAMS, []));
+      setCachedRequests(getSnapshot(STORAGE_KEYS.REQUESTS, []));
     };
-    window.addEventListener("prds:other-programs-changed", handleProgramsChanged);
-    return () => window.removeEventListener("prds:other-programs-changed", handleProgramsChanged);
-  }, []);
+    if (isViewActive) {
+      handleReservationSourceChanged();
+    }
+    window.addEventListener("prds:other-programs-changed", handleReservationSourceChanged);
+    window.addEventListener("prds:inventory-changed", handleReservationSourceChanged);
+    window.addEventListener("prds:requests-changed", handleReservationSourceChanged);
+    return () => {
+      window.removeEventListener("prds:other-programs-changed", handleReservationSourceChanged);
+      window.removeEventListener("prds:inventory-changed", handleReservationSourceChanged);
+      window.removeEventListener("prds:requests-changed", handleReservationSourceChanged);
+    };
+  }, [isViewActive]);
 
   const reservedStockByMedicine = useMemo(() => {
     if (!isDispensingFromCho) return new Map();
@@ -424,17 +425,39 @@ export default function DispensingWorkbench() {
         });
       }
     });
+
+    // Match PostgreSQL dispense_walk_in: also reserve unfulfilled PENDING BHW supply request items at CHO.
+    (cachedRequests || []).forEach((req) => {
+      if (!req || String(req.status || "").toUpperCase() !== "PENDING") return;
+      const fulfilledItemIds = new Set(
+        (Array.isArray(req.fulfillments) ? req.fulfillments : [])
+          .map((f) => f?.request_item_id)
+          .filter(Boolean)
+      );
+      (Array.isArray(req.items) ? req.items : []).forEach((item) => {
+        if (!item?.medicine_id) return;
+        if (item.id && fulfilledItemIds.has(item.id)) return;
+        const qty = Number(item.quantity || 0);
+        if (qty > 0) {
+          map.set(item.medicine_id, (map.get(item.medicine_id) || 0) + qty);
+        }
+      });
+    });
+
     return map;
-  }, [otherPrograms, isDispensingFromCho]);
+  }, [otherPrograms, cachedRequests, isDispensingFromCho]);
 
   const location = useLocation();
 
   useEffect(() => {
-    if (location.state?.prefillMedicineName) {
+    if (!location.state?.prefillMedicineName) return undefined;
+    const prefillMedicineName = location.state.prefillMedicineName;
+    window.history.replaceState({}, document.title);
+    const timer = window.setTimeout(() => {
       setActiveTab("DISPENSE");
-      setMedicineKeyword(location.state.prefillMedicineName);
-      window.history.replaceState({}, document.title);
-    }
+      setMedicineKeyword(prefillMedicineName);
+    }, 0);
+    return () => window.clearTimeout(timer);
   }, [location.state]);
 
   const currentDateTime = useMemo(
@@ -473,7 +496,9 @@ export default function DispensingWorkbench() {
         setInventoryRows(fastLocalRows);
         setIsLoadingInventory(false);
       }
-    } catch {}
+    } catch {
+      // Fast local SQLite read failed — fall through to network fetch.
+    }
 
     // Phase 2: Online + reconciled inventory refresh
     try {
@@ -506,31 +531,40 @@ export default function DispensingWorkbench() {
     }
   }, [profileFacilityId, isBhw, choFacility?.id]);
 
+  // Keep inventory fresh when arriving at the Medicines selection step or when KeepAlive route activates.
+  // Only refresh while this view is visible; hidden KeepAlive views must not reload on unrelated route changes.
   useEffect(() => {
-    const timerId = window.setTimeout(() => {
-      loadInventory();
-    }, 0);
-
-    return () => {
-      window.clearTimeout(timerId);
-    };
-  }, [loadInventory]);
-
-  // Keep inventory fresh when arriving at the Medicines selection step or when KeepAlive route activates
-  useEffect(() => {
-    if (wizardStep === 2 || isViewActive || location.pathname.startsWith("/dispensing")) {
-      loadInventory();
+    if (isViewActive) {
+      const timerId = window.setTimeout(() => {
+        loadInventory();
+      }, 0);
+      return () => window.clearTimeout(timerId);
     }
-  }, [wizardStep, isViewActive, location.pathname, activeTab, loadInventory]);
+    return undefined;
+  }, [wizardStep, isViewActive, activeTab, loadInventory]);
+
+  const inventoryRefresherRef = useRef(null);
+  const isViewActiveRef = useRef(isViewActive);
 
   // Sync with live inventory changes across facilities/modules
   useEffect(() => {
+    const refresher = createVisibilityCoalescedRefresher({
+      onRefresh: () => {
+        loadInventory();
+      },
+      delayMs: 350,
+    });
+    refresher.setActive(isViewActiveRef.current);
+    inventoryRefresherRef.current = refresher;
+
     const handleInventoryChange = () => {
-      loadInventory();
+      refresher.schedule();
     };
     window.addEventListener("prds:inventory-changed", handleInventoryChange);
     window.addEventListener("prds:inventory-updated-by-module", handleInventoryChange);
     window.addEventListener("prds:stock-returns-changed", handleInventoryChange);
+    window.addEventListener("prds:medicines-changed", handleInventoryChange);
+    window.addEventListener("prds:facilities-changed", handleInventoryChange);
 
     const channel = supabase
       .channel("dispensing-inventory-sync")
@@ -538,7 +572,7 @@ export default function DispensingWorkbench() {
         "postgres_changes",
         { event: "*", schema: "public", table: "inventory" },
         () => {
-          loadInventory();
+          refresher.schedule();
         }
       )
       .subscribe();
@@ -547,9 +581,20 @@ export default function DispensingWorkbench() {
       window.removeEventListener("prds:inventory-changed", handleInventoryChange);
       window.removeEventListener("prds:inventory-updated-by-module", handleInventoryChange);
       window.removeEventListener("prds:stock-returns-changed", handleInventoryChange);
+      window.removeEventListener("prds:medicines-changed", handleInventoryChange);
+      window.removeEventListener("prds:facilities-changed", handleInventoryChange);
       supabase.removeChannel(channel);
+      refresher.dispose();
+      if (inventoryRefresherRef.current === refresher) {
+        inventoryRefresherRef.current = null;
+      }
     };
   }, [loadInventory]);
+
+  useEffect(() => {
+    isViewActiveRef.current = isViewActive;
+    inventoryRefresherRef.current?.setActive(isViewActive);
+  }, [isViewActive]);
 
   const runPatientSearch = useCallback(async () => {
     const term = patientKeyword.trim();
@@ -695,24 +740,28 @@ export default function DispensingWorkbench() {
           opt.total_quantity,
         ])
       );
-      setCart((currentCart) => {
-        let changed = false;
-        const updated = currentCart.map((line) => {
-          if (!line.is_existing_claim) return line;
-          const stock = availableMap.get(line.medicine_id) || 0;
-          if (stock > 0 && (!line.quantity || line.quantity <= 1)) {
-            const desiredQty = Math.min(Number(line.remaining_quantity || 1), stock);
-            if (desiredQty !== line.quantity) {
-              changed = true;
-              return { ...line, quantity: desiredQty };
+      const timerId = window.setTimeout(() => {
+        setCart((currentCart) => {
+          let changed = false;
+          const updated = currentCart.map((line) => {
+            if (!line.is_existing_claim) return line;
+            const stock = availableMap.get(line.medicine_id) || 0;
+            if (stock > 0 && (!line.quantity || line.quantity <= 1)) {
+              const desiredQty = Math.min(Number(line.remaining_quantity || 1), stock);
+              if (desiredQty !== line.quantity) {
+                changed = true;
+                return { ...line, quantity: desiredQty };
+              }
             }
-          }
-          return line;
+            return line;
+          });
+          return changed ? updated : currentCart;
         });
-        return changed ? updated : currentCart;
-      });
+      }, 0);
+      return () => window.clearTimeout(timerId);
     }
-  }, [inventoryRows, reservedStockByMedicine]);
+    return undefined;
+  }, [cart.length, inventoryRows, reservedStockByMedicine]);
 
   const selectedClaimed = selectedPatient ? claimedIds.has(selectedPatient.id) : false;
 
@@ -787,43 +836,58 @@ export default function DispensingWorkbench() {
   const targetReferralFacilityId = defaultReferralFacility?.id;
 
   useEffect(() => {
-    if (wizardStep !== 3 || !targetReferralFacilityId || unreleasedMedicineIds.length === 0) {
-      setReferralStockRows([]);
-      setReferralStockError("");
-      setIsLoadingReferralStock(false);
-      return;
-    }
-
     let active = true;
 
-    setIsLoadingReferralStock(true);
-    getFacilityMedicineStockOverview({
-      facilityId: targetReferralFacilityId,
-      medicineIds: unreleasedMedicineIds,
-    })
-      .then((rows) => {
-        if (active) {
-          setReferralStockRows(rows);
-          setReferralStockError("");
-        }
+    if (
+      wizardStep !== 3 ||
+      !isDispensingFromCho ||
+      !targetReferralFacilityId ||
+      unreleasedMedicineIds.length === 0
+    ) {
+      const timerId = window.setTimeout(() => {
+        if (!active) return;
+        setReferralStockRows([]);
+        setReferralStockError("");
+        setIsLoadingReferralStock(false);
+      }, 0);
+      return () => {
+        active = false;
+        window.clearTimeout(timerId);
+      };
+    }
+
+    const timerId = window.setTimeout(() => {
+      if (!active) return;
+      setIsLoadingReferralStock(true);
+      getFacilityMedicineStockOverview({
+        facilityId: targetReferralFacilityId,
+        medicineIds: unreleasedMedicineIds,
       })
-      .catch((stockError) => {
-        if (active) {
-          setReferralStockRows([]);
-          setReferralStockError(
-            stockError.message ||
-              `Unable to load ${isDispensingFromCho ? "barangay" : "City Health Office"} stock.`
-          );
-        }
-      })
-      .finally(() => {
-        if (active) {
-          setIsLoadingReferralStock(false);
-        }
-      });
+        .then((rows) => {
+          if (active) {
+            setReferralStockRows(rows);
+            setReferralStockError("");
+          }
+        })
+        .catch((stockError) => {
+          if (active) {
+            setReferralStockRows([]);
+            setReferralStockError(
+              stockError.message ||
+                `Unable to load ${isDispensingFromCho ? "barangay" : "City Health Office"} stock.`
+            );
+          }
+        })
+        .finally(() => {
+          if (active) {
+            setIsLoadingReferralStock(false);
+          }
+        });
+    }, 0);
 
     return () => {
       active = false;
+      window.clearTimeout(timerId);
     };
   }, [unreleasedMedicineIds, targetReferralFacilityId, wizardStep, isDispensingFromCho]);
 
@@ -858,80 +922,85 @@ export default function DispensingWorkbench() {
       setActivePatientClaim(null);
       setCart([]);
       setPrescribedBy("");
+      setReferralOverridePrompt(null);
       return;
     }
 
     setSelectedPatient(patient);
     setActivePatientClaim(overview || null);
+    setReferralOverridePrompt(null);
 
     if (overview?.hasPartial) {
       const pendingItems = (overview.breakdown || []).filter((b) => !b.is_completed);
-      const targetId = String(profileFacilityId || "").toLowerCase();
-      const cachedMeds = getSnapshot(STORAGE_KEYS.MEDICINES, []);
-      const medMap = new Map((cachedMeds || []).map((m) => [m.id, m]));
-      const effectiveInv =
-        inventoryRows.length > 0
-          ? inventoryRows
-          : (getSnapshot(STORAGE_KEYS.INVENTORY, []) || [])
-              .filter((item) => {
-                if (!item.medicine_id) return false;
-                const rowFacId = String(item.facility_id || "").toLowerCase();
-                if (rowFacId === targetId) return true;
-                if (
-                  isDispensingFromCho &&
-                  (rowFacId === "0b7e2eaa-1072-4fb1-8e14-d6fb46097aad" ||
-                    rowFacId === "cho" ||
-                    rowFacId === "cho-naga" ||
-                    (item.facility && isChoFacility(item.facility)))
-                ) {
-                  return true;
-                }
-                return false;
-              })
-              .map((item) => {
-                if (item.medicine && item.medicine.generic_name && item.medicine.generic_name !== "Medicine") {
-                  return item;
-                }
-                const baseMed = medMap.get(item.medicine_id);
-                return {
-                  ...item,
-                  medicine: baseMed || item.medicine || {
-                    id: item.medicine_id,
-                    generic_name: item.brand_name || "Medicine",
-                    brand_name: item.brand_name || "",
-                    dosage: item.dosage || "",
-                    unit_of_measure: item.unit_of_measure || "unit",
-                    categories: [],
-                  },
-                };
-              });
-      const initialCart = pendingItems.map((item) => {
-        const option = buildMedicineOptions(effectiveInv, "", reservedStockByMedicine).find(
-          (entry) => entry.medicine_id === item.medicine_id
-        );
-        const stock = option ? option.total_quantity : 0;
-        const initialRelease = Math.min(item.remaining_quantity, Math.max(1, stock));
-
-        return {
-          follow_up_action: "",
-          follow_up_date: "",
-          is_existing_claim: true,
-          medicine_id: item.medicine_id,
-          needed_quantity: item.needed_quantity,
-          previous_released: item.released_quantity,
-          quantity: stock > 0 ? initialRelease : 1,
-          referred_facility_id: "",
-          remaining_quantity: item.remaining_quantity,
-        };
-      });
-
-      setCart(initialCart);
+      // Follow-up allocation starts empty so staff explicitly choose which pending medicines to release now;
+      // any unselected items retain their existing follow-up plan or referral untouched.
+      setCart([]);
       const doctor = pendingItems.find((p) => p.prescribed_by)?.prescribed_by;
       setPrescribedBy(doctor || "");
     } else {
       setCart([]);
       setPrescribedBy("");
     }
+  };
+
+  const pendingClaimPartition = useMemo(
+    () =>
+      partitionPendingClaimItems(activePatientClaim?.breakdown || [], {
+        isCho: isDispensingFromCho,
+        currentFacilityId: profileFacilityId,
+      }),
+    [activePatientClaim, isDispensingFromCho, profileFacilityId]
+  );
+
+  const isFollowUpMode = Boolean(activePatientClaim?.breakdown?.length > 0);
+
+  const buildExistingClaimCartLine = (item, option, extraFields = {}) => {
+    const stock = option ? option.total_quantity : 0;
+    return {
+      follow_up_action: "",
+      follow_up_date: "",
+      is_existing_claim: true,
+      medicine_id: item.medicine_id,
+      needed_quantity: item.needed_quantity,
+      previous_released: item.released_quantity,
+      quantity: Math.min(item.remaining_quantity, Math.max(1, stock)),
+      referred_facility_id: "",
+      remaining_quantity: item.remaining_quantity,
+      ...extraFields,
+    };
+  };
+
+  const handleConfirmReferralOverride = () => {
+    if (!referralOverridePrompt?.item) {
+      setReferralOverridePrompt(null);
+      return;
+    }
+
+    const { item, option } = referralOverridePrompt;
+    const resolvedOption = option || optionsById.get(item.medicine_id);
+    if (!resolvedOption) {
+      setError("This referred medicine is currently out of stock at City Health Office.");
+      setReferralOverridePrompt(null);
+      return;
+    }
+
+    const refFacilityName =
+      item.referred_facility?.facility_name || "Barangay Health Center";
+
+    setCart((current) =>
+      current.some((line) => line.medicine_id === item.medicine_id)
+        ? current
+        : [
+            ...current,
+            buildExistingClaimCartLine(item, resolvedOption, {
+              was_referred_to_barangay: true,
+              referred_from_facility_id:
+                item.referred_facility_id || item.referred_facility?.id || "",
+              referred_from_facility_name: refFacilityName,
+            }),
+          ]
+    );
+    setReferralOverridePrompt(null);
   };
 
   const addToCart = (option) => {
@@ -944,28 +1013,43 @@ export default function DispensingWorkbench() {
         return;
       }
 
+      const { claimableItems, referredElsewhereItems } = partitionPendingClaimItems(
+        [existingBreakdownItem],
+        {
+          isCho: isDispensingFromCho,
+          currentFacilityId: profileFacilityId,
+        }
+      );
+
+      if (isDispensingFromCho && referredElsewhereItems.length > 0) {
+        setReferralOverridePrompt({ item: existingBreakdownItem, option });
+        return;
+      }
+
+      if (!isDispensingFromCho && claimableItems.length === 0) {
+        return;
+      }
+
+      const todayIso = getLocalTodayIso();
+      if (
+        isDispensingFromCho &&
+        existingBreakdownItem.follow_up_action === FOLLOW_UP_ACTIONS.schedule &&
+        existingBreakdownItem.follow_up_date &&
+        existingBreakdownItem.follow_up_date > todayIso
+      ) {
+        return;
+      }
+
       setCart((current) =>
         current.some((line) => line.medicine_id === option.medicine_id)
           ? current
-          : [
-              ...current,
-              {
-                follow_up_action: "",
-                follow_up_date: "",
-                is_existing_claim: true,
-                medicine_id: option.medicine_id,
-                needed_quantity: existingBreakdownItem.needed_quantity,
-                previous_released: existingBreakdownItem.released_quantity,
-                quantity: Math.min(
-                  existingBreakdownItem.remaining_quantity,
-                  Math.max(1, option.total_quantity)
-                ),
-                referred_facility_id: "",
-                remaining_quantity: existingBreakdownItem.remaining_quantity,
-              },
-            ]
+          : [...current, buildExistingClaimCartLine(existingBreakdownItem, option)]
       );
     } else {
+      if (isFollowUpMode) {
+        return;
+      }
+
       setCart((current) =>
         current.some((line) => line.medicine_id === option.medicine_id)
           ? current
@@ -1111,7 +1195,10 @@ export default function DispensingWorkbench() {
   const getPresetDate = (days) => {
     const target = new Date();
     target.setDate(target.getDate() + days);
-    return target.toISOString().slice(0, 10);
+    const year = target.getFullYear();
+    const month = String(target.getMonth() + 1).padStart(2, "0");
+    const day = String(target.getDate()).padStart(2, "0");
+    return `${year}-${month}-${day}`;
   };
 
   const updateFollowUpAction = (medicineId, action) => {
@@ -1448,7 +1535,7 @@ export default function DispensingWorkbench() {
               <div className="flex items-center gap-2">
                 <Input
                   type="date"
-                  min={new Date().toISOString().slice(0, 10)}
+                  min={getLocalTodayIso()}
                   value={line.follow_up_date || ""}
                   onChange={(event) => updateFollowUpDate(line.medicine_id, event.target.value)}
                   className="h-8 text-xs font-medium"
@@ -1482,63 +1569,65 @@ export default function DispensingWorkbench() {
           )}
         </div>
 
-        {/* Option 3: Refer to Facility (City Health Office or Barangay) */}
-        <div
-          className={`rounded-lg border p-2.5 transition ${
-            line.follow_up_action === FOLLOW_UP_ACTIONS.refer
-              ? "border-[#34769B] bg-[#E3EEF5]/40 ring-1 ring-[#34769B]"
-              : "border-[#CFDDE0] bg-[#F9FBFB] hover:border-[#34769B]/40 hover:bg-[#E5EFF1]"
-          }`}
-        >
-          <label className="flex cursor-pointer items-start gap-2.5">
-            <input
-              name={`follow-up-${line.medicine_id}`}
-              type="radio"
-              checked={line.follow_up_action === FOLLOW_UP_ACTIONS.refer}
-              onChange={() => updateFollowUpAction(line.medicine_id, FOLLOW_UP_ACTIONS.refer)}
-              className="mt-0.5 text-[#34769B] focus:ring-[#34769B]"
-            />
-            <div className="min-w-0 flex-1">
-              <span className="block text-xs font-bold text-[#1B2B30]">{referralActionLabel}</span>
-              <span className="block text-[11px] text-[#5B7077]">
-                {destinationName}
-              </span>
-            </div>
-          </label>
+        {/* Option 3: Refer to Barangay Health Center (CHO only — BHW cannot refer claims back to CHO) */}
+        {isDispensingFromCho && (
+          <div
+            className={`rounded-lg border p-2.5 transition ${
+              line.follow_up_action === FOLLOW_UP_ACTIONS.refer
+                ? "border-[#34769B] bg-[#E3EEF5]/40 ring-1 ring-[#34769B]"
+                : "border-[#CFDDE0] bg-[#F9FBFB] hover:border-[#34769B]/40 hover:bg-[#E5EFF1]"
+            }`}
+          >
+            <label className="flex cursor-pointer items-start gap-2.5">
+              <input
+                name={`follow-up-${line.medicine_id}`}
+                type="radio"
+                checked={line.follow_up_action === FOLLOW_UP_ACTIONS.refer}
+                onChange={() => updateFollowUpAction(line.medicine_id, FOLLOW_UP_ACTIONS.refer)}
+                className="mt-0.5 text-[#34769B] focus:ring-[#34769B]"
+              />
+              <div className="min-w-0 flex-1">
+                <span className="block text-xs font-bold text-[#1B2B30]">{referralActionLabel}</span>
+                <span className="block text-[11px] text-[#5B7077]">
+                  {destinationName}
+                </span>
+              </div>
+            </label>
 
-          {/* Live Stock Availability Preview & Details Link */}
-          <div className="mt-2 space-y-1.5 border-t border-[#CFDDE0] pt-2">
-            <div className="flex flex-wrap items-center justify-between gap-1.5">
-              {isLoadingReferralStock ? (
-                <span className="inline-flex items-center gap-1 text-[11px] font-medium text-[#5B7077] animate-pulse">
-                  <span className="h-2 w-2 rounded-full bg-[#5B7077]"></span>
-                  Checking {destinationShortName} stock...
-                </span>
-              ) : hasStock && availableUnits >= remainingAfterThisRelease ? (
-                <span className="inline-flex items-center gap-1 rounded-md bg-[#E2F3EC] px-2 py-0.5 text-[11px] font-bold text-[#226048]">
-                  <CheckIcon /> {availableUnits.toLocaleString()} units available at {destinationShortName}
-                </span>
-              ) : hasStock && availableUnits > 0 ? (
-                <span className="inline-flex items-center gap-1 rounded-md bg-[#E3EEF5] px-2 py-0.5 text-[11px] font-bold text-[#1F4A66]">
-                  ⚠ Only {availableUnits.toLocaleString()} units at {destinationShortName} (Partial)
-                </span>
-              ) : (
-                <span className="inline-flex items-center gap-1 rounded-md bg-[#FBE9E3] px-2 py-0.5 text-[11px] font-bold text-[#8F3F2B]">
-                  ✕ 0 units available at {destinationShortName}
-                </span>
-              )}
+            {/* Live Stock Availability Preview & Details Link */}
+            <div className="mt-2 space-y-1.5 border-t border-[#CFDDE0] pt-2">
+              <div className="flex flex-wrap items-center justify-between gap-1.5">
+                {isLoadingReferralStock ? (
+                  <span className="inline-flex items-center gap-1 text-[11px] font-medium text-[#5B7077] animate-pulse">
+                    <span className="h-2 w-2 rounded-full bg-[#5B7077]"></span>
+                    Checking {destinationShortName} stock...
+                  </span>
+                ) : hasStock && availableUnits >= remainingAfterThisRelease ? (
+                  <span className="inline-flex items-center gap-1 rounded-md bg-[#E2F3EC] px-2 py-0.5 text-[11px] font-bold text-[#226048]">
+                    <CheckIcon /> {availableUnits.toLocaleString()} units available at {destinationShortName}
+                  </span>
+                ) : hasStock && availableUnits > 0 ? (
+                  <span className="inline-flex items-center gap-1 rounded-md bg-[#E3EEF5] px-2 py-0.5 text-[11px] font-bold text-[#1F4A66]">
+                    ⚠ Only {availableUnits.toLocaleString()} units at {destinationShortName} (Partial)
+                  </span>
+                ) : (
+                  <span className="inline-flex items-center gap-1 rounded-md bg-[#FBE9E3] px-2 py-0.5 text-[11px] font-bold text-[#8F3F2B]">
+                    ✕ 0 units available at {destinationShortName}
+                  </span>
+                )}
 
-              <button
-                type="button"
-                onClick={() => setStockModalMedicineId(line.medicine_id)}
-                className="btn-secondary inline-flex items-center gap-1 rounded px-2 py-1 text-[11px] font-bold shadow-xs transition cursor-pointer"
-                title={`View detailed batch list and expiration dates at ${destinationName}`}
-              >
-                <EyeIcon /> View {destinationShortName} Stock
-              </button>
+                <button
+                  type="button"
+                  onClick={() => setStockModalMedicineId(line.medicine_id)}
+                  className="btn-secondary inline-flex items-center gap-1 rounded px-2 py-1 text-[11px] font-bold shadow-xs transition cursor-pointer"
+                  title={`View detailed batch list and expiration dates at ${destinationName}`}
+                >
+                  <EyeIcon /> View {destinationShortName} Stock
+                </button>
+              </div>
             </div>
           </div>
-        </div>
+        )}
 
         {line.error && <p className="text-xs font-bold text-red-600">{line.error}</p>}
       </div>
@@ -1662,6 +1751,12 @@ export default function DispensingWorkbench() {
                         const status = overview?.status;
                         const isSelectedCard = selectedPatient?.id === patient.id;
                         const patientName = formatPatientName(patient);
+                        const scopedOverviewItems = overview?.breakdown?.length
+                          ? getScopedSearchOverviewItems(overview.breakdown, {
+                              isCho: isDispensingFromCho,
+                              currentFacilityId: profileFacilityId,
+                            })
+                          : [];
 
                         return (
                           <div
@@ -1685,6 +1780,11 @@ export default function DispensingWorkbench() {
                                     <span className="font-mono text-xs text-[#5B7077]">
                                       {formatPatientCode(patient.patient_code)}
                                     </span>
+                                    {isPriorityPatientCategory(patient.patient_category) && (
+                                      <span className="inline-flex items-center rounded-full bg-amber-50 border border-amber-300 px-2 py-0.5 text-[10px] font-extrabold uppercase tracking-wide text-amber-900 shadow-2xs">
+                                        Priority: {formatDispensingPatientCategory(patient.patient_category, patient.patient_category_other)}
+                                      </span>
+                                    )}
                                   </div>
                                   {patient.address && (
                                     <p className="mt-0.5 truncate text-xs text-[#5B7077]">{patient.address}</p>
@@ -1727,7 +1827,17 @@ export default function DispensingWorkbench() {
 
                               {/* Action Buttons */}
                               <div className="shrink-0 flex items-center gap-2">
-                                {isDispensingFromCho && overview?.hasPartial && (
+                                {overview?.hasPartial &&
+                                  (isDispensingFromCho ||
+                                    (isBhw &&
+                                      Boolean(profileFacilityId) &&
+                                      (overview?.breakdown || []).some(
+                                        (item) =>
+                                          item &&
+                                          !item.is_completed &&
+                                          String(item.facility_id || "") ===
+                                            String(profileFacilityId)
+                                      ))) && (
                                   <button
                                     type="button"
                                     onClick={(e) => {
@@ -1736,7 +1846,11 @@ export default function DispensingWorkbench() {
                                       setIsUpdateFollowUpModalOpen(true);
                                     }}
                                     className={`h-9 inline-flex items-center gap-1.5 rounded-lg border border-[#34769B]/40 bg-white px-3 text-xs font-bold text-[#34769B] shadow-xs hover:bg-[#E3EEF5]/50 transition cursor-pointer ${FOCUS_RING}`}
-                                    title="Update return schedule or refer patient to Barangay Health Center"
+                                    title={
+                                      isBhw
+                                        ? "Update return schedule or refer patient to City Health Office"
+                                        : "Update return schedule or refer patient to Barangay Health Center"
+                                    }
                                   >
                                     <CalendarIcon className="h-3.5 w-3.5" />
                                     Update Follow-up
@@ -1760,14 +1874,16 @@ export default function DispensingWorkbench() {
                               </div>
                             </div>
 
-                            {/* Active Monthly Claims Itemized Breakdown (if existing) */}
-                            {overview?.breakdown?.length > 0 && (
+                            {/* Active Monthly Claims Itemized Breakdown (scoped to active facility) */}
+                            {scopedOverviewItems.length > 0 && (
                               <div className="rounded-lg border border-[#e5e7eb] bg-white p-2.5 text-xs">
                                 <p className="mb-1.5 font-bold uppercase tracking-wider text-[10px] text-[#6b7280]">
-                                  Monthly Prescription Progress:
+                                  {isDispensingFromCho
+                                    ? "Monthly Prescription Progress:"
+                                    : "Referred Medicines for This Center:"}
                                 </p>
                                 <div className="grid gap-1 sm:grid-cols-2">
-                                  {overview.breakdown.map((item) => (
+                                  {scopedOverviewItems.map((item) => (
                                     <div
                                       key={item.medicine_id}
                                       className="flex items-center justify-between gap-2 text-xs"
@@ -1783,7 +1899,12 @@ export default function DispensingWorkbench() {
                                         ) : (
                                           <span className="font-bold text-amber-700">
                                             {item.released_quantity}/{item.needed_quantity} (
-                                            {item.remaining_quantity} left)
+                                            {item.remaining_quantity} left
+                                            {item.follow_up_action === FOLLOW_UP_ACTIONS.schedule &&
+                                            item.follow_up_date
+                                              ? ` · ${formatDispensingDate(item.follow_up_date)}`
+                                              : ""}
+                                            )
                                           </span>
                                         )}
                                       </span>
@@ -1808,9 +1929,16 @@ export default function DispensingWorkbench() {
                   {selectedPatient && (
                     <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[#d8dadc] bg-[#f8f9ff] px-4 py-3">
                       <div className="min-w-0">
-                        <p className="text-[11px] font-bold uppercase tracking-wide text-[#5f6673]">
-                          Selected patient
-                        </p>
+                        <div className="flex flex-wrap items-center gap-2">
+                          <p className="text-[11px] font-bold uppercase tracking-wide text-[#5f6673]">
+                            Selected patient
+                          </p>
+                          {isPriorityPatientCategory(selectedPatient.patient_category) && (
+                            <span className="inline-flex items-center gap-1 rounded-full bg-amber-100 border border-amber-300 px-2 py-0.5 text-[10px] font-extrabold uppercase tracking-wide text-amber-900">
+                              Priority Lane ({formatDispensingPatientCategory(selectedPatient.patient_category, selectedPatient.patient_category_other)})
+                            </span>
+                          )}
+                        </div>
                         <p className="mt-1 truncate text-sm font-bold text-[#0d1117]">
                           {formatPatientName(selectedPatient)}
                         </p>
@@ -1834,7 +1962,7 @@ export default function DispensingWorkbench() {
           </div>
         )}
 
-        {/* STEP 2: CHOOSE MEDICINES */}
+        {/* STEP 2: CHOOSE MEDICINES / FOLLOW-UP ALLOCATION */}
         {wizardStep === 2 && (
           <div className="prds-step-in">
             <section className="self-start rounded-xl border border-[#d8dadc] bg-white shadow-sm">
@@ -1844,65 +1972,213 @@ export default function DispensingWorkbench() {
                   tabIndex={-1}
                   data-step-heading
                 >
-                  Choose medicine
+                  {isFollowUpMode ? "Follow-up Medicine Allocation" : "Choose medicine"}
                 </h2>
                 <p className="mt-1 text-sm text-[#5f6673]">
-                  Pick medicines from available stock, then review the quantities.
+                  {isFollowUpMode
+                    ? "Fulfill remaining monthly prescription balances."
+                    : "Pick medicines from available stock, then review the quantities."}
                 </p>
               </div>
 
               <div className="p-4">
-                {/* Active Monthly Prescription Card */}
-                {activePatientClaim?.breakdown?.length > 0 && (
-                  <div className="mb-4 rounded-xl border border-amber-200 bg-amber-50/70 p-4">
-                    <h3 className="text-sm font-bold text-amber-950">
-                      Active Monthly Prescription for this Patient
-                    </h3>
-                    <div className="mt-3 grid gap-2 sm:grid-cols-2">
-                      {activePatientClaim.breakdown.map((item) => (
-                        <div
-                          key={item.medicine_id}
-                          className={`flex items-center justify-between gap-3 rounded-lg border p-2.5 text-xs ${
-                            item.is_completed
-                              ? "border-emerald-200 bg-emerald-50/80 text-emerald-900"
-                              : "border-amber-200 bg-white text-[#0d1117]"
-                          }`}
-                        >
-                          <div className="min-w-0">
-                            <p className="font-bold truncate">{getMedicineLabel(item.medicine)}</p>
-                            <p className="text-[11px] text-[#5f6673]">
-                              Prescribed: <span className="font-semibold">{item.needed_quantity}</span> ·
-                              Released: <span className="font-semibold">{item.released_quantity}</span>
-                            </p>
-                          </div>
-                          <div className="text-right shrink-0">
-                            {item.is_completed ? (
-                              <span className="inline-flex items-center gap-1 font-bold text-[#226048]">
-                                <CheckIcon /> All released
-                              </span>
-                            ) : (
-                              <div>
-                                <span className="font-bold text-amber-700 tabular-nums">
-                                  {item.remaining_quantity} remaining
-                                </span>
-                                {item.follow_up_action === FOLLOW_UP_ACTIONS.schedule && item.follow_up_date && (
-                                  <p className="text-[10px] text-[#5f6673]">Return: {item.follow_up_date}</p>
-                                )}
-                                {item.follow_up_action === FOLLOW_UP_ACTIONS.refer && (
-                                  <p className="text-[10px] text-[#5f6673]">Referred</p>
-                                )}
-                              </div>
-                            )}
-                          </div>
-                        </div>
-                      ))}
-                    </div>
-                  </div>
-                )}
-
                 <div className="grid gap-4 lg:grid-cols-[minmax(0,1fr)_480px] xl:grid-cols-[minmax(0,1fr)_540px]">
-                  {/* Available Medicines Catalog */}
-                  <section className="min-w-0 rounded-xl border border-[#e5e7eb] bg-white p-3">
+                  {isFollowUpMode ? (
+                    /* Monthly Prescription Focus Panel (Available Medicines Catalog hidden during follow-up) */
+                    <section className="min-w-0 rounded-xl border border-[#CFDDE0] bg-[#F9FBFB] p-4 self-start">
+                      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#CFDDE0]/80 pb-3">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <h3 className="text-sm font-bold text-[#1B2B30]">Monthly Prescription</h3>
+                          <span className="rounded-full bg-white border border-[#CFDDE0] px-2.5 py-0.5 text-[11px] font-bold text-[#5B7077]">
+                            {activePatientClaim.breakdown.filter((b) => !b.is_completed).length} pending
+                          </span>
+                          {isDispensingFromCho && pendingClaimPartition.referredElsewhereItems.length > 0 && (
+                            <span className="rounded-full bg-[#E3EEF5] border border-[#34769B]/25 px-2.5 py-0.5 text-[11px] font-bold text-[#1F4A66]">
+                              {pendingClaimPartition.referredElsewhereItems.length} referred to Barangay
+                            </span>
+                          )}
+                        </div>
+                        <p className="text-[11px] font-medium text-[#5B7077]">
+                          Restricted to prescribed items for this month.
+                        </p>
+                      </div>
+
+                      <div className="mt-3 grid gap-2.5 sm:grid-cols-2">
+                        {activePatientClaim.breakdown.map((item) => {
+                          const isReferredItem = item.follow_up_action === FOLLOW_UP_ACTIONS.refer;
+                          const refFacName =
+                            item.referred_facility?.facility_name || "Barangay Center";
+                          const isClaimableHere = pendingClaimPartition.claimableItems.some(
+                            (c) => c.medicine_id === item.medicine_id
+                          );
+                          const isReferredElsewhere = pendingClaimPartition.referredElsewhereItems.some(
+                            (r) => r.medicine_id === item.medicine_id
+                          );
+                          const isScheduledAtChoForBhw = pendingClaimPartition.scheduledAtChoItems.some(
+                            (s) => s.medicine_id === item.medicine_id
+                          );
+                          const isScheduledFutureItem =
+                            isDispensingFromCho &&
+                            !item.is_completed &&
+                            item.follow_up_action === FOLLOW_UP_ACTIONS.schedule &&
+                            Boolean(item.follow_up_date && item.follow_up_date > getLocalTodayIso());
+                          const inCart = cart.some((line) => line.medicine_id === item.medicine_id);
+                          const matchingOption = !item.is_completed
+                            ? optionsById.get(item.medicine_id) || null
+                            : null;
+                          const activeFacilityStock = matchingOption?.total_quantity || 0;
+                          const activeStockLabel = isDispensingFromCho ? "CHO Stock" : "Center Stock";
+
+                          return (
+                            <div
+                              key={item.medicine_id}
+                              className={`flex flex-col justify-between gap-2.5 rounded-xl border p-3 text-xs transition ${
+                                item.is_completed
+                                  ? "border-emerald-200 bg-emerald-50/70 text-emerald-900"
+                                  : isDispensingFromCho && isReferredElsewhere && !inCart
+                                  ? "border-2 border-[#34769B]/60 bg-[#E3EEF5]/65 text-[#1B2B30] shadow-xs"
+                                  : isDispensingFromCho && isReferredElsewhere && inCart
+                                  ? "border-2 border-[#4C9F80]/60 bg-[#E8F5F1]/60 text-[#1B2B30] shadow-xs"
+                                  : inCart
+                                  ? "border-[#34769B]/40 bg-[#E3EEF5]/25 text-[#1B2B30]"
+                                  : "border-[#CFDDE0] bg-white text-[#1B2B30]"
+                              }`}
+                            >
+                              <div className="space-y-1.5">
+                                {isDispensingFromCho && isReferredElsewhere && !item.is_completed && (
+                                  <div className="flex items-center justify-between gap-2">
+                                    <span className="inline-flex items-center rounded-md bg-[#1F4A66] px-2 py-0.5 text-[10px] font-black uppercase tracking-wider text-white">
+                                      Referred
+                                    </span>
+                                    <span className="truncate text-[10.5px] font-bold text-[#1F4A66]">
+                                      {refFacName}
+                                    </span>
+                                  </div>
+                                )}
+
+                                <div className="flex items-start justify-between gap-2">
+                                  <div className="min-w-0">
+                                    <p className="font-bold text-sm truncate text-[#1B2B30]">
+                                      {getMedicineLabel(item.medicine)}
+                                    </p>
+                                    <p className="mt-0.5 text-[11px] text-[#5B7077]">
+                                      {item.released_quantity}/{item.needed_quantity} claimed
+                                      {!item.is_completed && (
+                                        <span className="ml-1.5 font-semibold text-[#1F4A66]">
+                                          · {activeStockLabel}: {activeFacilityStock.toLocaleString()}
+                                        </span>
+                                      )}
+                                    </p>
+                                  </div>
+                                  {item.is_completed ? (
+                                    <span className="shrink-0 inline-flex items-center gap-1 rounded-full bg-emerald-100 px-2.5 py-0.5 text-[10.5px] font-bold text-[#226048]">
+                                      <CheckIcon /> Done
+                                    </span>
+                                  ) : (
+                                    <span
+                                      className={`shrink-0 rounded-full px-2.5 py-0.5 text-[10.5px] font-bold tabular-nums ${
+                                        isReferredItem
+                                          ? "bg-white text-[#1F4A66] border border-[#34769B]/35"
+                                          : "bg-amber-50 text-amber-800 border border-amber-200/70"
+                                      }`}
+                                    >
+                                      {item.remaining_quantity} left
+                                    </span>
+                                  )}
+                                </div>
+                              </div>
+
+                              {!item.is_completed && (
+                                isDispensingFromCho && isReferredElsewhere ? (
+                                  <div className="flex flex-wrap items-center justify-between gap-1.5 border-t border-[#34769B]/20 pt-2">
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        if (inCart) {
+                                          removeCartLine(item.medicine_id);
+                                        }
+                                      }}
+                                      className={`rounded-md px-2.5 py-1 text-[10.5px] font-bold transition ${
+                                        !inCart
+                                          ? "bg-[#1F4A66] text-white shadow-2xs cursor-default"
+                                          : "border border-[#CFDDE0] bg-white text-[#5B7077] hover:bg-[#F9FBFB] cursor-pointer"
+                                      }`}
+                                      title="Keep referred to Barangay Health Center (untouched)"
+                                    >
+                                      {!inCart ? "✓ Keep at Barangay" : "Keep at Barangay"}
+                                    </button>
+                                    {inCart ? (
+                                      <span className="inline-flex items-center gap-1 rounded-md bg-[#E2F3EC] border border-[#4C9F80]/40 px-2.5 py-1 text-[10.5px] font-bold text-[#226048]">
+                                        <CheckIcon /> Releasing at CHO
+                                      </span>
+                                    ) : (
+                                      <button
+                                        type="button"
+                                        onClick={() =>
+                                          setReferralOverridePrompt({
+                                            item,
+                                            option: matchingOption,
+                                          })
+                                        }
+                                        disabled={!matchingOption}
+                                        className="rounded-md border border-[#34769B]/45 bg-white px-2.5 py-1 text-[10.5px] font-bold text-[#1F4A66] hover:bg-[#1F4A66] hover:text-white transition cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+                                      >
+                                        {matchingOption ? "Release at CHO Instead" : "Out of Stock at CHO"}
+                                      </button>
+                                    )}
+                                  </div>
+                                ) : (
+                                  <div className="flex items-center justify-between gap-2 border-t border-[#CFDDE0]/50 pt-2 text-[11px] text-[#5B7077]">
+                                    <span className="truncate font-medium">
+                                      {item.follow_up_action === FOLLOW_UP_ACTIONS.schedule &&
+                                      item.follow_up_date
+                                        ? isScheduledFutureItem
+                                          ? `Scheduled · ${formatDispensingDate(item.follow_up_date)}`
+                                          : `Due · ${formatDispensingDate(item.follow_up_date)}`
+                                        : isReferredItem
+                                        ? `Referred · ${refFacName}`
+                                        : "Ready to allocate"}
+                                    </span>
+
+                                    {isClaimableHere && !isScheduledFutureItem ? (
+                                      inCart ? (
+                                        <span className="shrink-0 font-bold text-[#226048]">
+                                          Allocated
+                                        </span>
+                                      ) : (
+                                        <button
+                                          type="button"
+                                          onClick={() => matchingOption && addToCart(matchingOption)}
+                                          disabled={!matchingOption}
+                                          className="shrink-0 rounded-md border border-[#34769B]/40 bg-[#E3EEF5]/60 px-2.5 py-1 text-[10.5px] font-bold text-[#1F4A66] hover:bg-[#E3EEF5] transition cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+                                        >
+                                          {matchingOption ? "+ Allocate" : "Out of Stock"}
+                                        </button>
+                                      )
+                                    ) : isScheduledFutureItem ? (
+                                      <span className="shrink-0 font-bold text-amber-700">
+                                        Upcoming
+                                      </span>
+                                    ) : !isDispensingFromCho && isScheduledAtChoForBhw ? (
+                                      <span className="shrink-0 font-bold text-[#8F3F2B]">
+                                        At CHO
+                                      </span>
+                                    ) : !isDispensingFromCho && isReferredElsewhere ? (
+                                      <span className="shrink-0 font-bold text-[#1F4A66]">
+                                        Other Barangay
+                                      </span>
+                                    ) : null}
+                                  </div>
+                                )
+                              )}
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </section>
+                  ) : (
+                    /* Available Medicines Catalog (Initial Monthly Release only) */
+                    <section className="min-w-0 rounded-xl border border-[#e5e7eb] bg-white p-3">
                     <div className="mb-3 flex flex-wrap items-end justify-between gap-2">
                       <div>
                         <h3 className="text-sm font-bold text-[#0d1117]">Available medicines</h3>
@@ -1974,20 +2250,30 @@ export default function DispensingWorkbench() {
                             (b) => b.medicine_id === option.medicine_id
                           );
                           const isCompletedForMonth = existingClaimItem?.is_completed;
+                          const isReferredElsewhere = pendingClaimPartition.referredElsewhereItems.some(
+                            (item) => item.medicine_id === option.medicine_id
+                          );
+                          const isScheduledAtChoForBhw = pendingClaimPartition.scheduledAtChoItems.some(
+                            (item) => item.medicine_id === option.medicine_id
+                          );
+                          const isBlockedForFacility =
+                            !isDispensingFromCho && (isReferredElsewhere || isScheduledAtChoForBhw);
 
                           return (
                             <button
                               type="button"
                               key={option.medicine_id}
                               onClick={() => addToCart(option)}
-                              disabled={inCart || isCompletedForMonth}
+                              disabled={inCart || isCompletedForMonth || isBlockedForFacility}
                               aria-label={`Add ${getMedicineLabel(option.medicine)} to claim`}
                               className={`rounded-xl border p-3 text-left transition-all duration-200 ${FOCUS_RING} ${
-                                isCompletedForMonth
+                                isCompletedForMonth || isBlockedForFacility
                                   ? "cursor-not-allowed border-[#e5e7eb] bg-[#f4f5f7] opacity-60"
                                   : inCart
                                     ? "cursor-default border-slate-200 bg-slate-100"
-                                    : "border-[#e5e7eb] bg-[#f8f9ff] hover:border-[#c7ccd3] hover:bg-white hover:shadow-sm"
+                                    : isReferredElsewhere
+                                      ? "border-[#34769B]/40 bg-[#E3EEF5]/35 hover:border-[#34769B] hover:bg-[#E3EEF5]/60"
+                                      : "border-[#e5e7eb] bg-[#f8f9ff] hover:border-[#c7ccd3] hover:bg-white hover:shadow-sm"
                               }`}
                             >
                               <div className="flex items-start justify-between gap-2">
@@ -2015,10 +2301,25 @@ export default function DispensingWorkbench() {
                                   Already completed this month
                                 </p>
                               )}
+                              {!isCompletedForMonth && isDispensingFromCho && isReferredElsewhere && !inCart && (
+                                <p className="mt-2 text-xs font-bold text-[#1F4A66]">
+                                  Referred · {existingClaimItem?.referred_facility?.facility_name || "Barangay"}
+                                </p>
+                              )}
+                              {!isCompletedForMonth && !isDispensingFromCho && isScheduledAtChoForBhw && (
+                                <p className="mt-2 text-xs font-bold text-[#8F3F2B]">
+                                  Scheduled at CHO
+                                </p>
+                              )}
+                              {!isCompletedForMonth && !isDispensingFromCho && isReferredElsewhere && (
+                                <p className="mt-2 text-xs font-bold text-[#1F4A66]">
+                                  Referred elsewhere
+                                </p>
+                              )}
                               {inCart && !isCompletedForMonth && (
                                 <p className="mt-2 text-xs font-bold text-[#5f6673]">Added</p>
                               )}
-                              {lowStock && !inCart && !isCompletedForMonth && (
+                              {lowStock && !inCart && !isCompletedForMonth && !isBlockedForFacility && !isReferredElsewhere && (
                                 <p className="mt-2 text-xs font-bold text-amber-700">
                                   Low stock — confirm remaining supply
                                 </p>
@@ -2045,22 +2346,30 @@ export default function DispensingWorkbench() {
                       </div>
                     )}
                   </section>
+                  )}
 
-                  {/* Selected Medicines (Cart aside) */}
+                  {/* Medicine Allocation (Cart aside) */}
                   <aside className="min-w-0 rounded-xl border border-[#e5e7eb] bg-[#f8f9ff] p-3 lg:sticky lg:top-4 lg:self-start">
                     <div className="mb-3">
-                      <h3 className="text-sm font-bold text-[#0d1117]">Selected medicines</h3>
+                      <h3 className="text-sm font-bold text-[#0d1117]">Medicine allocation</h3>
                       <p className="mt-0.5 text-xs text-[#5f6673]">
-                        Confirm patient, doctor, and quantities.
+                        Confirm patient, doctor, and release quantities.
                       </p>
                     </div>
 
                     <div className="mb-3 space-y-3">
                       {selectedPatient && (
                         <section className="rounded-xl border border-[#e5e7eb] bg-white p-3">
-                          <p className="text-[11px] font-bold uppercase tracking-wide text-[#6b7280]">
-                            Selected patient
-                          </p>
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <p className="text-[11px] font-bold uppercase tracking-wide text-[#6b7280]">
+                              Selected patient
+                            </p>
+                            {isPriorityPatientCategory(selectedPatient.patient_category) && (
+                              <span className="inline-flex items-center gap-1 rounded-full bg-amber-100 border border-amber-300 px-2 py-0.5 text-[10px] font-extrabold uppercase tracking-wide text-amber-900">
+                                Priority: {formatDispensingPatientCategory(selectedPatient.patient_category, selectedPatient.patient_category_other)}
+                              </span>
+                            )}
+                          </div>
                           <p className="mt-1 truncate text-sm font-bold text-[#0d1117]">
                             {formatPatientName(selectedPatient)}
                           </p>
@@ -2089,9 +2398,13 @@ export default function DispensingWorkbench() {
                         <span className="mx-auto flex h-10 w-10 items-center justify-center rounded-full bg-slate-100 text-slate-400">
                           <PillIcon />
                         </span>
-                        <p className="mt-3 text-sm font-bold text-[#0d1117]">No medicines added yet</p>
+                        <p className="mt-3 text-sm font-bold text-[#0d1117]">
+                          {isFollowUpMode ? "No pending medicines allocated" : "No medicines added yet"}
+                        </p>
                         <p className="mt-1 text-sm text-[#5f6673]">
-                          Select from available stock to prepare this release.
+                          {isFollowUpMode
+                            ? "Click + Allocate on a pending item in Monthly Prescription."
+                            : "Select from available stock to prepare this release."}
                         </p>
                       </div>
                     ) : (
@@ -2278,12 +2591,19 @@ export default function DispensingWorkbench() {
                 )}
 
                 <section className="rounded-xl border border-[#e5e7eb] bg-[#f8f9ff] p-4">
-                  <p className="text-[11px] font-bold uppercase tracking-wide text-[#6b7280]">Patient</p>
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <p className="text-[11px] font-bold uppercase tracking-wide text-[#6b7280]">Patient</p>
+                    {isPriorityPatientCategory(selectedPatient.patient_category) && (
+                      <span className="inline-flex items-center gap-1 rounded-full bg-amber-100 border border-amber-300 px-2 py-0.5 text-[10px] font-extrabold uppercase tracking-wide text-amber-900">
+                        Priority Lane ({formatDispensingPatientCategory(selectedPatient.patient_category, selectedPatient.patient_category_other)})
+                      </span>
+                    )}
+                  </div>
                   <p className="mt-1 text-base font-bold text-[#0d1117]">
                     {formatPatientName(selectedPatient)}
                   </p>
                   <p className="mt-1 text-xs text-[#5f6673]">
-                    {calculateAge(selectedPatient.date_of_birth) ?? "?"} yrs
+                    {calculateAge(selectedPatient.date_of_birth) ?? "?"} yrs • Category: {formatDispensingPatientCategory(selectedPatient.patient_category, selectedPatient.patient_category_other)}
                   </p>
                   <p className="mt-1 text-xs text-[#5f6673]">
                     {selectedPatient.address || "No address on file"}
@@ -2329,6 +2649,11 @@ export default function DispensingWorkbench() {
                             {line.option && (
                               <p className="text-xs text-[#5f6673]">
                                 {getMedicineFullLabel(line.option.medicine)}
+                              </p>
+                            )}
+                            {line.was_referred_to_barangay && (
+                              <p className="mt-1 inline-flex items-center rounded-md bg-[#E3EEF5] border border-[#34769B]/30 px-2 py-0.5 text-[11px] font-bold text-[#1F4A66]">
+                                CHO Override · Notifies {line.referred_from_facility_name || "Barangay"}
                               </p>
                             )}
                           </td>
@@ -2402,7 +2727,10 @@ export default function DispensingWorkbench() {
             <div className="rounded-xl border border-amber-200 bg-amber-50 p-3.5 text-xs text-amber-900">
               <p className="font-bold">Unreleased Balances Detected</p>
               <p className="mt-0.5 text-amber-800">
-                The current release does not fulfill the total needed quantity for the medicines below. Choose whether to schedule a return date, refer the patient to {isDispensingFromCho ? "their barangay health center" : "the City Health Office (CHO)"}, or record no follow-up.
+                The current release does not fulfill the total needed quantity for the medicines below.{" "}
+                {isDispensingFromCho
+                  ? "Choose whether to schedule a return date, refer the patient to their barangay health center, or record no follow-up."
+                  : "Choose whether to schedule a return date at this center or record no follow-up."}
               </p>
             </div>
 
@@ -2465,7 +2793,7 @@ export default function DispensingWorkbench() {
           title={isDispensingFromCho ? "Barangay Stock Availability" : "City Health Office (CHO) Stock Availability"}
           subtitle={
             defaultReferralFacility?.facility_name ||
-            (isDispensingFromCho ? "Patient's Barangay Health Station" : "City Health Office Central Pharmacy")
+            (isDispensingFromCho ? "Patient's Barangay Health Center" : "City Health Office Central Pharmacy")
           }
           onClose={() => setStockModalMedicineId("")}
           widthClass="max-w-lg"
@@ -2487,6 +2815,7 @@ export default function DispensingWorkbench() {
       )}
 
       <UpdateFollowUpModal
+        key={updateFollowUpPatientData?.patient?.id || "closed"}
         isOpen={isUpdateFollowUpModalOpen}
         onClose={() => {
           setIsUpdateFollowUpModalOpen(false);
@@ -2495,7 +2824,14 @@ export default function DispensingWorkbench() {
         patient={updateFollowUpPatientData?.patient}
         breakdown={updateFollowUpPatientData?.overview?.breakdown}
         facilities={facilities}
-        onSuccess={async () => {
+        isBhw={isBhw}
+        currentFacilityId={profileFacilityId}
+        currentFacilityName={
+          facilities.find((f) => String(f.id) === String(profileFacilityId))?.facility_name ||
+          profile?.facility_name ||
+          ""
+        }
+        onSuccess={async (summary) => {
           await runPatientSearch();
           if (selectedPatient && updateFollowUpPatientData?.patient?.id === selectedPatient.id) {
             const updatedOverview = await getPatientsMonthlyClaimOverview([selectedPatient.id], {
@@ -2504,11 +2840,91 @@ export default function DispensingWorkbench() {
             });
             const overview = updatedOverview.get(selectedPatient.id);
             if (overview) {
-              setActivePatientClaim(overview);
+              if (overview.isBlocked) {
+                setSelectedPatient(null);
+                setActivePatientClaim(null);
+                setCart([]);
+              } else {
+                setActivePatientClaim(overview);
+              }
             }
+          }
+          if (summary) {
+            const countLabel = `${summary.itemCount || 1} ${(summary.itemCount || 1) === 1 ? "medicine" : "medicines"}`;
+            setFollowUpNotification({
+              type: "success",
+              title: summary.isMixed
+                ? "Follow-up Plans Updated"
+                : summary.followUpAction === FOLLOW_UP_ACTIONS.refer
+                ? "Referred to Barangay Health Center"
+                : "Follow-up Schedule Updated",
+              message: summary.isMixed
+                ? `Updated follow-up plans for ${summary.patientName || "patient"} across ${countLabel}.`
+                : summary.followUpAction === FOLLOW_UP_ACTIONS.refer
+                ? `Updated follow-up for ${summary.patientName || "patient"} (${countLabel}): referred to ${summary.referredFacilityName || "Barangay Health Center"}.`
+                : `Updated follow-up schedule for ${summary.patientName || "patient"} (${countLabel}) to Return to CHO on ${formatDispensingDate(summary.followUpDate)}.`,
+            });
           }
         }}
       />
+
+      {/* CHO Referral Override Confirmation Modal */}
+      {referralOverridePrompt && (
+        <DispensingModal
+          onClose={() => setReferralOverridePrompt(null)}
+          showCloseButton={false}
+          widthClass="max-w-md"
+          title="Referred Medicine Override"
+          subtitle={selectedPatient ? formatPatientName(selectedPatient) : undefined}
+        >
+          <div className="space-y-4">
+            <div className="rounded-xl border border-[#CFDDE0] bg-[#F9FBFB] p-3.5 text-xs space-y-1.5">
+              <div className="flex items-center justify-between gap-2">
+                <p className="font-bold text-sm text-[#1B2B30] truncate">
+                  {getMedicineLabel(referralOverridePrompt.item?.medicine)}
+                </p>
+                <span className="shrink-0 rounded-full bg-[#E3EEF5] px-2 py-0.5 text-[10.5px] font-bold text-[#1F4A66]">
+                  {referralOverridePrompt.item?.remaining_quantity} left
+                </span>
+              </div>
+              <p className="text-[#5B7077]">
+                Referred to{" "}
+                <strong className="text-[#1B2B30]">
+                  {referralOverridePrompt.item?.referred_facility?.facility_name || "Barangay Health Center"}
+                </strong>
+                . Releasing it at CHO will notify that center.
+              </p>
+            </div>
+
+            <div className="flex items-center justify-end gap-2 border-t border-[#e5e7eb] pt-3">
+              <button
+                type="button"
+                onClick={() => setReferralOverridePrompt(null)}
+                className={`btn-secondary h-9 rounded-lg px-4 text-xs font-bold transition cursor-pointer ${FOCUS_RING}`}
+              >
+                Keep at Barangay
+              </button>
+              <button
+                type="button"
+                onClick={handleConfirmReferralOverride}
+                disabled={!referralOverridePrompt.option}
+                className={`btn-primary h-9 rounded-lg px-4 text-xs font-bold shadow-sm transition cursor-pointer disabled:opacity-50 ${FOCUS_RING}`}
+              >
+                Release at CHO
+              </button>
+            </div>
+          </div>
+        </DispensingModal>
+      )}
+
+      {followUpNotification && (
+        <NotificationModal
+          type={followUpNotification.type || "success"}
+          title={followUpNotification.title}
+          message={followUpNotification.message}
+          onClose={() => setFollowUpNotification(null)}
+        />
+      )}
     </AdminShell>
   );
 }

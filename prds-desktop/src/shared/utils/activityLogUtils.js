@@ -4,9 +4,27 @@ export const activityCategories = [
   { value: "inventory", label: "Inventory" },
   { value: "dispensing", label: "Dispensing" },
   { value: "requests", label: "Medicine Requests" },
-  { value: "transfers", label: "Stock Transfers" },
   { value: "patients", label: "Patients" },
+  { value: "programs", label: "Other Programs" },
+  { value: "stock_returns", label: "Stock Returns" },
+  { value: "admin", label: "System & Admin" },
 ];
+
+export const isPatientActivityModule = (moduleName) =>
+  moduleName === "Patient" || moduleName === "Patients" || moduleName === "Patient Registry";
+
+export const isProgramActivityModule = (moduleName) =>
+  moduleName === "Other Program" || moduleName === "Other Programs";
+
+export const isStockReturnActivityModule = (moduleName) =>
+  moduleName === "Stock Returns" || moduleName === "Stock Return";
+
+export const isAdminActivityModule = (moduleName) =>
+  moduleName === "User Account" ||
+  moduleName === "Facility" ||
+  moduleName === "Medicine Catalog" ||
+  moduleName === "Authentication" ||
+  moduleName === "Supplier";
 
 export const activityDateModes = [
   { value: "all", label: "All Dates" },
@@ -35,6 +53,10 @@ const getLocalDateString = (dateValue) => {
   return `${year}-${month}-${day}`;
 };
 
+export const canFilterActivityLogsByAllRoles = (role) => {
+  return role === "PHARMA_II";
+};
+
 export const getAllowedActivityLogRoleFilters = (role) => {
   return activityCategories.filter((filter) => {
     return !filter.adminOnly || role === "PHARMA_II";
@@ -48,12 +70,6 @@ export const getVisibleActivityLogs = (logs = [], profile) => {
 
   if (profile.role === "PHARMA_II") {
     return logs;
-  }
-
-  if (profile.role === "PHARMA_I") {
-    return logs.filter((log) => {
-      return log.user_id === profile.id || log.user?.role === "BHW";
-    });
   }
 
   return logs.filter((log) => log.user_id === profile.id);
@@ -190,7 +206,10 @@ export const enrichActivityDetails = (
     ) {
       const transferNumber = `#TR-${rawUuid.slice(0, 8).toUpperCase()}`;
       text = text.replace(uuidMatches[0], transferNumber);
-    } else if (log.module === "Patients" || log.module === "Dispensing") {
+    } else if (
+      isPatientActivityModule(log.module) ||
+      log.module === "Dispensing"
+    ) {
       const matchingPatient = patients.find((p) => p.id && p.id.toLowerCase() === rawUuid);
       if (matchingPatient) {
         patient = matchingPatient;
@@ -314,19 +333,19 @@ export const matchesActivityLogFilters = (
     return false;
   }
 
-  if (
-    category === "transfers" &&
-    log.module !== "Stock Transfer" &&
-    log.module !== "Transfer"
-  ) {
+  if (category === "patients" && !isPatientActivityModule(log.module)) {
     return false;
   }
 
-  if (
-    category === "patients" &&
-    log.module !== "Patients" &&
-    log.module !== "Patient Registry"
-  ) {
+  if (category === "programs" && !isProgramActivityModule(log.module)) {
+    return false;
+  }
+
+  if (category === "stock_returns" && !isStockReturnActivityModule(log.module)) {
+    return false;
+  }
+
+  if (category === "admin" && !isAdminActivityModule(log.module)) {
     return false;
   }
 

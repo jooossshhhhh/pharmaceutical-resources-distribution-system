@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { MapContainer, Marker, TileLayer, Tooltip } from "react-leaflet";
+import { MapContainer, Marker, TileLayer, Tooltip, useMapEvents } from "react-leaflet";
 import L from "leaflet";
 
 import "leaflet/dist/leaflet.css";
@@ -65,6 +65,13 @@ function CrosshairIcon() {
   );
 }
 
+function MapClickHandler({ onMapClick }) {
+  useMapEvents({
+    click: onMapClick,
+  });
+  return null;
+}
+
 export default function LocationPicker({ value = null, onChange, label = null }) {
   const hasPin = Boolean(value && Number.isFinite(Number(value.latitude)) && Number.isFinite(Number(value.longitude)));
 
@@ -83,6 +90,9 @@ export default function LocationPicker({ value = null, onChange, label = null })
 
   useEffect(() => {
     const trimmedQuery = query.trim();
+    if (!trimmedQuery) {
+      return undefined;
+    }
 
     const requestId = ++requestIdRef.current;
 
@@ -304,9 +314,9 @@ export default function LocationPicker({ value = null, onChange, label = null })
           maxBounds={L.latLngBounds(NAGA_BOUNDS_SOUTH_WEST, NAGA_BOUNDS_NORTH_EAST)}
           maxBoundsViscosity={1}
           scrollWheelZoom={false}
-          onClick={handleMapClick}
           className="z-0 h-52 w-full rounded-lg border border-[#CFDDE0] bg-[#E5EFF1]"
         >
+          <MapClickHandler onMapClick={handleMapClick} />
           <TileLayer
             attribution="Tiles &copy; Esri"
             eventHandlers={{

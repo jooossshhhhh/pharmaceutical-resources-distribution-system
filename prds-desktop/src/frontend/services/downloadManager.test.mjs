@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
 import * as XLSX from "xlsx";
 
 import {
@@ -11,6 +12,7 @@ import {
   getNextAvailableFilename,
   getOpeningExportState,
   getRecentExports,
+  openDownloadsFolder,
   openWithExport,
   registerExport,
   saveDownloadPreferences,
@@ -300,5 +302,78 @@ test("downloadExportFile accepts data alias for csv without falling back to No d
   assert.equal(sheet["A1"]?.v, "patient");
   assert.equal(sheet["A2"]?.v, "Juan Dela Cruz");
 });
+
+test("openDownloadsFolder reports unsupported outside desktop runtime and invokes open_export_folder in Tauri", async () => {
+  localStorage.clear();
+  saveDownloadPreferences({ downloadPath: "Downloads\\PRDS_Exports" });
+
+  const prevWindow = globalThis.window;
+  try {
+    delete globalThis.window;
+    const browserRes = await openDownloadsFolder();
+    assert.equal(browserRes.opened, false);
+    assert.equal(browserRes.unsupported, true);
+    assert.equal(browserRes.folder, "Downloads\\PRDS_Exports");
+
+    const invokeCalls = [];
+    globalThis.window = {
+      __TAURI_INTERNALS__: {
+        invoke: async (cmd, args) => {
+          invokeCalls.push({ cmd, args });
+          return "C:\\Users\\Test\\Downloads\\PRDS_Exports";
+        },
+      },
+    };
+
+    const tauriRes = await openDownloadsFolder();
+    assert.equal(tauriRes.opened, true);
+    assert.equal(tauriRes.resolvedPath, "C:\\Users\\Test\\Downloads\\PRDS_Exports");
+    assert.deepEqual(invokeCalls, [
+      {
+        cmd: "open_export_folder",
+        args: { customFolder: "Downloads\\PRDS_Exports" },
+      },
+    ]);
+  } finally {
+    if (prevWindow === undefined) {
+      delete globalThis.window;
+    } else {
+      globalThis.window = prevWindow;
+    }
+  }
+});
+
+test("DownloadsPopover replaces Change path link with View Downloads native folder launcher", async () => {
+  const [popoverSource, headerSource] = await Promise.all([
+    readFile(new URL("../components/layout/DownloadsPopover.jsx", import.meta.url), "utf8"),
+    readFile(new URL("../components/layout/AdminHeader.jsx", import.meta.url), "utf8"),
+  ]);
+
+  assert.match(popoverSource, /View Downloads/);
+  assert.match(popoverSource, /openDownloadsFolder/);
+  assert.doesNotMatch(popoverSource, /\bChange\b/);
+  assert.doesNotMatch(popoverSource, /onOpenSettings/);
+  assert.doesNotMatch(popoverSource, /Close exports popover/);
+  assert.doesNotMatch(popoverSource, /CloseMiniIcon/);
+  assert.doesNotMatch(headerSource, /onOpenSettings=\{/);
+  assert.doesNotMatch(headerSource, /showDownloadIcon/);
+  assert.match(headerSource, /aria-label="Open recent exports"/);
+});
+
+test("buildExportPayload preserves PDF format and .pdf filename instead of coercing to .xlsx", () => {
+  const pdfBlob = new Blob(["%PDF-1.4 mock"], { type: "application/pdf" });
+  const payload = buildExportPayload({
+    filename: "medicine-forecast-cho-6mo.pdf",
+    blob: pdfBlob,
+    format: "PDF",
+  });
+
+  assert.equal(payload.filename, "medicine-forecast-cho-6mo.pdf");
+  assert.equal(payload.format, "PDF");
+  assert.equal(payload.blob.type, "application/pdf");
+  assert.equal(payload.size, pdfBlob.size);
+});
+
+
 
 

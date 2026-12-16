@@ -221,8 +221,7 @@ of the audit trail.
 
 
 -- Pharma II can view all logs
--- Pharma I can view own logs and BHW logs
--- BHW can view own logs
+-- Pharma I and BHW can view only their own logs
 
 create policy "role_scoped_view_logs"
 
@@ -233,22 +232,10 @@ for select
 to authenticated
 
 using (
-    is_pharma_i()
-    and (
-        user_id = (select auth.uid())
-        or
-        exists (
-            select 1
-            from profiles log_profile
-            where log_profile.id = activity_logs.user_id
-            and log_profile.role = 'BHW'
-        )
-    )
-    or
     is_pharma_ii()
     or
     (
-        is_bhw()
+        (is_pharma_i() or is_bhw())
         and
         user_id = (select auth.uid())
     )

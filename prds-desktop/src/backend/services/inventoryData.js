@@ -1,44 +1,52 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { useLocation } from "react-router-dom";
 
+import ModalContainerContext from "@frontend/context/ModalContainerContext";
 import { useAuth } from "@frontend/context/useAuth";
 import { downloadExportFile } from "@frontend/services/downloadManager";
 import { supabase } from "../client/supabase";
 import { saveSnapshot, getSnapshot, STORAGE_KEYS } from "../database/snapshotStore";
 import { getSqliteDb, isTauriEnvironment } from "../database/sqliteClient";
 import { isCurrentNetworkOnline } from "../sync/networkStatus";
-import { createOfflineInsertPayload, enqueueMutation } from "../sync/outboxQueue";
+import { isConnectivityError } from "../client/networkErrorUtils";
+import {
+  createOfflineInsertPayload,
+  enqueueMutation,
+  getProtectedOutboxRecordIds,
+} from "../sync/outboxQueue";
 import { computeAdc, computeReorderQty } from "@shared/utils/demandUtils";
 import {
   buildInventoryMedicineRows,
+  buildInventoryRowSearchText,
   calculateDynamicThreshold,
+  computeConfirmedReturnedLotsByMedicine,
   computeProgramReservations,
-  getThresholdCalculationDetails,
   createEmptyPoItem,
   emptyPoReceiptForm,
-  emptyReturnReceiptForm,
   normalizePoNumber,
   daysUntilExpiry,
   emptyInventoryForm,
-  findDuplicateLotsInBatch,
   formatDateTime,
+  getExpiredDays,
   getExpiryStatus,
   getMedicineName,
   getStockStatus,
-  getTomorrowDateString,
+  isCommercialInventoryRow,
   isDisposedLot,
   isLotExpired,
   isLotNumberUsed,
   isPoNumberUsed,
   isReturnedLot,
   isStrictlyFutureDate,
+  mergeRemoteInventoryMetadata,
   normalizeLotNumber,
   pageSize,
   sortInventoryRows,
 } from "@shared/utils/inventoryUtils";
-import { reconcileConfirmedReturnsIntoInventory } from "./stockReturnsService";
 import { fetchOtherPrograms } from "./otherProgramsService";
+import { fetchStockReturns } from "./stockReturnsService";
 import { isChoFacility } from "@shared/utils/facilityUtils";
+import { createVisibilityCoalescedRefresher } from "@shared/utils/realtimeRefreshUtils";
 
 const STORAGE_PREFIX = "prds-inventory:";
 
@@ -56,18 +64,44 @@ const readStored = (key) => {
   }
 };
 
+function hydrateInventoryBatchRows(rows = [], facData = [], medData = [], thresholdMap = null) {
+  const facById = new Map((facData || []).map((f) => [f.id, f]));
+  const medById = new Map((medData || []).map((m) => [m.id, m]));
+  return (rows || []).map((item) => ({
+    ...item,
+    threshold: thresholdMap
+      ? (thresholdMap.get(`${item.facility_id}:${item.medicine_id}`) ?? item.threshold ?? 0)
+      : (item.threshold ?? 0),
+    facility: item.facility || (item.facility_id ? facById.get(item.facility_id) || null : null),
+    medicine: item.medicine || (item.medicine_id ? medById.get(item.medicine_id) || null : null),
+    origin_facility:
+      item.origin_facility ||
+      (item.origin_facility_id ? facById.get(item.origin_facility_id) || null : null),
+  }));
+}
+
 export function useInventoryData({ isBhw = false }) {
   const location = useLocation();
+  const modalContext = useContext(ModalContainerContext);
+  const isViewActive = modalContext?.isViewActive ?? true;
   const { profile } = useAuth();
   const canManage = profile?.role === "PHARMA_I" || profile?.role === "PHARMA_II";
   const ownFacilityId = profile?.facility_id || null;
 
-  const [inventory, setInventory] = useState(() => getSnapshot(STORAGE_KEYS.INVENTORY, []));
   const [facilities, setFacilities] = useState(() => getSnapshot(STORAGE_KEYS.FACILITIES, []));
   const [medicines, setMedicines] = useState(() => getSnapshot(STORAGE_KEYS.MEDICINES, []));
+  const [inventory, setInventory] = useState(() =>
+    hydrateInventoryBatchRows(
+      getSnapshot(STORAGE_KEYS.INVENTORY, []),
+      getSnapshot(STORAGE_KEYS.FACILITIES, []),
+      getSnapshot(STORAGE_KEYS.MEDICINES, []),
+      null
+    )
+  );
   const [suppliers, setSuppliers] = useState(() => getSnapshot(STORAGE_KEYS.SUPPLIERS, []));
   const [dispensingSummary, setDispensingSummary] = useState(() => getSnapshot(STORAGE_KEYS.DISPENSING_SUMMARY, []));
   const [otherPrograms, setOtherPrograms] = useState(() => getSnapshot(STORAGE_KEYS.OTHER_PROGRAMS, []));
+  const [stockReturns, setStockReturns] = useState(() => getSnapshot(STORAGE_KEYS.STOCK_RETURNS, []));
 
   useEffect(() => {
     const handleProgramsChanged = () => {
@@ -83,6 +117,26 @@ export function useInventoryData({ isBhw = false }) {
       .catch(() => {});
     return () => window.removeEventListener("prds:other-programs-changed", handleProgramsChanged);
   }, []);
+
+  useEffect(() => {
+    if (isBhw) return undefined;
+    const loadReturns = () => {
+      fetchStockReturns()
+        .then((rows) => {
+          if (Array.isArray(rows)) {
+            setStockReturns(rows);
+          }
+        })
+        .catch(() => {});
+    };
+    const handleReturnsChanged = () => {
+      setStockReturns(getSnapshot(STORAGE_KEYS.STOCK_RETURNS, []));
+      loadReturns();
+    };
+    window.addEventListener("prds:stock-returns-changed", handleReturnsChanged);
+    loadReturns();
+    return () => window.removeEventListener("prds:stock-returns-changed", handleReturnsChanged);
+  }, [isBhw]);
   const [searchTerm, setSearchTerm] = useState(
     () => readStored(`${STORAGE_PREFIX}${profile?.id}:search`) || ""
   );
@@ -211,8 +265,12 @@ export function useInventoryData({ isBhw = false }) {
   // Keep facilityFilter synced with a valid health facility if it is currently unset or "ALL"
   useEffect(() => {
     if (!isBhw && (!facilityFilter || facilityFilter === "ALL") && defaultFacilityId) {
-      setFacilityFilter(defaultFacilityId);
+      const timer = setTimeout(() => {
+        setFacilityFilter(defaultFacilityId);
+      }, 0);
+      return () => clearTimeout(timer);
     }
+    return undefined;
   }, [isBhw, facilityFilter, defaultFacilityId]);
 
   const activeFacilityId = useMemo(() => {
@@ -292,8 +350,11 @@ export function useInventoryData({ isBhw = false }) {
 
   const isViewingCho = useMemo(() => {
     if (isBhw) return false;
-    const currentFac = selectedFacility || facilities.find((f) => f.id === activeFacilityId);
-    return isChoFacility(currentFac);
+    const currentFac =
+      selectedFacility ||
+      facilities.find((f) => f.id === activeFacilityId) ||
+      activeFacilityId;
+    return !currentFac || isChoFacility(currentFac);
   }, [isBhw, selectedFacility, facilities, activeFacilityId]);
 
   const { reservedByMedicine, reservationsByMedicine } = useMemo(() => {
@@ -303,10 +364,26 @@ export function useInventoryData({ isBhw = false }) {
     return computeProgramReservations(otherPrograms);
   }, [otherPrograms, isViewingCho]);
 
+  const returnedLotsByMedicine = useMemo(() => {
+    if (!isViewingCho) {
+      return new Map();
+    }
+    return computeConfirmedReturnedLotsByMedicine(stockReturns, {
+      facilities,
+      medicines,
+      choFacilityId: activeFacilityId,
+    });
+  }, [stockReturns, facilities, medicines, activeFacilityId, isViewingCho]);
+
   // Grouped medicine rows for dispensable stock (with reservations deducted from available stock)
   const groupedDispensableInventory = useMemo(
-    () => buildInventoryMedicineRows(dispensableLots, { reservedByMedicine, reservationsByMedicine }),
-    [dispensableLots, reservedByMedicine, reservationsByMedicine]
+    () =>
+      buildInventoryMedicineRows(dispensableLots, {
+        reservedByMedicine,
+        reservationsByMedicine,
+        returnedLotsByMedicine,
+      }),
+    [dispensableLots, reservedByMedicine, reservationsByMedicine, returnedLotsByMedicine]
   );
 
   // Grouped medicine rows for expired stock (expired batches cannot be allocated to programs)
@@ -362,22 +439,37 @@ export function useInventoryData({ isBhw = false }) {
     const totalItems = groupedExpiredInventory.length;
     let totalUnits = 0;
     let totalLossValue = 0;
+    let oldestExpiredDays = 0;
+    const facilityIds = new Set();
 
     expiredLots.forEach((lot) => {
       const qty = Number(lot.quantity || 0);
       const unitCost = Number(lot.unit_cost || lot.medicine?.unit_cost || 0);
       totalUnits += qty;
       totalLossValue += qty * unitCost;
+      if (lot.facility_id) facilityIds.add(lot.facility_id);
+      const daysPast = getExpiredDays(lot.expiration_date);
+      if (daysPast > oldestExpiredDays) oldestExpiredDays = daysPast;
     });
+
+    const disposedLots = scopeInventory.filter((lot) => isDisposedLot(lot));
+    const disposedUnits = disposedLots.reduce(
+      (sum, lot) => sum + Number(lot.disposed_quantity || lot.quantity || 0),
+      0
+    );
 
     return {
       totalItems,
       totalUnits,
       totalLots: expiredLots.length,
+      affectedFacilities: facilityIds.size,
+      oldestExpiredDays,
+      disposedLotsCount: disposedLots.length,
+      disposedUnits,
       totalLossValue: isBhw ? 0 : totalLossValue,
-      status: "Pending Condemnation",
+      status: totalItems > 0 ? "Awaiting Disposal" : "All Clear",
     };
-  }, [groupedExpiredInventory, expiredLots, isBhw]);
+  }, [groupedExpiredInventory, expiredLots, scopeInventory, isBhw]);
 
   // Dedicated metrics for Returned Stock Inventory tab
   const returnedSummary = useMemo(() => {
@@ -450,28 +542,11 @@ export function useInventoryData({ isBhw = false }) {
 
   const preFilteredInventory = useMemo(() => {
     const normalizedSearch = searchTerm.trim().toLowerCase();
+    if (!normalizedSearch) return groupedInventory;
 
     return groupedInventory.filter((item) => {
-      const searchableText = [
-        item.medicine?.generic_name,
-        item.brand_name,
-        item.medicine?.brand_name,
-        item.supplier_name,
-        item.medicine?.dosage,
-        item.medicine?.unit_of_measure,
-        item.facility?.facility_name,
-        item.batch_number,
-        item.po_number,
-        ...(item.lots || []).map((lot) => lot.brand_name),
-        ...(item.lots || []).map((lot) => lot.supplier_name || lot.supplier?.supplier_name),
-        ...(item.lots || []).map((lot) => lot.batch_number),
-        ...(item.lots || []).map((lot) => lot.po_number),
-      ]
-        .filter(Boolean)
-        .join(" ")
-        .toLowerCase();
-
-      return !normalizedSearch || searchableText.includes(normalizedSearch);
+      const searchableText = item._searchText ?? buildInventoryRowSearchText(item);
+      return searchableText.includes(normalizedSearch);
     });
   }, [groupedInventory, searchTerm]);
 
@@ -544,29 +619,18 @@ export function useInventoryData({ isBhw = false }) {
           for (const fmt of fmtRows || []) {
             offlineThresholdMap.set(`${fmt.facility_id}:${fmt.medicine_id}`, Number(fmt.threshold || 0));
           }
-        } catch {}
+        } catch {
+          // SQLite fallback hydration error — proceed with already loaded local rows.
+        }
       }
-      const hydratedOfflineInv = offlineInv.map((item) => ({
-        ...item,
-        threshold: offlineThresholdMap.get(`${item.facility_id}:${item.medicine_id}`) ?? item.threshold ?? 0,
-        facility:
-          item.facility ||
-          (item.facility_id ? facData.find((facility) => facility.id === item.facility_id) || null : null),
-        medicine:
-          item.medicine ||
-          (item.medicine_id ? medData.find((med) => med.id === item.medicine_id) || null : null),
-        origin_facility:
-          item.origin_facility ||
-          (item.origin_facility_id
-            ? facData.find((facility) => facility.id === item.origin_facility_id) || null
-            : null),
-      }));
-      const reconciledInv = await reconcileConfirmedReturnsIntoInventory(hydratedOfflineInv, {
-        facilities: facData,
-        medicines: medData,
-      });
-      setInventory(reconciledInv);
-      saveSnapshot(STORAGE_KEYS.INVENTORY, reconciledInv);
+      const hydratedOfflineInv = hydrateInventoryBatchRows(
+        offlineInv,
+        facData,
+        medData,
+        offlineThresholdMap
+      ).filter(isCommercialInventoryRow);
+      setInventory(hydratedOfflineInv);
+      saveSnapshot(STORAGE_KEYS.INVENTORY, hydratedOfflineInv);
       if (typeof window !== "undefined" && typeof window.dispatchEvent === "function") {
         window.dispatchEvent(new CustomEvent("prds:inventory-updated-by-module"));
       }
@@ -588,9 +652,16 @@ export function useInventoryData({ isBhw = false }) {
             unit_cost,
             brand_name,
             supplier_name,
+            supplier_address,
+            supplier_contact,
+            origin_facility_id,
             intake_type,
             return_reason,
             status,
+            disposed_at,
+            disposal_method,
+            disposed_by,
+            disposed_quantity,
             date_received,
             expiration_date,
             updated_at,
@@ -626,11 +697,12 @@ export function useInventoryData({ isBhw = false }) {
         let localLotMap = new Map();
         let localBatchKeyMap = new Map();
         let localRows = [];
+        let sqliteDb = null;
         if (isTauriEnvironment()) {
           try {
-            const db = await getSqliteDb();
-            localRows = await db.select(
-              "SELECT id, facility_id, medicine_id, batch_number, po_number, unit_cost, origin_facility_id, intake_type, return_reason, status, brand_name, supplier_name, supplier_address, supplier_contact, disposed_at, disposal_method, disposed_by, quantity, date_received, expiration_date FROM inventory"
+            sqliteDb = await getSqliteDb();
+            localRows = await sqliteDb.select(
+              "SELECT id, facility_id, medicine_id, batch_number, po_number, unit_cost, origin_facility_id, intake_type, return_reason, status, brand_name, supplier_name, supplier_address, supplier_contact, disposed_at, disposal_method, disposed_by, disposed_quantity, quantity, date_received, expiration_date FROM inventory"
             );
             for (const r of localRows || []) {
               if (r.id) localLotMap.set(r.id, r);
@@ -643,30 +715,49 @@ export function useInventoryData({ isBhw = false }) {
         }
 
         if (result.data) {
+          const driftedSqliteRows = [];
           const remoteRows = result.data.map((item) => {
             const bKey = `${item.facility_id || ""}:${item.medicine_id || ""}:${normalizeLotNumber(item.batch_number)}`;
-            const local = localLotMap.get(item.id) || localBatchKeyMap.get(bKey);
-            return {
+            const localById = localLotMap.get(item.id);
+            const local = localById || localBatchKeyMap.get(bKey);
+            const merged = {
               ...item,
-              po_number: item.po_number || local?.po_number || null,
-              brand_name: item.brand_name || local?.brand_name || null,
-              supplier_name: item.supplier_name || local?.supplier_name || null,
-              supplier_address: item.supplier_address || local?.supplier_address || null,
-              supplier_contact: item.supplier_contact || local?.supplier_contact || null,
-              unit_cost: item.unit_cost ?? local?.unit_cost ?? 0,
-              origin_facility_id: item.origin_facility_id || local?.origin_facility_id || null,
-              intake_type: item.intake_type || local?.intake_type || "PROCUREMENT",
-              return_reason: item.return_reason || local?.return_reason || null,
-              status: item.status || local?.status || "ACTIVE",
-              disposed_at: item.disposed_at || local?.disposed_at || null,
-              disposal_method: item.disposal_method || local?.disposal_method || null,
-              disposed_by: item.disposed_by || local?.disposed_by || null,
+              ...mergeRemoteInventoryMetadata(item, local),
             };
+            if (
+              sqliteDb &&
+              localById &&
+              ((localById.origin_facility_id || null) !== (merged.origin_facility_id || null) ||
+                (localById.intake_type || "PROCUREMENT") !== (merged.intake_type || "PROCUREMENT"))
+            ) {
+              driftedSqliteRows.push({
+                id: item.id,
+                origin_facility_id: merged.origin_facility_id ?? null,
+                intake_type: merged.intake_type || "PROCUREMENT",
+              });
+            }
+            return merged;
           });
 
+          if (sqliteDb && driftedSqliteRows.length > 0) {
+            for (const row of driftedSqliteRows) {
+              try {
+                await sqliteDb.execute(
+                  "UPDATE inventory SET origin_facility_id = ?, intake_type = ? WHERE id = ?",
+                  [row.origin_facility_id, row.intake_type, row.id]
+                );
+              } catch {
+                // Non-fatal: SQLite cache will refresh on next background sync
+              }
+            }
+          }
+
           const remoteIds = new Set(remoteRows.map((r) => r.id));
+          const protectedIds = await getProtectedOutboxRecordIds(profile?.id);
+          // Only re-attach local SQLite rows that are still awaiting outbox sync so server-deleted
+          // or replaced rows are not resurrected from stale local state.
           const missingLocalRows = (localRows || []).filter(
-            (r) => !remoteIds.has(r.id) && !isDisposedLot(r)
+            (r) => r?.id && !remoteIds.has(r.id) && !isDisposedLot(r) && protectedIds.has(String(r.id))
           );
 
           result.data = [...remoteRows, ...missingLocalRows];
@@ -687,7 +778,7 @@ export function useInventoryData({ isBhw = false }) {
         fetchInventorySafely(),
         supabase
           .from("facilities")
-          .select("id, facility_name, facility_code, facility_type")
+          .select("id, facility_name, facility_code, facility_type, connectivity_mode")
           .eq("status", "ACTIVE")
           .order("facility_name", { ascending: true }),
         supabase
@@ -745,42 +836,31 @@ export function useInventoryData({ isBhw = false }) {
         }
       }
 
-      const invData = rawInvData.map((item) => ({
-        ...item,
-        threshold: thresholdMap.get(`${item.facility_id}:${item.medicine_id}`) ?? item.threshold ?? 0,
-        facility:
-          item.facility ||
-          (item.facility_id ? facData.find((facility) => facility.id === item.facility_id) || null : null),
-        medicine:
-          item.medicine ||
-          (item.medicine_id ? medData.find((med) => med.id === item.medicine_id) || null : null),
-        origin_facility:
-          item.origin_facility ||
-          (item.origin_facility_id
-            ? facData.find((facility) => facility.id === item.origin_facility_id) || null
-            : null),
-      }));
-
-      const reconciledInv = await reconcileConfirmedReturnsIntoInventory(invData, {
-        facilities: facData,
-        medicines: medData,
-      });
+      const invData = hydrateInventoryBatchRows(
+        rawInvData,
+        facData,
+        medData,
+        thresholdMap
+      ).filter(isCommercialInventoryRow);
 
       const supData = [];
       const dispData = dispensingResult.data || [];
 
-      setInventory(reconciledInv);
+      setInventory(invData);
       setFacilities(facData);
       setMedicines(medData);
       setSuppliers(supData);
       setDispensingSummary(dispData);
 
       // Save to local snapshot store for instant offline access!
-      saveSnapshot(STORAGE_KEYS.INVENTORY, reconciledInv);
+      saveSnapshot(STORAGE_KEYS.INVENTORY, invData);
       saveSnapshot(STORAGE_KEYS.FACILITIES, facData);
       saveSnapshot(STORAGE_KEYS.MEDICINES, medData);
       saveSnapshot(STORAGE_KEYS.SUPPLIERS, supData);
       saveSnapshot(STORAGE_KEYS.DISPENSING_SUMMARY, dispData);
+      if (thresholdsResult?.data && thresholdsResult.data.length > 0) {
+        saveSnapshot(STORAGE_KEYS.THRESHOLDS, thresholdsResult.data);
+      }
       if (typeof window !== "undefined" && typeof window.dispatchEvent === "function") {
         window.dispatchEvent(new CustomEvent("prds:inventory-updated-by-module"));
       }
@@ -804,7 +884,7 @@ export function useInventoryData({ isBhw = false }) {
     } finally {
       setIsLoading(false);
     }
-  }, [ownFacilityId]);
+  }, [ownFacilityId, profile?.id]);
 
   useEffect(() => {
     const timerId = window.setTimeout(() => {
@@ -814,34 +894,55 @@ export function useInventoryData({ isBhw = false }) {
     return () => window.clearTimeout(timerId);
   }, [loadInventory]);
 
+  const inventoryRefresherRef = useRef(null);
+  const isViewActiveRef = useRef(isViewActive);
+
   useEffect(() => {
+    const refresher = createVisibilityCoalescedRefresher({
+      onRefresh: () => {
+        loadInventory(true);
+      },
+      delayMs: 350,
+    });
+    refresher.setActive(isViewActiveRef.current);
+    inventoryRefresherRef.current = refresher;
+
     const handleInventoryChange = () => {
-      loadInventory(true);
+      refresher.schedule();
     };
     window.addEventListener("prds:inventory-changed", handleInventoryChange);
     window.addEventListener("prds:stock-returns-changed", handleInventoryChange);
-    return () => {
-      window.removeEventListener("prds:inventory-changed", handleInventoryChange);
-      window.removeEventListener("prds:stock-returns-changed", handleInventoryChange);
-    };
-  }, [loadInventory]);
+    window.addEventListener("prds:medicines-changed", handleInventoryChange);
+    window.addEventListener("prds:facilities-changed", handleInventoryChange);
 
-  useEffect(() => {
     const channel = supabase
       .channel("inventory-sync")
       .on(
         "postgres_changes",
         { event: "*", schema: "public", table: "inventory" },
         () => {
-          loadInventory(true);
+          refresher.schedule();
         }
       )
       .subscribe();
 
     return () => {
+      window.removeEventListener("prds:inventory-changed", handleInventoryChange);
+      window.removeEventListener("prds:stock-returns-changed", handleInventoryChange);
+      window.removeEventListener("prds:medicines-changed", handleInventoryChange);
+      window.removeEventListener("prds:facilities-changed", handleInventoryChange);
       supabase.removeChannel(channel);
+      refresher.dispose();
+      if (inventoryRefresherRef.current === refresher) {
+        inventoryRefresherRef.current = null;
+      }
     };
   }, [loadInventory]);
+
+  useEffect(() => {
+    isViewActiveRef.current = isViewActive;
+    inventoryRefresherRef.current?.setActive(isViewActive);
+  }, [isViewActive]);
 
   const openCreateModal = (_defaultIntakeType = "PROCUREMENT", preselectedMedicineId = "") => {
     setSelectedItem(null);
@@ -913,7 +1014,7 @@ export function useInventoryData({ isBhw = false }) {
         "Unit of Measurement",
         "Lot Number",
         "Return ID",
-        "Returning Station",
+        "Returning Center",
         "Active Quantity",
         ...(!isBhw ? ["Unit Cost (PHP)", "Total Value (PHP)"] : []),
         "Expiration Date",
@@ -965,7 +1066,7 @@ export function useInventoryData({ isBhw = false }) {
       ];
 
       const rows = sortedInventory.map((item) => {
-        const unitCost = Number(item.medicine?.unit_cost || 0);
+        const unitCost = Number(item.unit_cost ?? item.medicine?.unit_cost ?? 0);
         const qty = Number(item.quantity || 0);
         const loss = qty * unitCost;
         const days = daysUntilExpiry(item.expiration_date);
@@ -982,7 +1083,7 @@ export function useInventoryData({ isBhw = false }) {
           ...(!isBhw ? [unitCost.toFixed(2), loss.toFixed(2)] : []),
           item.expiration_date ? new Date(item.expiration_date).toISOString().slice(0, 10) : "",
           daysExpired,
-          "Pending Condemnation",
+          "Awaiting Disposal",
           item.updated_at ? new Date(item.updated_at).toLocaleDateString("en-US") : "",
         ];
       });
@@ -1030,7 +1131,7 @@ export function useInventoryData({ isBhw = false }) {
         item.threshold,
         status.label,
         adc ? Math.round(adc * 30) : "",
-        daysOfSupply || "",
+        daysOfSupply !== "" && daysOfSupply !== null && daysOfSupply !== undefined ? daysOfSupply : "",
         item.expiration_date ? new Date(item.expiration_date).toISOString().slice(0, 10) : "",
         item.updated_at ? new Date(item.updated_at).toLocaleDateString("en-US") : "",
       ];
@@ -1353,8 +1454,6 @@ export function useInventoryData({ isBhw = false }) {
     setIsSaving(true);
     setInventoryError("");
 
-    const resolveSupplier = async () => null;
-
     if (!isEditing) {
       // Create mode: Multi-item PO batch
       const generatedPoNumber = normalizePoNumber(formValues.po_number);
@@ -1375,6 +1474,29 @@ export function useInventoryData({ isBhw = false }) {
         is_custom: Boolean(item.is_threshold_custom),
         updated_at: new Date().toISOString(),
       }));
+      // Deduplicate by (facility_id, medicine_id) so a multi-lot PO with two batches of the same
+      // medicine never sends duplicate conflict keys in a single `.upsert()` call (Postgres 21000).
+      const thresholdByKey = new Map();
+      for (const thr of thresholdsToUpsert) {
+        if (thr?.facility_id && thr?.medicine_id) {
+          thresholdByKey.set(`${thr.facility_id}:${thr.medicine_id}`, thr);
+        }
+      }
+      const uniqueThresholdsToUpsert = Array.from(thresholdByKey.values());
+      const syncThresholdsSnapshotLocally = (thresholdEntries) => {
+        if (!Array.isArray(thresholdEntries) || thresholdEntries.length === 0) return;
+        const existingThresholds = getSnapshot(STORAGE_KEYS.THRESHOLDS, []);
+        const mergedByKey = new Map(
+          (Array.isArray(existingThresholds) ? existingThresholds : [])
+            .filter((t) => t?.facility_id && t?.medicine_id)
+            .map((t) => [`${t.facility_id}:${t.medicine_id}`, t])
+        );
+        for (const thr of thresholdEntries) {
+          const key = `${thr.facility_id}:${thr.medicine_id}`;
+          mergedByKey.set(key, { ...(mergedByKey.get(key) || {}), ...thr });
+        }
+        saveSnapshot(STORAGE_KEYS.THRESHOLDS, Array.from(mergedByKey.values()));
+      };
 
       const recordsToInsert = (formValues.items || []).map((item) => {
         const id = item.id || crypto.randomUUID();
@@ -1401,63 +1523,87 @@ export function useInventoryData({ isBhw = false }) {
         };
       });
 
-      const isOnline = isCurrentNetworkOnline();
+      const persistInventoryBatchesInSqlite = async (records) => {
+        if (!isTauriEnvironment() || !records?.length) return;
+        const db = await getSqliteDb();
+        for (const rec of records) {
+          const recordWithId = { ...rec, id: rec.id || crypto.randomUUID() };
+          await db.execute(
+            `INSERT OR REPLACE INTO inventory (id, facility_id, medicine_id, quantity, batch_number, po_number, unit_cost, date_received, expiration_date, origin_facility_id, intake_type, return_reason, status, brand_name, supplier_name, supplier_address, supplier_contact, data_json, updated_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+            [
+              recordWithId.id,
+              recordWithId.facility_id,
+              recordWithId.medicine_id,
+              recordWithId.quantity,
+              recordWithId.batch_number,
+              recordWithId.po_number || null,
+              recordWithId.unit_cost ?? 0,
+              recordWithId.date_received,
+              recordWithId.expiration_date,
+              recordWithId.origin_facility_id || null,
+              recordWithId.intake_type || "PROCUREMENT",
+              recordWithId.return_reason || null,
+              recordWithId.status || "ACTIVE",
+              recordWithId.brand_name || null,
+              recordWithId.supplier_name || null,
+              recordWithId.supplier_address || null,
+              recordWithId.supplier_contact || null,
+              JSON.stringify(recordWithId),
+              recordWithId.updated_at,
+            ]
+          );
+        }
+      };
 
-      if (!isOnline) {
-        if (isTauriEnvironment()) {
-          try {
-            const db = await getSqliteDb();
-            for (const rec of recordsToInsert) {
-              await db.execute(
-                `INSERT OR REPLACE INTO inventory (id, facility_id, medicine_id, quantity, batch_number, po_number, unit_cost, date_received, expiration_date, origin_facility_id, intake_type, return_reason, status, brand_name, supplier_name, supplier_address, supplier_contact, data_json, updated_at)
-                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-                [
-                  rec.id,
-                  rec.facility_id,
-                  rec.medicine_id,
-                  rec.quantity,
-                  rec.batch_number,
-                  rec.po_number,
-                  rec.unit_cost,
-                  rec.date_received,
-                  rec.expiration_date,
-                  rec.origin_facility_id,
-                  rec.intake_type,
-                  rec.return_reason,
-                  rec.status,
-                  rec.brand_name,
-                  rec.supplier_name,
-                  rec.supplier_address,
-                  rec.supplier_contact,
-                  JSON.stringify(rec),
-                  rec.updated_at,
-                ]
-              );
-            }
-            for (const thr of thresholdsToUpsert) {
-              await db.execute(
-                `INSERT INTO facility_medicine_thresholds (id, facility_id, medicine_id, threshold, is_custom, updated_at)
-                 VALUES (?, ?, ?, ?, ?, ?)
-                 ON CONFLICT(facility_id, medicine_id) DO UPDATE SET threshold = excluded.threshold, is_custom = excluded.is_custom, updated_at = excluded.updated_at`,
-                [crypto.randomUUID(), thr.facility_id, thr.medicine_id, thr.threshold, thr.is_custom ? 1 : 0, thr.updated_at]
-              );
-            }
-          } catch (dbErr) {
-            console.warn("Failed to write to local SQLite on offline save inventory:", dbErr);
+      const persistThresholdsInSqlite = async (thresholds) => {
+        if (!isTauriEnvironment() || !thresholds?.length) return;
+        const db = await getSqliteDb();
+        for (const thr of thresholds) {
+          await db.execute(
+            `INSERT INTO facility_medicine_thresholds (id, facility_id, medicine_id, threshold, is_custom, updated_at)
+             VALUES (?, ?, ?, ?, ?, ?)
+             ON CONFLICT(facility_id, medicine_id) DO UPDATE SET threshold = excluded.threshold, is_custom = excluded.is_custom, updated_at = excluded.updated_at`,
+            [crypto.randomUUID(), thr.facility_id, thr.medicine_id, thr.threshold, thr.is_custom ? 1 : 0, thr.updated_at]
+          );
+        }
+      };
+
+      const enqueueCustomThresholds = async (thresholds) => {
+        for (const thr of thresholds || []) {
+          if (thr.is_custom) {
+            await enqueueMutation({
+              mutationType: "RPC",
+              target: "update_bhw_inventory_threshold",
+              payload: {
+                p_medicine_id: thr.medicine_id,
+                p_threshold: thr.threshold,
+                p_facility_id: thr.facility_id,
+              },
+            });
           }
         }
+      };
 
+      const saveOfflineAddStock = async () => {
+        const offlinePayloads = recordsToInsert.map((rec) => createOfflineInsertPayload(rec));
+        try {
+          await persistInventoryBatchesInSqlite(offlinePayloads);
+          await persistThresholdsInSqlite(uniqueThresholdsToUpsert);
+        } catch (dbErr) {
+          console.warn("Failed to write to local SQLite on offline save inventory:", dbErr);
+        }
+
+        // Preserve all inventory columns (po_number, unit_cost, brand_name, supplier_*, intake_type, status)
+        // in the offline outbox payload so cloud sync records complete PO batch metadata.
         const offlineRecords = [];
-        for (const payload of recordsToInsert) {
-          const { origin_facility_id, intake_type, return_reason, status, po_number, unit_cost, brand_name, supplier_name, supplier_address, supplier_contact, ...standardPayload } = payload;
-          const insertPayload = createOfflineInsertPayload({ id: payload.id, ...standardPayload });
+        for (const insertPayload of offlinePayloads) {
           const newRecord = {
-            ...payload,
-            id: insertPayload.id,
-            facility: facilities.find((f) => f.id === payload.facility_id),
-            origin_facility: facilities.find((f) => f.id === payload.origin_facility_id),
-            medicine: medicines.find((m) => m.id === payload.medicine_id),
-            supplier: null,
+            ...insertPayload,
+            facility: facilities.find((f) => f.id === insertPayload.facility_id),
+            origin_facility: facilities.find((f) => f.id === insertPayload.origin_facility_id),
+            medicine: medicines.find((m) => m.id === insertPayload.medicine_id),
+            supplier: suppliers.find((s) => s.id === insertPayload.supplier_id) || null,
           };
           await enqueueMutation({
             mutationType: "INSERT",
@@ -1466,6 +1612,8 @@ export function useInventoryData({ isBhw = false }) {
           });
           offlineRecords.push(newRecord);
         }
+        await enqueueCustomThresholds(uniqueThresholdsToUpsert);
+        syncThresholdsSnapshotLocally(uniqueThresholdsToUpsert);
 
         setInventory((prev) => {
           const next = [...offlineRecords, ...prev];
@@ -1475,61 +1623,34 @@ export function useInventoryData({ isBhw = false }) {
 
         setIsSaving(false);
         closeModal();
+      };
+
+      const isOnline = isCurrentNetworkOnline();
+
+      if (!isOnline) {
+        await saveOfflineAddStock();
         return;
       }
 
       try {
-        if (isTauriEnvironment()) {
+        if (uniqueThresholdsToUpsert.length > 0) {
           try {
-            const db = await getSqliteDb();
-            for (const rec of recordsToInsert) {
-              await db.execute(
-                `INSERT OR REPLACE INTO inventory (id, facility_id, medicine_id, quantity, batch_number, po_number, unit_cost, date_received, expiration_date, origin_facility_id, intake_type, return_reason, status, brand_name, supplier_name, supplier_address, supplier_contact, data_json, updated_at)
-                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-                [
-                  rec.id,
-                  rec.facility_id,
-                  rec.medicine_id,
-                  rec.quantity,
-                  rec.batch_number,
-                  rec.po_number,
-                  rec.unit_cost,
-                  rec.date_received,
-                  rec.expiration_date,
-                  rec.origin_facility_id,
-                  rec.intake_type,
-                  rec.return_reason,
-                  rec.status,
-                  rec.brand_name,
-                  rec.supplier_name,
-                  rec.supplier_address,
-                  rec.supplier_contact,
-                  JSON.stringify(rec),
-                  rec.updated_at,
-                ]
-              );
-            }
-            for (const thr of thresholdsToUpsert) {
-              await db.execute(
-                `INSERT INTO facility_medicine_thresholds (id, facility_id, medicine_id, threshold, is_custom, updated_at)
-                 VALUES (?, ?, ?, ?, ?, ?)
-                 ON CONFLICT(facility_id, medicine_id) DO UPDATE SET threshold = excluded.threshold, is_custom = excluded.is_custom, updated_at = excluded.updated_at`,
-                [crypto.randomUUID(), thr.facility_id, thr.medicine_id, thr.threshold, thr.is_custom ? 1 : 0, thr.updated_at]
-              );
-            }
-          } catch (dbErr) {
-            console.warn("Failed to write to local SQLite on save inventory:", dbErr);
-          }
-        }
-
-        if (thresholdsToUpsert.length > 0) {
-          try {
-            await supabase
+            const { error: thrErr } = await supabase
               .from("facility_medicine_thresholds")
-              .upsert(thresholdsToUpsert, { onConflict: "facility_id,medicine_id" });
+              .upsert(uniqueThresholdsToUpsert, { onConflict: "facility_id,medicine_id" });
+            if (thrErr) {
+              console.warn("Could not upsert facility_medicine_thresholds:", thrErr);
+              if (!isCurrentNetworkOnline() || isConnectivityError(thrErr)) {
+                await enqueueCustomThresholds(uniqueThresholdsToUpsert);
+              }
+            }
           } catch (thrErr) {
             console.warn("Could not upsert facility_medicine_thresholds:", thrErr);
+            if (!isCurrentNetworkOnline() || isConnectivityError(thrErr)) {
+              await enqueueCustomThresholds(uniqueThresholdsToUpsert);
+            }
           }
+          syncThresholdsSnapshotLocally(uniqueThresholdsToUpsert);
         }
 
         let insertRes = await supabase.from("inventory").insert(recordsToInsert);
@@ -1540,10 +1661,26 @@ export function useInventoryData({ isBhw = false }) {
             String(insertRes.error.message || "").toLowerCase().includes("does not exist") ||
             String(insertRes.error.message || "").toLowerCase().includes("column")
           ) {
-            const fallbackRecords = recordsToInsert.map((rec) => {
-              const { origin_facility_id, intake_type, return_reason, status, po_number, unit_cost, brand_name, supplier_name, supplier_address, supplier_contact, ...rest } = rec;
-              return { id: rec.id, ...rest };
-            });
+            const fallbackRecords = recordsToInsert.map((rec) => ({
+              id: rec.id,
+              ...Object.fromEntries(
+                Object.entries(rec).filter(
+                  ([key]) =>
+                    ![
+                      "origin_facility_id",
+                      "intake_type",
+                      "return_reason",
+                      "status",
+                      "po_number",
+                      "unit_cost",
+                      "brand_name",
+                      "supplier_name",
+                      "supplier_address",
+                      "supplier_contact",
+                    ].includes(key)
+                )
+              ),
+            }));
             insertRes = await supabase.from("inventory").insert(fallbackRecords);
           }
         }
@@ -1552,75 +1689,23 @@ export function useInventoryData({ isBhw = false }) {
           throw insertRes.error;
         }
 
+        try {
+          await persistInventoryBatchesInSqlite(recordsToInsert);
+          await persistThresholdsInSqlite(uniqueThresholdsToUpsert);
+        } catch (dbErr) {
+          console.warn("Failed to write to local SQLite on save inventory:", dbErr);
+        }
+
         setIsSaving(false);
         closeModal();
         await loadInventory();
       } catch (error) {
         const isNetworkErr =
           !isCurrentNetworkOnline() ||
-          error.message?.includes("Failed to fetch") ||
-          error.message?.includes("NetworkError");
+          isConnectivityError(error);
 
         if (isNetworkErr) {
-          if (isTauriEnvironment()) {
-            try {
-              const db = await getSqliteDb();
-              for (const rec of recordsToInsert) {
-                await db.execute(
-                  `INSERT OR REPLACE INTO inventory (id, facility_id, medicine_id, supplier_id, quantity, batch_number, po_number, unit_cost, date_received, expiration_date, origin_facility_id, intake_type, return_reason, status, updated_at)
-                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-                  [
-                    rec.id || crypto.randomUUID(),
-                    rec.facility_id,
-                    rec.medicine_id,
-                    rec.supplier_id,
-                    rec.quantity,
-                    rec.batch_number,
-                    rec.po_number,
-                    rec.unit_cost,
-                    rec.date_received,
-                    rec.expiration_date,
-                    rec.origin_facility_id,
-                    rec.intake_type,
-                    rec.return_reason,
-                    rec.status,
-                    rec.updated_at,
-                  ]
-                );
-              }
-            } catch (dbErr) {
-              console.warn("Failed to write to local SQLite on offline save inventory:", dbErr);
-            }
-          }
-
-          const offlineRecords = [];
-          for (const payload of recordsToInsert) {
-            const { origin_facility_id, intake_type, return_reason, status, po_number, unit_cost, ...standardPayload } = payload;
-            const insertPayload = createOfflineInsertPayload(standardPayload);
-            const newRecord = {
-              ...payload,
-              id: insertPayload.id,
-              facility: facilities.find((f) => f.id === payload.facility_id),
-              origin_facility: facilities.find((f) => f.id === payload.origin_facility_id),
-              medicine: medicines.find((m) => m.id === payload.medicine_id),
-              supplier: suppliers.find((s) => s.id === payload.supplier_id),
-            };
-            await enqueueMutation({
-              mutationType: "INSERT",
-              target: "inventory",
-              payload: insertPayload,
-            });
-            offlineRecords.push(newRecord);
-          }
-
-          setInventory((prev) => {
-            const next = [...offlineRecords, ...prev];
-            saveSnapshot(STORAGE_KEYS.INVENTORY, next);
-            return next;
-          });
-
-          setIsSaving(false);
-          closeModal();
+          await saveOfflineAddStock();
         } else {
           setInventoryError(error.message || "Failed to record inventory batch.");
           setIsSaving(false);
@@ -1647,164 +1732,126 @@ export function useInventoryData({ isBhw = false }) {
       updated_at: new Date().toISOString(),
     };
 
-    const isOnline = isCurrentNetworkOnline();
+    const originalQuantity = Number(selectedItem?.quantity ?? 0);
+    const preservedOriginFacilityId = selectedItem?.origin_facility_id || null;
+    const preservedIntakeType = selectedItem?.intake_type || "PROCUREMENT";
+    const preservedReturnReason = selectedItem?.return_reason || null;
+    // Do not send p_threshold on batch edits unless explicitly changing the threshold,
+    // because update_inventory_batch_delta forces facility_medicine_thresholds.is_custom = true
+    // whenever p_threshold is non-null.
+    const explicitThreshold =
+      formValues.threshold !== undefined &&
+      formValues.threshold !== "" &&
+      Number(formValues.threshold) !== Number(selectedItem?.threshold ?? 0)
+        ? Number(formValues.threshold)
+        : null;
+    const rpcDeltaPayload = {
+      p_batch_number: payload.batch_number,
+      p_date_received: payload.date_received,
+      p_expiration_date: payload.expiration_date,
+      p_inventory_id: selectedItem.id,
+      p_po_number: payload.po_number ?? "",
+      p_quantity: payload.quantity,
+      p_original_quantity: originalQuantity,
+      p_supplier_id: null,
+      p_threshold: explicitThreshold,
+      p_unit_cost:
+        payload.unit_cost !== "" && payload.unit_cost !== null && !isNaN(payload.unit_cost)
+          ? Number(payload.unit_cost)
+          : -1,
+      p_brand_name: payload.brand_name ?? "",
+      p_supplier_name: payload.supplier_name ?? "",
+      p_supplier_address: payload.supplier_address ?? "",
+      p_supplier_contact: payload.supplier_contact ?? "",
+    };
 
-    if (!isOnline) {
-      await enqueueMutation({
-        mutationType: "RPC",
-        target: "update_inventory_batch",
-        payload: {
-          p_batch_number: payload.batch_number,
-          p_date_received: payload.date_received,
-          p_expiration_date: payload.expiration_date,
-          p_inventory_id: selectedItem.id,
-          p_po_number: payload.po_number || null,
-          p_quantity: payload.quantity,
-          p_supplier_id: null,
-          p_threshold: payload.threshold,
-          p_unit_cost:
-            payload.unit_cost !== "" && payload.unit_cost !== null && !isNaN(payload.unit_cost)
-              ? Number(payload.unit_cost)
-              : null,
-          p_brand_name: payload.brand_name || null,
-          p_supplier_name: payload.supplier_name || null,
-          p_supplier_address: payload.supplier_address || null,
-          p_supplier_contact: payload.supplier_contact || null,
-        },
-      });
-      if (isTauriEnvironment()) {
-        try {
-          const db = await getSqliteDb();
+    const persistEditedBatchToSqlite = async () => {
+      if (!isTauriEnvironment()) return;
+      try {
+        const db = await getSqliteDb();
+        const updatedRecordForJson = {
+          ...(selectedItem || {}),
+          ...payload,
+          id: selectedItem.id,
+          origin_facility_id: preservedOriginFacilityId,
+          intake_type: preservedIntakeType,
+          return_reason: preservedReturnReason,
+        };
+        await db.execute(
+          `UPDATE inventory SET batch_number = ?, date_received = ?, expiration_date = ?, quantity = ?, po_number = ?, unit_cost = ?, origin_facility_id = ?, intake_type = ?, return_reason = ?, brand_name = ?, supplier_name = ?, supplier_address = ?, supplier_contact = ?, data_json = ?, updated_at = ? WHERE id = ?`,
+          [
+            payload.batch_number,
+            payload.date_received,
+            payload.expiration_date,
+            payload.quantity,
+            payload.po_number,
+            payload.unit_cost,
+            preservedOriginFacilityId,
+            preservedIntakeType,
+            preservedReturnReason,
+            payload.brand_name,
+            payload.supplier_name,
+            payload.supplier_address,
+            payload.supplier_contact,
+            JSON.stringify(updatedRecordForJson),
+            payload.updated_at,
+            selectedItem.id,
+          ]
+        );
+        if (explicitThreshold !== null) {
           await db.execute(
-            `UPDATE inventory SET batch_number = ?, date_received = ?, expiration_date = ?, quantity = ?, po_number = ?, unit_cost = ?, origin_facility_id = ?, intake_type = ?, return_reason = ?, brand_name = ?, supplier_name = ?, supplier_address = ?, supplier_contact = ?, updated_at = ? WHERE id = ?`,
-            [
-              payload.batch_number,
-              payload.date_received,
-              payload.expiration_date,
-              payload.quantity,
-              payload.po_number,
-              payload.unit_cost,
-              null,
-              "PROCUREMENT",
-              null,
-              payload.brand_name,
-              payload.supplier_name,
-              payload.supplier_address,
-              payload.supplier_contact,
-              payload.updated_at,
-              selectedItem.id,
-            ]
+            `INSERT INTO facility_medicine_thresholds (id, facility_id, medicine_id, threshold, is_custom, updated_at)
+             VALUES (?, ?, ?, ?, 1, ?)
+             ON CONFLICT(facility_id, medicine_id) DO UPDATE SET threshold = excluded.threshold, is_custom = 1, updated_at = excluded.updated_at`,
+            [crypto.randomUUID(), payload.facility_id, payload.medicine_id, explicitThreshold, payload.updated_at]
           );
-          if (payload.threshold !== undefined && payload.threshold !== null) {
-            await db.execute(
-              `INSERT INTO facility_medicine_thresholds (id, facility_id, medicine_id, threshold, is_custom, updated_at)
-               VALUES (?, ?, ?, ?, 1, ?)
-               ON CONFLICT(facility_id, medicine_id) DO UPDATE SET threshold = excluded.threshold, is_custom = 1, updated_at = excluded.updated_at`,
-              [crypto.randomUUID(), payload.facility_id, payload.medicine_id, payload.threshold, payload.updated_at]
-            );
-          }
-        } catch (dbErr) {
-          console.warn("Failed to update local SQLite on batch edit:", dbErr);
         }
+      } catch (dbErr) {
+        console.warn("Failed to update local SQLite on batch edit:", dbErr);
       }
+    };
+
+    const applyLocalEditSnapshot = () => {
       setInventory((prev) => {
         const next = prev.map((item) =>
           item.id === selectedItem.id
             ? {
                 ...item,
                 ...payload,
-                origin_facility_id: null,
-                intake_type: "PROCUREMENT",
-                return_reason: null,
+                origin_facility_id: preservedOriginFacilityId,
+                intake_type: preservedIntakeType,
+                return_reason: preservedReturnReason,
               }
             : item
         );
         saveSnapshot(STORAGE_KEYS.INVENTORY, next);
         return next;
       });
+    };
+
+    const isOnline = isCurrentNetworkOnline();
+
+    if (!isOnline) {
+      await enqueueMutation({
+        mutationType: "RPC",
+        target: "update_inventory_batch_delta",
+        payload: rpcDeltaPayload,
+      });
+      await persistEditedBatchToSqlite();
+      applyLocalEditSnapshot();
       setIsSaving(false);
       closeModal();
       return;
     }
 
     try {
-      let rpcResult = await supabase.rpc("update_inventory_batch", {
-        p_batch_number: payload.batch_number,
-        p_date_received: payload.date_received,
-        p_expiration_date: payload.expiration_date,
-        p_inventory_id: selectedItem.id,
-        p_po_number: payload.po_number || null,
-        p_quantity: payload.quantity,
-        p_supplier_id: null,
-        p_threshold: payload.threshold,
-        p_unit_cost:
-          payload.unit_cost !== "" && payload.unit_cost !== null && !isNaN(payload.unit_cost)
-            ? Number(payload.unit_cost)
-            : null,
-        p_brand_name: payload.brand_name || null,
-        p_supplier_name: payload.supplier_name || null,
-        p_supplier_address: payload.supplier_address || null,
-        p_supplier_contact: payload.supplier_contact || null,
-      });
-
-      if (rpcResult.error) {
-        // Fallback for older RPC signature if 13-param signature is not yet reloaded
-        rpcResult = await supabase.rpc("update_inventory_batch", {
-          p_batch_number: payload.batch_number,
-          p_date_received: payload.date_received,
-          p_expiration_date: payload.expiration_date,
-          p_inventory_id: selectedItem.id,
-          p_po_number: payload.po_number || null,
-          p_quantity: payload.quantity,
-          p_supplier_id: null,
-          p_threshold: payload.threshold,
-          p_unit_cost:
-            payload.unit_cost !== "" && payload.unit_cost !== null && !isNaN(payload.unit_cost)
-              ? Number(payload.unit_cost)
-              : null,
-          p_brand_name: payload.brand_name || null,
-        });
-      }
+      const rpcResult = await supabase.rpc("update_inventory_batch_delta", rpcDeltaPayload);
 
       if (rpcResult.error) {
         throw rpcResult.error;
       }
 
-      if (isTauriEnvironment()) {
-        try {
-          const db = await getSqliteDb();
-          await db.execute(
-            `UPDATE inventory SET batch_number = ?, date_received = ?, expiration_date = ?, quantity = ?, po_number = ?, unit_cost = ?, origin_facility_id = ?, intake_type = ?, return_reason = ?, brand_name = ?, supplier_name = ?, supplier_address = ?, supplier_contact = ?, updated_at = ? WHERE id = ?`,
-            [
-              payload.batch_number,
-              payload.date_received,
-              payload.expiration_date,
-              payload.quantity,
-              payload.po_number,
-              payload.unit_cost,
-              null,
-              "PROCUREMENT",
-              null,
-              payload.brand_name,
-              payload.supplier_name,
-              payload.supplier_address,
-              payload.supplier_contact,
-              payload.updated_at,
-              selectedItem.id,
-            ]
-          );
-          if (payload.threshold !== undefined && payload.threshold !== null) {
-            await db.execute(
-              `INSERT INTO facility_medicine_thresholds (id, facility_id, medicine_id, threshold, is_custom, updated_at)
-               VALUES (?, ?, ?, ?, 1, ?)
-               ON CONFLICT(facility_id, medicine_id) DO UPDATE SET threshold = excluded.threshold, is_custom = 1, updated_at = excluded.updated_at`,
-              [crypto.randomUUID(), payload.facility_id, payload.medicine_id, payload.threshold, payload.updated_at]
-            );
-          }
-        } catch (dbErr) {
-          console.warn("Failed to update local SQLite on batch edit:", dbErr);
-        }
-      }
+      await persistEditedBatchToSqlite();
 
       setIsSaving(false);
       closeModal();
@@ -1812,36 +1859,16 @@ export function useInventoryData({ isBhw = false }) {
     } catch (error) {
       const isNetworkErr =
         !isCurrentNetworkOnline() ||
-        error.message?.includes("Failed to fetch") ||
-        error.message?.includes("NetworkError");
+        isConnectivityError(error);
 
       if (isNetworkErr) {
         await enqueueMutation({
           mutationType: "RPC",
-          target: "update_inventory_batch",
-          payload: {
-            p_batch_number: payload.batch_number,
-            p_date_received: payload.date_received,
-            p_expiration_date: payload.expiration_date,
-            p_inventory_id: selectedItem.id,
-            p_po_number: payload.po_number || null,
-            p_quantity: payload.quantity,
-            p_supplier_id: null,
-            p_threshold: payload.threshold,
-            p_unit_cost:
-              payload.unit_cost !== "" && payload.unit_cost !== null && !isNaN(payload.unit_cost)
-                ? Number(payload.unit_cost)
-                : null,
-            p_brand_name: payload.brand_name || null,
-          },
+          target: "update_inventory_batch_delta",
+          payload: rpcDeltaPayload,
         });
-        setInventory((prev) => {
-          const next = prev.map((item) =>
-            item.id === selectedItem.id ? { ...item, ...payload } : item
-          );
-          saveSnapshot(STORAGE_KEYS.INVENTORY, next);
-          return next;
-        });
+        await persistEditedBatchToSqlite();
+        applyLocalEditSnapshot();
         setIsSaving(false);
         closeModal();
       } else {
@@ -1863,12 +1890,20 @@ export function useInventoryData({ isBhw = false }) {
     const nowIso = new Date().toISOString();
     const lotIds = validLots.map((l) => l.id);
     const lotIdSet = new Set(lotIds);
+    const uuidRegex = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+    const uuidLotIds = lotIds.filter((id) => uuidRegex.test(String(id)));
+    const disposeRpcPayload = {
+      p_inventory_ids: uuidLotIds,
+      p_method: disposalMethod,
+      p_remarks: remarks?.trim() || null,
+    };
 
     const updatedLotsMap = new Map();
     validLots.forEach((l) => {
       updatedLotsMap.set(l.id, {
         ...l,
         status: "DISPOSED",
+        disposed_quantity: Number(l.disposed_quantity || 0) + Number(l.quantity || 0),
         quantity: 0,
         disposed_at: nowIso,
         disposal_method: disposalMethod,
@@ -1877,105 +1912,94 @@ export function useInventoryData({ isBhw = false }) {
       });
     });
 
-    const isOnline = isCurrentNetworkOnline();
-
-    if (!isOnline) {
-      for (const l of validLots) {
-        await enqueueMutation({
-          mutationType: "UPDATE",
-          target: "inventory",
-          payload: {
-            id: l.id,
-            quantity: 0,
-            updated_at: nowIso,
-          },
-        });
-      }
-
-      if (isTauriEnvironment()) {
-        try {
-          const db = await getSqliteDb();
-          for (const l of validLots) {
-            await db.execute(
-              `UPDATE inventory SET status = 'DISPOSED', quantity = 0, disposed_at = ?, disposal_method = ?, disposed_by = ?, updated_at = ? WHERE id = ?`,
-              [nowIso, disposalMethod, profile?.id, nowIso, l.id]
-            );
-          }
-        } catch (dbErr) {
-          console.warn("Failed to update local SQLite on stock disposal:", dbErr);
+    const persistDisposedLotsToSqlite = async (label = "stock disposal") => {
+      if (!isTauriEnvironment()) return;
+      try {
+        const db = await getSqliteDb();
+        for (const l of validLots) {
+          const updatedLot = updatedLotsMap.get(l.id);
+          await db.execute(
+            `UPDATE inventory SET status = 'DISPOSED', disposed_quantity = ?, quantity = 0, disposed_at = ?, disposal_method = ?, disposed_by = ?, data_json = ?, updated_at = ? WHERE id = ?`,
+            [
+              updatedLot.disposed_quantity,
+              nowIso,
+              disposalMethod,
+              profile?.id || null,
+              JSON.stringify(updatedLot),
+              nowIso,
+              l.id,
+            ]
+          );
         }
+      } catch (dbErr) {
+        console.warn(`Failed to update local SQLite on ${label}:`, dbErr);
       }
+    };
 
+    const applyDisposedLotsToSnapshot = () => {
       setInventory((prev) => {
         const next = prev.map((item) => (lotIdSet.has(item.id) ? updatedLotsMap.get(item.id) : item));
         saveSnapshot(STORAGE_KEYS.INVENTORY, next);
         return next;
       });
+    };
 
+    const isOnline = isCurrentNetworkOnline();
+
+    if (!isOnline) {
+      if (uuidLotIds.length > 0) {
+        await enqueueMutation({
+          mutationType: "RPC",
+          target: "dispose_inventory_batches",
+          payload: disposeRpcPayload,
+        });
+      }
+      await persistDisposedLotsToSqlite("stock disposal");
+      applyDisposedLotsToSnapshot();
       setIsSaving(false);
       closeModal();
       return true;
     }
 
     try {
-      const { error } = await supabase
-        .from("inventory")
-        .update({
-          quantity: 0,
-          updated_at: nowIso,
-        })
-        .in("id", lotIds);
-
-      if (error) {
-        throw error;
-      }
-
-      try {
-        const logEntries = validLots.map((l) => ({
-          user_id: profile?.id,
-          action: "Stock Disposed",
-          module: "Inventory",
-          details: `Disposed ${l.quantity || 0} units of ${getMedicineName(l)} (Lot #${l.batch_number || "N/A"}) due to expiration. Method: ${disposalMethod}${remarks ? ` (${remarks})` : ""}`,
-        }));
-        await supabase.from("activity_logs").insert(logEntries);
-      } catch (logErr) {
-        console.warn("Disposal activity log write skipped:", logErr);
-      }
-
-      if (isTauriEnvironment()) {
-        try {
-          const db = await getSqliteDb();
-          for (const l of validLots) {
-            await db.execute(
-              `UPDATE inventory SET status = 'DISPOSED', quantity = 0, disposed_at = ?, disposal_method = ?, disposed_by = ?, updated_at = ? WHERE id = ?`,
-              [nowIso, disposalMethod, profile?.id, nowIso, l.id]
-            );
-          }
-        } catch (dbErr) {
-          console.warn("Failed to update local SQLite on stock disposal:", dbErr);
+      if (uuidLotIds.length > 0) {
+        const { error } = await supabase.rpc("dispose_inventory_batches", disposeRpcPayload);
+        if (error) {
+          throw error;
         }
       }
 
-      setInventory((prev) => {
-        const next = prev.map((item) => (lotIdSet.has(item.id) ? updatedLotsMap.get(item.id) : item));
-        saveSnapshot(STORAGE_KEYS.INVENTORY, next);
-        return next;
-      });
+      await persistDisposedLotsToSqlite("stock disposal");
+      applyDisposedLotsToSnapshot();
 
       setIsSaving(false);
       closeModal();
       await loadInventory();
       return true;
     } catch (err) {
+      const isNetworkErr =
+        !isCurrentNetworkOnline() ||
+        isConnectivityError(err);
+
+      if (isNetworkErr) {
+        if (uuidLotIds.length > 0) {
+          await enqueueMutation({
+            mutationType: "RPC",
+            target: "dispose_inventory_batches",
+            payload: disposeRpcPayload,
+          });
+        }
+        await persistDisposedLotsToSqlite("stock disposal fallback");
+        applyDisposedLotsToSnapshot();
+        setIsSaving(false);
+        closeModal();
+        return true;
+      }
+
       console.error("Disposal error:", err);
-      setInventory((prev) => {
-        const next = prev.map((item) => (lotIdSet.has(item.id) ? updatedLotsMap.get(item.id) : item));
-        saveSnapshot(STORAGE_KEYS.INVENTORY, next);
-        return next;
-      });
+      setInventoryError(err?.message || "Failed to dispose stock.");
       setIsSaving(false);
-      closeModal();
-      return true;
+      throw err;
     }
   };
 
@@ -2086,6 +2110,25 @@ export function useInventoryData({ isBhw = false }) {
           return updated;
         });
 
+        // Also update STORAGE_KEYS.THRESHOLDS so offline consumers (Dashboard, Requests, Reports)
+        // immediately see the updated custom threshold.
+        const existingThresholds = getSnapshot(STORAGE_KEYS.THRESHOLDS, []);
+        const nextThresholds = Array.isArray(existingThresholds) ? [...existingThresholds] : [];
+        const matchIdx = nextThresholds.findIndex(
+          (t) => t?.facility_id === targetFacilityId && t?.medicine_id === medicineId
+        );
+        const updatedThresholdEntry = {
+          id: matchIdx >= 0 ? nextThresholds[matchIdx].id : crypto.randomUUID(),
+          facility_id: targetFacilityId,
+          medicine_id: medicineId,
+          threshold: numericThreshold,
+          is_custom: true,
+          updated_at: new Date().toISOString(),
+        };
+        if (matchIdx >= 0) nextThresholds[matchIdx] = updatedThresholdEntry;
+        else nextThresholds.push(updatedThresholdEntry);
+        saveSnapshot(STORAGE_KEYS.THRESHOLDS, nextThresholds);
+
         return { success: true, threshold: numericThreshold };
       } catch (err) {
         const msg = err.message || "Failed to update inventory threshold.";
@@ -2162,6 +2205,7 @@ export function useInventoryData({ isBhw = false }) {
     handleSaveInventory,
     handleDisposeStock,
     handleUpdateThreshold,
+    refreshInventory: () => loadInventory(false),
     reservedByMedicine,
     reservationsByMedicine,
   };

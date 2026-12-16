@@ -8,7 +8,6 @@ import {
   buildPatientHistoryRows,
   formatDispensingDateTime,
   formatTransactionNumber,
-  getFollowUpDisplay,
   getMedicineFullLabel,
   getMedicineLabel,
   groupHistoryByTransaction,
@@ -30,7 +29,13 @@ import {
   formatPatientName,
   formatPatientRegisteredAt,
   formatPatientRegisteredBy,
+  getPatientCategoryBadgeConfig,
+  formatPatientCategory,
+  normalizePatientCategory,
+  isPriorityPatientCategory,
+  suggestPatientCategory,
   getPatientRecordTypeLabel,
+  PATIENT_CATEGORY_OPTIONS,
   PATIENT_GENDER_OPTIONS,
   PATIENT_HISTORY_DATE_MODES,
   PATIENT_MANUAL_RECORD_TYPES,
@@ -188,6 +193,22 @@ export const GenderBadge = ({ gender }) => (
   </span>
 );
 
+export const PatientCategoryBadge = ({ category, otherText }) => {
+  const norm = normalizePatientCategory(category);
+  if (!norm || norm === "REGULAR") {
+    return null;
+  }
+  const config = getPatientCategoryBadgeConfig(category, otherText);
+  return (
+    <span
+      className={`inline-flex items-center rounded-full border px-2.5 py-0.5 text-[11px] font-bold ${config.className}`}
+      title={config.fullLabel}
+    >
+      {config.label}
+    </span>
+  );
+};
+
 export const Field = ({ label, required, children }) => (
   <label className="block">
     <span className="mb-1.5 block text-[11px] font-bold uppercase tracking-wide text-[#6b7280]">
@@ -285,7 +306,13 @@ export function PatientTable({ archiveMode = "active", isCho, isLoading, onSelec
             }`}
           >
             <td className="px-4 py-3.5">
-              <p className="text-sm font-bold text-[#1B2B30]">{formatPatientName(patient)}</p>
+              <div className="flex flex-wrap items-center gap-2">
+                <p className="text-sm font-bold text-[#1B2B30]">{formatPatientName(patient)}</p>
+                <PatientCategoryBadge
+                  category={patient.patient_category}
+                  otherText={patient.patient_category_other}
+                />
+              </div>
               <p className="text-xs text-[#5B7077]">
                 {archiveMode === "archived"
                   ? `Archived ${formatPatientArchivedAt(patient.archived_at)}${patient.archive_reason ? ` - ${patient.archive_reason}` : ""}`
@@ -329,26 +356,12 @@ const emptyManualRecordForm = (facilityId = "") => ({
   record_type: PATIENT_MANUAL_RECORD_TYPES.historyOnly,
 });
 
-const getDispensedByName = (row, transaction) => {
-  if (row?.manual_dispensed_by) {
-    return row.manual_dispensed_by;
-  }
-
-  if (transaction?.dispenser) {
-    return `${transaction.dispenser.first_name} ${transaction.dispenser.last_name}`;
-  }
-
-  return "Unknown user";
-};
-
 export function PatientViewModal({
   archiveMode = "active",
   canAddManualRecord = false,
   canArchive,
   canDelete,
   defaultDispensingFacilityId = "",
-  dispensingFacilities = [],
-  facilities = [],
   onArchive,
   onClose,
   onDelete,
@@ -395,11 +408,14 @@ export function PatientViewModal({
   }, [patientId]);
 
   useEffect(() => {
-    setManualForm(emptyManualRecordForm(patientFacilityId));
-    setViewMode("details");
-    setManualError("");
-    setHistoryDateFilter({ end: "", mode: PATIENT_HISTORY_DATE_MODES.all, start: "", value: "" });
-    setIsDateFilterOpen(false);
+    const timerId = window.setTimeout(() => {
+      setManualForm(emptyManualRecordForm(patientFacilityId));
+      setViewMode("details");
+      setManualError("");
+      setHistoryDateFilter({ end: "", mode: PATIENT_HISTORY_DATE_MODES.all, start: "", value: "" });
+      setIsDateFilterOpen(false);
+    }, 0);
+    return () => window.clearTimeout(timerId);
   }, [patientId, patientFacilityId]);
 
   useEffect(() => {
@@ -412,14 +428,28 @@ export function PatientViewModal({
 
   useEffect(() => {
     if (viewMode !== "add" || !canAddManualRecord || medicineOptions.length > 0 || isLoadingMedicines) {
-      return;
+      return undefined;
     }
 
-    setIsLoadingMedicines(true);
-    getManualRecordMedicines()
-      .then(setMedicineOptions)
-      .catch((error) => setManualError(error.message || "Unable to load medicines."))
-      .finally(() => setIsLoadingMedicines(false));
+    let active = true;
+    const timerId = window.setTimeout(() => {
+      if (!active) return;
+      setIsLoadingMedicines(true);
+      getManualRecordMedicines()
+        .then((opts) => {
+          if (active) setMedicineOptions(opts);
+        })
+        .catch((error) => {
+          if (active) setManualError(error.message || "Unable to load medicines.");
+        })
+        .finally(() => {
+          if (active) setIsLoadingMedicines(false);
+        });
+    }, 0);
+    return () => {
+      active = false;
+      window.clearTimeout(timerId);
+    };
   }, [canAddManualRecord, isLoadingMedicines, medicineOptions.length, viewMode]);
 
   const transactions = useMemo(
@@ -533,6 +563,10 @@ export function PatientViewModal({
               <span className="inline-flex rounded-full bg-[#E5EFF1] px-2.5 py-1 text-[11px] font-bold text-[#5B7077]">
                 {formatPatientAge(patient.date_of_birth)}
               </span>
+              <PatientCategoryBadge
+                category={patient.patient_category}
+                otherText={patient.patient_category_other}
+              />
               {isArchived && (
                 <span className="inline-flex rounded-full bg-amber-100 px-2.5 py-1 text-[11px] font-bold uppercase tracking-wide text-amber-700">
                   Archived
@@ -593,6 +627,12 @@ export function PatientViewModal({
                     sub={patient.facility?.facility_code || undefined}
                   />
                   <InfoBox icon={<PinIcon />} label="Address" value={patient.address || "-"} />
+                  <InfoBox
+                    icon={<UserIcon />}
+                    label="Patient Category"
+                    value={formatPatientCategory(patient.patient_category, patient.patient_category_other)}
+                    sub={isPriorityPatientCategory(patient.patient_category) ? "Priority Lane Qualified" : undefined}
+                  />
                 </div>
               </section>
 
@@ -1326,12 +1366,47 @@ export function PatientFormModal({
                 name="date_of_birth"
                 type="date"
                 value={formValues.date_of_birth || ""}
-                onChange={onChange}
+                onChange={(e) => {
+                  onChange(e);
+                  if (!formValues.patient_category || formValues.patient_category === "REGULAR") {
+                    const suggested = suggestPatientCategory(e.target.value, "REGULAR");
+                    if (suggested === "SENIOR_CITIZEN") {
+                      onChange({ target: { name: "patient_category", value: "SENIOR_CITIZEN" } });
+                    }
+                  }
+                }}
                 disabled={isReadOnly}
                 max={getTodayInputValue()}
                 required
               />
             </Field>
+            <Field label="Patient Category">
+              <Select
+                name="patient_category"
+                value={formValues.patient_category || "REGULAR"}
+                onChange={onChange}
+                disabled={isReadOnly}
+              >
+                {PATIENT_CATEGORY_OPTIONS.map((option) => (
+                  <option key={option.value} value={option.value}>
+                    {option.label}
+                  </option>
+                ))}
+              </Select>
+            </Field>
+            {formValues.patient_category === "OTHER" && (
+              <Field label="Specify Category (Other)" required>
+                <Input
+                  name="patient_category_other"
+                  value={formValues.patient_category_other || ""}
+                  onChange={onChange}
+                  disabled={isReadOnly}
+                  placeholder="e.g. Bedridden, Dialysis, Chronic Illness"
+                  maxLength={80}
+                  required
+                />
+              </Field>
+            )}
             <Field label="Contact Number">
               <Input
                 name="contact_number"
@@ -1415,7 +1490,7 @@ export function PatientFormModal({
   );
 }
 
-export const getRegisteredByName = (registeredBy, createdBy) => {
+const getRegisteredByName = (registeredBy, createdBy) => {
   const users = getSnapshot(STORAGE_KEYS.USERS, []);
   const { profile: sessionProfile } = getCachedUserSession();
   const fallbackUsers = Array.isArray(users) ? [...users] : [];

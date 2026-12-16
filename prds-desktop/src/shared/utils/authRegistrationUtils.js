@@ -24,6 +24,12 @@ export const isValidEmail = (email) => {
   return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim());
 };
 
+export const isValidGmailAddress = (email) => {
+  if (!email || typeof email !== "string") return false;
+  const trimmed = email.trim().toLowerCase();
+  return /^[a-z0-9._%+-]+@gmail\.com$/.test(trimmed);
+};
+
 export const sanitizeName = (input) => {
   if (!input) return "";
   return String(input)
@@ -163,8 +169,8 @@ export const validateRegistrationFields = ({
     return "Please select a valid role.";
   }
 
-  if (!isGoogleRegistration && (!email || !isValidEmail(email))) {
-    return "Please enter a valid Gmail or email address.";
+  if (!isGoogleRegistration && (!email || !isValidGmailAddress(email))) {
+    return "Please enter a valid Gmail address (@gmail.com).";
   }
 
   if (phoneNumber && !isPhilippineMobileNumber(phoneNumber)) {

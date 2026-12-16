@@ -1,0 +1,618 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <title>PRDS ERD Reference Style</title>
+  <style>
+    * { margin: 0; padding: 0; box-sizing: border-box; }
+    body { background: #ffffff; width: 1240px; height: 1754px; overflow: hidden; }
+    svg { width: 100%; height: 100%; display: block; }
+  </style>
+</head>
+<body>
+  <?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1240 1754" width="1240" height="1754" style="background-color: #ffffff;">
+  <defs>
+    <style>
+      text {
+        font-family: Arial, Helvetica, sans-serif;
+        font-weight: normal;
+        fill: #000000;
+      }
+      .tbl-name {
+        font-family: Arial, Helvetica, sans-serif;
+        font-size: 11.5px;
+        font-weight: normal;
+        text-anchor: middle;
+        fill: #000000;
+      }
+      .key-tag {
+        font-family: Arial, Helvetica, sans-serif;
+        font-size: 10px;
+        font-weight: normal;
+        fill: #000000;
+        text-anchor: middle;
+      }
+      .attr-text {
+        font-family: Arial, Helvetica, sans-serif;
+        font-size: 10.5px;
+        font-weight: normal;
+        fill: #000000;
+      }
+      .mult-label {
+        font-family: Arial, Helvetica, sans-serif;
+        font-size: 9px;
+        font-weight: normal;
+        fill: #000000;
+      }
+      .caption-fig {
+        font-family: Arial, Helvetica, sans-serif;
+        font-size: 13px;
+        font-weight: normal;
+        text-anchor: middle;
+        fill: #000000;
+      }
+      .caption-sub {
+        font-family: Arial, Helvetica, sans-serif;
+        font-size: 12px;
+        font-weight: normal;
+        text-anchor: middle;
+        fill: #000000;
+      }
+    </style>
+  </defs>
+
+  <!-- Outer Diagram Frame Box (School Guide Style) -->
+  <rect x="35" y="25" width="1170" height="1625" fill="#ffffff" stroke="#000000" stroke-width="1.2" />
+
+  <!-- Relationship Lines & Multiplicity (1..1 and 1..*) -->
+  <g id="connections" stroke="#000000" stroke-width="0.9" fill="none">
+    <!-- Relation: Facilities -> Profiles -->
+    <path d="M 177 225 L 177 285" />
+    <rect x="179" y="228" width="20" height="11" fill="#ffffff" stroke="none" />
+    <text x="181" y="237" class="mult-label">1..1</text>
+    <rect x="179" y="272" width="20" height="11" fill="#ffffff" stroke="none" />
+    <text x="181" y="281" class="mult-label">1..*</text>
+    <line x1="173" y1="229" x2="181" y2="229" />
+    <!-- Relation: Profiles -> Profile Change Requests -->
+    <path d="M 177 475 L 177 545" />
+    <rect x="179" y="478" width="20" height="11" fill="#ffffff" stroke="none" />
+    <text x="181" y="487" class="mult-label">1..1</text>
+    <rect x="179" y="532" width="20" height="11" fill="#ffffff" stroke="none" />
+    <text x="181" y="541" class="mult-label">1..*</text>
+    <line x1="173" y1="479" x2="181" y2="479" />
+    <!-- Relation: Facilities -> Inventory -->
+    <path d="M 305 120 L 325 120 L 325 435 L 345 435" />
+    <rect x="307" y="107" width="20" height="11" fill="#ffffff" stroke="none" />
+    <text x="309" y="116" class="mult-label">1..1</text>
+    <rect x="321" y="422" width="20" height="11" fill="#ffffff" stroke="none" />
+    <text x="323" y="431" class="mult-label">1..*</text>
+    <line x1="309" y1="116" x2="309" y2="124" />
+    <!-- Relation: Facilities -> Stock Returns -->
+    <path d="M 305 160 L 318 160 L 318 765 L 345 765" />
+    <rect x="307" y="147" width="20" height="11" fill="#ffffff" stroke="none" />
+    <text x="309" y="156" class="mult-label">1..1</text>
+    <rect x="321" y="752" width="20" height="11" fill="#ffffff" stroke="none" />
+    <text x="323" y="761" class="mult-label">1..*</text>
+    <line x1="309" y1="156" x2="309" y2="164" />
+    <!-- Relation: Medicines -> Facility Thresholds -->
+    <path d="M 472 175 L 472 225" />
+    <rect x="474" y="178" width="20" height="11" fill="#ffffff" stroke="none" />
+    <text x="476" y="187" class="mult-label">1..1</text>
+    <rect x="474" y="212" width="20" height="11" fill="#ffffff" stroke="none" />
+    <text x="476" y="221" class="mult-label">1..*</text>
+    <line x1="468" y1="179" x2="476" y2="179" />
+    <!-- Relation: Facility Thresholds -> Inventory -->
+    <path d="M 472 345 L 472 405" />
+    <rect x="474" y="348" width="20" height="11" fill="#ffffff" stroke="none" />
+    <text x="476" y="357" class="mult-label">1..1</text>
+    <rect x="474" y="392" width="20" height="11" fill="#ffffff" stroke="none" />
+    <text x="476" y="401" class="mult-label">1..*</text>
+    <line x1="468" y1="349" x2="476" y2="349" />
+    <!-- Relation: Medicines -> Stock Returns -->
+    <path d="M 345 100 L 332 100 L 332 745 L 345 745" />
+    <rect x="321" y="87" width="20" height="11" fill="#ffffff" stroke="none" />
+    <text x="323" y="96" class="mult-label">1..1</text>
+    <rect x="321" y="732" width="20" height="11" fill="#ffffff" stroke="none" />
+    <text x="323" y="741" class="mult-label">1..*</text>
+    <line x1="341" y1="96" x2="341" y2="104" />
+    <!-- Relation: Medicines -> Forecasting -->
+    <path d="M 600 100 L 620 100 L 620 1105 L 600 1105" />
+    <rect x="602" y="87" width="20" height="11" fill="#ffffff" stroke="none" />
+    <text x="604" y="96" class="mult-label">1..1</text>
+    <rect x="602" y="1092" width="20" height="11" fill="#ffffff" stroke="none" />
+    <text x="604" y="1101" class="mult-label">1..*</text>
+    <line x1="604" y1="96" x2="604" y2="104" />
+    <!-- Relation: Inventory -> Request Fulfillments -->
+    <path d="M 600 465 L 640 465" />
+    <rect x="602" y="452" width="20" height="11" fill="#ffffff" stroke="none" />
+    <text x="604" y="461" class="mult-label">1..1</text>
+    <rect x="616" y="452" width="20" height="11" fill="#ffffff" stroke="none" />
+    <text x="618" y="461" class="mult-label">1..*</text>
+    <line x1="604" y1="461" x2="604" y2="469" />
+    <!-- Relation: Medicine Requests -> Medicine Request Items -->
+    <path d="M 767 195 L 767 255" />
+    <rect x="769" y="198" width="20" height="11" fill="#ffffff" stroke="none" />
+    <text x="771" y="207" class="mult-label">1..1</text>
+    <rect x="769" y="242" width="20" height="11" fill="#ffffff" stroke="none" />
+    <text x="771" y="251" class="mult-label">1..*</text>
+    <line x1="763" y1="199" x2="771" y2="199" />
+    <!-- Relation: Medicine Request Items -> Request Fulfillments -->
+    <path d="M 767 335 L 767 415" />
+    <rect x="769" y="338" width="20" height="11" fill="#ffffff" stroke="none" />
+    <text x="771" y="347" class="mult-label">1..1</text>
+    <rect x="769" y="402" width="20" height="11" fill="#ffffff" stroke="none" />
+    <text x="771" y="411" class="mult-label">1..*</text>
+    <line x1="763" y1="339" x2="771" y2="339" />
+    <!-- Relation: Other Programs -> Program Medicines -->
+    <path d="M 767 815 L 767 885" />
+    <rect x="769" y="818" width="20" height="11" fill="#ffffff" stroke="none" />
+    <text x="771" y="827" class="mult-label">1..1</text>
+    <rect x="769" y="872" width="20" height="11" fill="#ffffff" stroke="none" />
+    <text x="771" y="881" class="mult-label">1..*</text>
+    <line x1="763" y1="819" x2="771" y2="819" />
+    <!-- Relation: Inventory -> Medicine Dispensing -->
+    <path d="M 600 505 L 624 505 L 624 965 L 915 965 L 915 345 L 935 345" />
+    <rect x="602" y="492" width="20" height="11" fill="#ffffff" stroke="none" />
+    <text x="604" y="501" class="mult-label">1..1</text>
+    <rect x="911" y="332" width="20" height="11" fill="#ffffff" stroke="none" />
+    <text x="913" y="341" class="mult-label">1..*</text>
+    <line x1="604" y1="501" x2="604" y2="509" />
+    <!-- Relation: Patients -> Medicine Dispensing -->
+    <path d="M 1062 225 L 1062 285" />
+    <rect x="1064" y="228" width="20" height="11" fill="#ffffff" stroke="none" />
+    <text x="1066" y="237" class="mult-label">1..1</text>
+    <rect x="1064" y="272" width="20" height="11" fill="#ffffff" stroke="none" />
+    <text x="1066" y="281" class="mult-label">1..*</text>
+    <line x1="1058" y1="229" x2="1066" y2="229" />
+    <!-- Relation: Medicine Dispensing -> Patient Medicine Records -->
+    <path d="M 1062 495 L 1062 565" />
+    <rect x="1064" y="498" width="20" height="11" fill="#ffffff" stroke="none" />
+    <text x="1066" y="507" class="mult-label">1..1</text>
+    <rect x="1064" y="552" width="20" height="11" fill="#ffffff" stroke="none" />
+    <text x="1066" y="561" class="mult-label">1..*</text>
+    <line x1="1058" y1="499" x2="1066" y2="499" />
+    <!-- Relation: Profiles -> Medicine Requests -->
+    <path d="M 305 310 L 328 310 L 328 38 L 622 38 L 622 100 L 640 100" />
+    <rect x="307" y="297" width="20" height="11" fill="#ffffff" stroke="none" />
+    <text x="309" y="306" class="mult-label">1..1</text>
+    <rect x="616" y="87" width="20" height="11" fill="#ffffff" stroke="none" />
+    <text x="618" y="96" class="mult-label">1..*</text>
+    <line x1="309" y1="306" x2="309" y2="314" />
+  </g>
+
+  <!-- Entities Matching Reference Image Layout -->
+  <g id="entities">
+    <!-- Entity: Facilities -->
+    <g id="ent_Facilities" transform="translate(50, 55)">
+      <rect x="0" y="0" width="255" height="182" fill="#ffffff" stroke="#000000" stroke-width="1.1" />
+      <rect x="0" y="0" width="255" height="26" fill="#ffffff" stroke="#000000" stroke-width="1.1" />
+      <text x="127.5" y="17.5" class="tbl-name">Facilities</text>
+      <line x1="34" y1="26" x2="34" y2="45" stroke="#000000" stroke-width="0.7" />
+      <text x="17" y="39.5" class="key-tag">PK</text>
+      <text x="42" y="39.5" class="attr-text" style="text-decoration: underline;">id</text>
+      <line x1="0" y1="45" x2="255" y2="45" stroke="#000000" stroke-width="1.1" />
+      <text x="8" y="58.5" class="attr-text">facility_name</text>
+      <line x1="0" y1="64" x2="255" y2="64" stroke="#ececec" stroke-width="0.5" />
+      <text x="8" y="77.5" class="attr-text">facility_code</text>
+      <line x1="0" y1="83" x2="255" y2="83" stroke="#ececec" stroke-width="0.5" />
+      <text x="8" y="96.5" class="attr-text">facility_type</text>
+      <line x1="0" y1="102" x2="255" y2="102" stroke="#ececec" stroke-width="0.5" />
+      <text x="8" y="115.5" class="attr-text">address</text>
+      <line x1="0" y1="121" x2="255" y2="121" stroke="#ececec" stroke-width="0.5" />
+      <text x="8" y="134.5" class="attr-text">status</text>
+      <line x1="0" y1="140" x2="255" y2="140" stroke="#ececec" stroke-width="0.5" />
+      <text x="8" y="153.5" class="attr-text">latitude</text>
+      <line x1="0" y1="159" x2="255" y2="159" stroke="#ececec" stroke-width="0.5" />
+      <text x="8" y="172.5" class="attr-text">longitude</text>
+    </g>
+    <!-- Entity: Profiles -->
+    <g id="ent_Profiles" transform="translate(50, 285)">
+      <rect x="0" y="0" width="255" height="201" fill="#ffffff" stroke="#000000" stroke-width="1.1" />
+      <rect x="0" y="0" width="255" height="26" fill="#ffffff" stroke="#000000" stroke-width="1.1" />
+      <text x="127.5" y="17.5" class="tbl-name">Profiles</text>
+      <line x1="34" y1="26" x2="34" y2="83" stroke="#000000" stroke-width="0.7" />
+      <text x="17" y="39.5" class="key-tag">PK</text>
+      <text x="42" y="39.5" class="attr-text" style="text-decoration: underline;">id</text>
+      <line x1="0" y1="45" x2="255" y2="45" stroke="#e0e0e0" stroke-width="0.5" />
+      <text x="17" y="58.5" class="key-tag">FK</text>
+      <text x="42" y="58.5" class="attr-text" style="text-decoration: none;">facility_id</text>
+      <line x1="0" y1="64" x2="255" y2="64" stroke="#e0e0e0" stroke-width="0.5" />
+      <text x="17" y="77.5" class="key-tag">FK</text>
+      <text x="42" y="77.5" class="attr-text" style="text-decoration: none;">approved_by</text>
+      <line x1="0" y1="83" x2="255" y2="83" stroke="#000000" stroke-width="1.1" />
+      <text x="8" y="96.5" class="attr-text">first_name</text>
+      <line x1="0" y1="102" x2="255" y2="102" stroke="#ececec" stroke-width="0.5" />
+      <text x="8" y="115.5" class="attr-text">last_name</text>
+      <line x1="0" y1="121" x2="255" y2="121" stroke="#ececec" stroke-width="0.5" />
+      <text x="8" y="134.5" class="attr-text">email</text>
+      <line x1="0" y1="140" x2="255" y2="140" stroke="#ececec" stroke-width="0.5" />
+      <text x="8" y="153.5" class="attr-text">role</text>
+      <line x1="0" y1="159" x2="255" y2="159" stroke="#ececec" stroke-width="0.5" />
+      <text x="8" y="172.5" class="attr-text">status</text>
+      <line x1="0" y1="178" x2="255" y2="178" stroke="#ececec" stroke-width="0.5" />
+      <text x="8" y="191.5" class="attr-text">created_at</text>
+    </g>
+    <!-- Entity: Profile Change Requests -->
+    <g id="ent_Profile Change Requests" transform="translate(50, 545)">
+      <rect x="0" y="0" width="255" height="163" fill="#ffffff" stroke="#000000" stroke-width="1.1" />
+      <rect x="0" y="0" width="255" height="26" fill="#ffffff" stroke="#000000" stroke-width="1.1" />
+      <text x="127.5" y="17.5" class="tbl-name">Profile Change Requests</text>
+      <line x1="34" y1="26" x2="34" y2="102" stroke="#000000" stroke-width="0.7" />
+      <text x="17" y="39.5" class="key-tag">PK</text>
+      <text x="42" y="39.5" class="attr-text" style="text-decoration: underline;">id</text>
+      <line x1="0" y1="45" x2="255" y2="45" stroke="#e0e0e0" stroke-width="0.5" />
+      <text x="17" y="58.5" class="key-tag">FK</text>
+      <text x="42" y="58.5" class="attr-text" style="text-decoration: none;">profile_id</text>
+      <line x1="0" y1="64" x2="255" y2="64" stroke="#e0e0e0" stroke-width="0.5" />
+      <text x="17" y="77.5" class="key-tag">FK</text>
+      <text x="42" y="77.5" class="attr-text" style="text-decoration: none;">current_facility_id</text>
+      <line x1="0" y1="83" x2="255" y2="83" stroke="#e0e0e0" stroke-width="0.5" />
+      <text x="17" y="96.5" class="key-tag">FK</text>
+      <text x="42" y="96.5" class="attr-text" style="text-decoration: none;">requested_facility_id</text>
+      <line x1="0" y1="102" x2="255" y2="102" stroke="#000000" stroke-width="1.1" />
+      <text x="8" y="115.5" class="attr-text">reason</text>
+      <line x1="0" y1="121" x2="255" y2="121" stroke="#ececec" stroke-width="0.5" />
+      <text x="8" y="134.5" class="attr-text">status</text>
+      <line x1="0" y1="140" x2="255" y2="140" stroke="#ececec" stroke-width="0.5" />
+      <text x="8" y="153.5" class="attr-text">reviewed_by</text>
+    </g>
+    <!-- Entity: Activity Logs -->
+    <g id="ent_Activity Logs" transform="translate(50, 785)">
+      <rect x="0" y="0" width="255" height="144" fill="#ffffff" stroke="#000000" stroke-width="1.1" />
+      <rect x="0" y="0" width="255" height="26" fill="#ffffff" stroke="#000000" stroke-width="1.1" />
+      <text x="127.5" y="17.5" class="tbl-name">Activity Logs</text>
+      <line x1="34" y1="26" x2="34" y2="64" stroke="#000000" stroke-width="0.7" />
+      <text x="17" y="39.5" class="key-tag">PK</text>
+      <text x="42" y="39.5" class="attr-text" style="text-decoration: underline;">id</text>
+      <line x1="0" y1="45" x2="255" y2="45" stroke="#e0e0e0" stroke-width="0.5" />
+      <text x="17" y="58.5" class="key-tag">FK</text>
+      <text x="42" y="58.5" class="attr-text" style="text-decoration: none;">user_id</text>
+      <line x1="0" y1="64" x2="255" y2="64" stroke="#000000" stroke-width="1.1" />
+      <text x="8" y="77.5" class="attr-text">action</text>
+      <line x1="0" y1="83" x2="255" y2="83" stroke="#ececec" stroke-width="0.5" />
+      <text x="8" y="96.5" class="attr-text">module</text>
+      <line x1="0" y1="102" x2="255" y2="102" stroke="#ececec" stroke-width="0.5" />
+      <text x="8" y="115.5" class="attr-text">details</text>
+      <line x1="0" y1="121" x2="255" y2="121" stroke="#ececec" stroke-width="0.5" />
+      <text x="8" y="134.5" class="attr-text">created_at</text>
+    </g>
+    <!-- Entity: Notifications -->
+    <g id="ent_Notifications" transform="translate(50, 985)">
+      <rect x="0" y="0" width="255" height="144" fill="#ffffff" stroke="#000000" stroke-width="1.1" />
+      <rect x="0" y="0" width="255" height="26" fill="#ffffff" stroke="#000000" stroke-width="1.1" />
+      <text x="127.5" y="17.5" class="tbl-name">Notifications</text>
+      <line x1="34" y1="26" x2="34" y2="64" stroke="#000000" stroke-width="0.7" />
+      <text x="17" y="39.5" class="key-tag">PK</text>
+      <text x="42" y="39.5" class="attr-text" style="text-decoration: underline;">id</text>
+      <line x1="0" y1="45" x2="255" y2="45" stroke="#e0e0e0" stroke-width="0.5" />
+      <text x="17" y="58.5" class="key-tag">FK</text>
+      <text x="42" y="58.5" class="attr-text" style="text-decoration: none;">user_id</text>
+      <line x1="0" y1="64" x2="255" y2="64" stroke="#000000" stroke-width="1.1" />
+      <text x="8" y="77.5" class="attr-text">title</text>
+      <line x1="0" y1="83" x2="255" y2="83" stroke="#ececec" stroke-width="0.5" />
+      <text x="8" y="96.5" class="attr-text">message</text>
+      <line x1="0" y1="102" x2="255" y2="102" stroke="#ececec" stroke-width="0.5" />
+      <text x="8" y="115.5" class="attr-text">is_read</text>
+      <line x1="0" y1="121" x2="255" y2="121" stroke="#ececec" stroke-width="0.5" />
+      <text x="8" y="134.5" class="attr-text">created_at</text>
+    </g>
+    <!-- Entity: Medicines -->
+    <g id="ent_Medicines" transform="translate(345, 55)">
+      <rect x="0" y="0" width="255" height="125" fill="#ffffff" stroke="#000000" stroke-width="1.1" />
+      <rect x="0" y="0" width="255" height="26" fill="#ffffff" stroke="#000000" stroke-width="1.1" />
+      <text x="127.5" y="17.5" class="tbl-name">Medicines</text>
+      <line x1="34" y1="26" x2="34" y2="45" stroke="#000000" stroke-width="0.7" />
+      <text x="17" y="39.5" class="key-tag">PK</text>
+      <text x="42" y="39.5" class="attr-text" style="text-decoration: underline;">id</text>
+      <line x1="0" y1="45" x2="255" y2="45" stroke="#000000" stroke-width="1.1" />
+      <text x="8" y="58.5" class="attr-text">generic_name</text>
+      <line x1="0" y1="64" x2="255" y2="64" stroke="#ececec" stroke-width="0.5" />
+      <text x="8" y="77.5" class="attr-text">unit_of_measure</text>
+      <line x1="0" y1="83" x2="255" y2="83" stroke="#ececec" stroke-width="0.5" />
+      <text x="8" y="96.5" class="attr-text">dosage</text>
+      <line x1="0" y1="102" x2="255" y2="102" stroke="#ececec" stroke-width="0.5" />
+      <text x="8" y="115.5" class="attr-text">categories</text>
+    </g>
+    <!-- Entity: Facility Thresholds -->
+    <g id="ent_Facility Thresholds" transform="translate(345, 225)">
+      <rect x="0" y="0" width="255" height="125" fill="#ffffff" stroke="#000000" stroke-width="1.1" />
+      <rect x="0" y="0" width="255" height="26" fill="#ffffff" stroke="#000000" stroke-width="1.1" />
+      <text x="127.5" y="17.5" class="tbl-name">Facility Thresholds</text>
+      <line x1="34" y1="26" x2="34" y2="83" stroke="#000000" stroke-width="0.7" />
+      <text x="17" y="39.5" class="key-tag">PK</text>
+      <text x="42" y="39.5" class="attr-text" style="text-decoration: underline;">id</text>
+      <line x1="0" y1="45" x2="255" y2="45" stroke="#e0e0e0" stroke-width="0.5" />
+      <text x="17" y="58.5" class="key-tag">FK</text>
+      <text x="42" y="58.5" class="attr-text" style="text-decoration: none;">facility_id</text>
+      <line x1="0" y1="64" x2="255" y2="64" stroke="#e0e0e0" stroke-width="0.5" />
+      <text x="17" y="77.5" class="key-tag">FK</text>
+      <text x="42" y="77.5" class="attr-text" style="text-decoration: none;">medicine_id</text>
+      <line x1="0" y1="83" x2="255" y2="83" stroke="#000000" stroke-width="1.1" />
+      <text x="8" y="96.5" class="attr-text">threshold</text>
+      <line x1="0" y1="102" x2="255" y2="102" stroke="#ececec" stroke-width="0.5" />
+      <text x="8" y="115.5" class="attr-text">is_custom</text>
+    </g>
+    <!-- Entity: Inventory -->
+    <g id="ent_Inventory" transform="translate(345, 405)">
+      <rect x="0" y="0" width="255" height="258" fill="#ffffff" stroke="#000000" stroke-width="1.1" />
+      <rect x="0" y="0" width="255" height="26" fill="#ffffff" stroke="#000000" stroke-width="1.1" />
+      <text x="127.5" y="17.5" class="tbl-name">Inventory</text>
+      <line x1="34" y1="26" x2="34" y2="83" stroke="#000000" stroke-width="0.7" />
+      <text x="17" y="39.5" class="key-tag">PK</text>
+      <text x="42" y="39.5" class="attr-text" style="text-decoration: underline;">id</text>
+      <line x1="0" y1="45" x2="255" y2="45" stroke="#e0e0e0" stroke-width="0.5" />
+      <text x="17" y="58.5" class="key-tag">FK</text>
+      <text x="42" y="58.5" class="attr-text" style="text-decoration: none;">facility_id</text>
+      <line x1="0" y1="64" x2="255" y2="64" stroke="#e0e0e0" stroke-width="0.5" />
+      <text x="17" y="77.5" class="key-tag">FK</text>
+      <text x="42" y="77.5" class="attr-text" style="text-decoration: none;">medicine_id</text>
+      <line x1="0" y1="83" x2="255" y2="83" stroke="#000000" stroke-width="1.1" />
+      <text x="8" y="96.5" class="attr-text">batch_number</text>
+      <line x1="0" y1="102" x2="255" y2="102" stroke="#ececec" stroke-width="0.5" />
+      <text x="8" y="115.5" class="attr-text">brand_name</text>
+      <line x1="0" y1="121" x2="255" y2="121" stroke="#ececec" stroke-width="0.5" />
+      <text x="8" y="134.5" class="attr-text">po_number</text>
+      <line x1="0" y1="140" x2="255" y2="140" stroke="#ececec" stroke-width="0.5" />
+      <text x="8" y="153.5" class="attr-text">unit_cost</text>
+      <line x1="0" y1="159" x2="255" y2="159" stroke="#ececec" stroke-width="0.5" />
+      <text x="8" y="172.5" class="attr-text">quantity</text>
+      <line x1="0" y1="178" x2="255" y2="178" stroke="#ececec" stroke-width="0.5" />
+      <text x="8" y="191.5" class="attr-text">threshold</text>
+      <line x1="0" y1="197" x2="255" y2="197" stroke="#ececec" stroke-width="0.5" />
+      <text x="8" y="210.5" class="attr-text">date_received</text>
+      <line x1="0" y1="216" x2="255" y2="216" stroke="#ececec" stroke-width="0.5" />
+      <text x="8" y="229.5" class="attr-text">expiration_date</text>
+      <line x1="0" y1="235" x2="255" y2="235" stroke="#ececec" stroke-width="0.5" />
+      <text x="8" y="248.5" class="attr-text">status</text>
+    </g>
+    <!-- Entity: Stock Returns -->
+    <g id="ent_Stock Returns" transform="translate(345, 725)">
+      <rect x="0" y="0" width="255" height="277" fill="#ffffff" stroke="#000000" stroke-width="1.1" />
+      <rect x="0" y="0" width="255" height="26" fill="#ffffff" stroke="#000000" stroke-width="1.1" />
+      <text x="127.5" y="17.5" class="tbl-name">Stock Returns</text>
+      <line x1="34" y1="26" x2="34" y2="121" stroke="#000000" stroke-width="0.7" />
+      <text x="17" y="39.5" class="key-tag">PK</text>
+      <text x="42" y="39.5" class="attr-text" style="text-decoration: underline;">id</text>
+      <line x1="0" y1="45" x2="255" y2="45" stroke="#e0e0e0" stroke-width="0.5" />
+      <text x="17" y="58.5" class="key-tag">FK</text>
+      <text x="42" y="58.5" class="attr-text" style="text-decoration: none;">medicine_id</text>
+      <line x1="0" y1="64" x2="255" y2="64" stroke="#e0e0e0" stroke-width="0.5" />
+      <text x="17" y="77.5" class="key-tag">FK</text>
+      <text x="42" y="77.5" class="attr-text" style="text-decoration: none;">facility_id</text>
+      <line x1="0" y1="83" x2="255" y2="83" stroke="#e0e0e0" stroke-width="0.5" />
+      <text x="17" y="96.5" class="key-tag">FK</text>
+      <text x="42" y="96.5" class="attr-text" style="text-decoration: none;">submitted_by_id</text>
+      <line x1="0" y1="102" x2="255" y2="102" stroke="#e0e0e0" stroke-width="0.5" />
+      <text x="17" y="115.5" class="key-tag">FK</text>
+      <text x="42" y="115.5" class="attr-text" style="text-decoration: none;">verified_by_id</text>
+      <line x1="0" y1="121" x2="255" y2="121" stroke="#000000" stroke-width="1.1" />
+      <text x="8" y="134.5" class="attr-text">lot_no</text>
+      <line x1="0" y1="140" x2="255" y2="140" stroke="#ececec" stroke-width="0.5" />
+      <text x="8" y="153.5" class="attr-text">medicine_name</text>
+      <line x1="0" y1="159" x2="255" y2="159" stroke="#ececec" stroke-width="0.5" />
+      <text x="8" y="172.5" class="attr-text">brand_name</text>
+      <line x1="0" y1="178" x2="255" y2="178" stroke="#ececec" stroke-width="0.5" />
+      <text x="8" y="191.5" class="attr-text">quantity</text>
+      <line x1="0" y1="197" x2="255" y2="197" stroke="#ececec" stroke-width="0.5" />
+      <text x="8" y="210.5" class="attr-text">unit_cost</text>
+      <line x1="0" y1="216" x2="255" y2="216" stroke="#ececec" stroke-width="0.5" />
+      <text x="8" y="229.5" class="attr-text">expiration_date</text>
+      <line x1="0" y1="235" x2="255" y2="235" stroke="#ececec" stroke-width="0.5" />
+      <text x="8" y="248.5" class="attr-text">reason</text>
+      <line x1="0" y1="254" x2="255" y2="254" stroke="#ececec" stroke-width="0.5" />
+      <text x="8" y="267.5" class="attr-text">status</text>
+    </g>
+    <!-- Entity: Forecasting -->
+    <g id="ent_Forecasting" transform="translate(345, 1070)">
+      <rect x="0" y="0" width="255" height="144" fill="#ffffff" stroke="#000000" stroke-width="1.1" />
+      <rect x="0" y="0" width="255" height="26" fill="#ffffff" stroke="#000000" stroke-width="1.1" />
+      <text x="127.5" y="17.5" class="tbl-name">Forecasting</text>
+      <line x1="34" y1="26" x2="34" y2="83" stroke="#000000" stroke-width="0.7" />
+      <text x="17" y="39.5" class="key-tag">PK</text>
+      <text x="42" y="39.5" class="attr-text" style="text-decoration: underline;">id</text>
+      <line x1="0" y1="45" x2="255" y2="45" stroke="#e0e0e0" stroke-width="0.5" />
+      <text x="17" y="58.5" class="key-tag">FK</text>
+      <text x="42" y="58.5" class="attr-text" style="text-decoration: none;">medicine_id</text>
+      <line x1="0" y1="64" x2="255" y2="64" stroke="#e0e0e0" stroke-width="0.5" />
+      <text x="17" y="77.5" class="key-tag">FK</text>
+      <text x="42" y="77.5" class="attr-text" style="text-decoration: none;">facility_id</text>
+      <line x1="0" y1="83" x2="255" y2="83" stroke="#000000" stroke-width="1.1" />
+      <text x="8" y="96.5" class="attr-text">forecast_month</text>
+      <line x1="0" y1="102" x2="255" y2="102" stroke="#ececec" stroke-width="0.5" />
+      <text x="8" y="115.5" class="attr-text">predicted_quantity</text>
+      <line x1="0" y1="121" x2="255" y2="121" stroke="#ececec" stroke-width="0.5" />
+      <text x="8" y="134.5" class="attr-text">generated_at</text>
+    </g>
+    <!-- Entity: Medicine Requests -->
+    <g id="ent_Medicine Requests" transform="translate(640, 55)">
+      <rect x="0" y="0" width="255" height="163" fill="#ffffff" stroke="#000000" stroke-width="1.1" />
+      <rect x="0" y="0" width="255" height="26" fill="#ffffff" stroke="#000000" stroke-width="1.1" />
+      <text x="127.5" y="17.5" class="tbl-name">Medicine Requests</text>
+      <line x1="34" y1="26" x2="34" y2="102" stroke="#000000" stroke-width="0.7" />
+      <text x="17" y="39.5" class="key-tag">PK</text>
+      <text x="42" y="39.5" class="attr-text" style="text-decoration: underline;">id</text>
+      <line x1="0" y1="45" x2="255" y2="45" stroke="#e0e0e0" stroke-width="0.5" />
+      <text x="17" y="58.5" class="key-tag">FK</text>
+      <text x="42" y="58.5" class="attr-text" style="text-decoration: none;">requested_by</text>
+      <line x1="0" y1="64" x2="255" y2="64" stroke="#e0e0e0" stroke-width="0.5" />
+      <text x="17" y="77.5" class="key-tag">FK</text>
+      <text x="42" y="77.5" class="attr-text" style="text-decoration: none;">facility_id</text>
+      <line x1="0" y1="83" x2="255" y2="83" stroke="#e0e0e0" stroke-width="0.5" />
+      <text x="17" y="96.5" class="key-tag">FK</text>
+      <text x="42" y="96.5" class="attr-text" style="text-decoration: none;">approved_by</text>
+      <line x1="0" y1="102" x2="255" y2="102" stroke="#000000" stroke-width="1.1" />
+      <text x="8" y="115.5" class="attr-text">request_date</text>
+      <line x1="0" y1="121" x2="255" y2="121" stroke="#ececec" stroke-width="0.5" />
+      <text x="8" y="134.5" class="attr-text">status</text>
+      <line x1="0" y1="140" x2="255" y2="140" stroke="#ececec" stroke-width="0.5" />
+      <text x="8" y="153.5" class="attr-text">request_source</text>
+    </g>
+    <!-- Entity: Medicine Request Items -->
+    <g id="ent_Medicine Request Items" transform="translate(640, 255)">
+      <rect x="0" y="0" width="255" height="106" fill="#ffffff" stroke="#000000" stroke-width="1.1" />
+      <rect x="0" y="0" width="255" height="26" fill="#ffffff" stroke="#000000" stroke-width="1.1" />
+      <text x="127.5" y="17.5" class="tbl-name">Medicine Request Items</text>
+      <line x1="34" y1="26" x2="34" y2="83" stroke="#000000" stroke-width="0.7" />
+      <text x="17" y="39.5" class="key-tag">PK</text>
+      <text x="42" y="39.5" class="attr-text" style="text-decoration: underline;">id</text>
+      <line x1="0" y1="45" x2="255" y2="45" stroke="#e0e0e0" stroke-width="0.5" />
+      <text x="17" y="58.5" class="key-tag">FK</text>
+      <text x="42" y="58.5" class="attr-text" style="text-decoration: none;">request_id</text>
+      <line x1="0" y1="64" x2="255" y2="64" stroke="#e0e0e0" stroke-width="0.5" />
+      <text x="17" y="77.5" class="key-tag">FK</text>
+      <text x="42" y="77.5" class="attr-text" style="text-decoration: none;">medicine_id</text>
+      <line x1="0" y1="83" x2="255" y2="83" stroke="#000000" stroke-width="1.1" />
+      <text x="8" y="96.5" class="attr-text">quantity</text>
+    </g>
+    <!-- Entity: Request Fulfillments -->
+    <g id="ent_Request Fulfillments" transform="translate(640, 415)">
+      <rect x="0" y="0" width="255" height="182" fill="#ffffff" stroke="#000000" stroke-width="1.1" />
+      <rect x="0" y="0" width="255" height="26" fill="#ffffff" stroke="#000000" stroke-width="1.1" />
+      <text x="127.5" y="17.5" class="tbl-name">Request Fulfillments</text>
+      <line x1="34" y1="26" x2="34" y2="140" stroke="#000000" stroke-width="0.7" />
+      <text x="17" y="39.5" class="key-tag">PK</text>
+      <text x="42" y="39.5" class="attr-text" style="text-decoration: underline;">id</text>
+      <line x1="0" y1="45" x2="255" y2="45" stroke="#e0e0e0" stroke-width="0.5" />
+      <text x="17" y="58.5" class="key-tag">FK</text>
+      <text x="42" y="58.5" class="attr-text" style="text-decoration: none;">request_id</text>
+      <line x1="0" y1="64" x2="255" y2="64" stroke="#e0e0e0" stroke-width="0.5" />
+      <text x="17" y="77.5" class="key-tag">FK</text>
+      <text x="42" y="77.5" class="attr-text" style="text-decoration: none;">request_item_id</text>
+      <line x1="0" y1="83" x2="255" y2="83" stroke="#e0e0e0" stroke-width="0.5" />
+      <text x="17" y="96.5" class="key-tag">FK</text>
+      <text x="42" y="96.5" class="attr-text" style="text-decoration: none;">source_inventory_id</text>
+      <line x1="0" y1="102" x2="255" y2="102" stroke="#e0e0e0" stroke-width="0.5" />
+      <text x="17" y="115.5" class="key-tag">FK</text>
+      <text x="42" y="115.5" class="attr-text" style="text-decoration: none;">destination_inventory_id</text>
+      <line x1="0" y1="121" x2="255" y2="121" stroke="#e0e0e0" stroke-width="0.5" />
+      <text x="17" y="134.5" class="key-tag">FK</text>
+      <text x="42" y="134.5" class="attr-text" style="text-decoration: none;">fulfilled_by</text>
+      <line x1="0" y1="140" x2="255" y2="140" stroke="#000000" stroke-width="1.1" />
+      <text x="8" y="153.5" class="attr-text">quantity</text>
+      <line x1="0" y1="159" x2="255" y2="159" stroke="#ececec" stroke-width="0.5" />
+      <text x="8" y="172.5" class="attr-text">fulfilled_at</text>
+    </g>
+    <!-- Entity: Other Programs -->
+    <g id="ent_Other Programs" transform="translate(640, 695)">
+      <rect x="0" y="0" width="255" height="125" fill="#ffffff" stroke="#000000" stroke-width="1.1" />
+      <rect x="0" y="0" width="255" height="26" fill="#ffffff" stroke="#000000" stroke-width="1.1" />
+      <text x="127.5" y="17.5" class="tbl-name">Other Programs</text>
+      <line x1="34" y1="26" x2="34" y2="64" stroke="#000000" stroke-width="0.7" />
+      <text x="17" y="39.5" class="key-tag">PK</text>
+      <text x="42" y="39.5" class="attr-text" style="text-decoration: underline;">id</text>
+      <line x1="0" y1="45" x2="255" y2="45" stroke="#e0e0e0" stroke-width="0.5" />
+      <text x="17" y="58.5" class="key-tag">FK</text>
+      <text x="42" y="58.5" class="attr-text" style="text-decoration: none;">facility_id</text>
+      <line x1="0" y1="64" x2="255" y2="64" stroke="#000000" stroke-width="1.1" />
+      <text x="8" y="77.5" class="attr-text">program_name</text>
+      <line x1="0" y1="83" x2="255" y2="83" stroke="#ececec" stroke-width="0.5" />
+      <text x="8" y="96.5" class="attr-text">program_date</text>
+      <line x1="0" y1="102" x2="255" y2="102" stroke="#ececec" stroke-width="0.5" />
+      <text x="8" y="115.5" class="attr-text">status</text>
+    </g>
+    <!-- Entity: Program Medicines -->
+    <g id="ent_Program Medicines" transform="translate(640, 885)">
+      <rect x="0" y="0" width="255" height="106" fill="#ffffff" stroke="#000000" stroke-width="1.1" />
+      <rect x="0" y="0" width="255" height="26" fill="#ffffff" stroke="#000000" stroke-width="1.1" />
+      <text x="127.5" y="17.5" class="tbl-name">Program Medicines</text>
+      <line x1="34" y1="26" x2="34" y2="83" stroke="#000000" stroke-width="0.7" />
+      <text x="17" y="39.5" class="key-tag">PK</text>
+      <text x="42" y="39.5" class="attr-text" style="text-decoration: underline;">id</text>
+      <line x1="0" y1="45" x2="255" y2="45" stroke="#e0e0e0" stroke-width="0.5" />
+      <text x="17" y="58.5" class="key-tag">FK</text>
+      <text x="42" y="58.5" class="attr-text" style="text-decoration: none;">program_id</text>
+      <line x1="0" y1="64" x2="255" y2="64" stroke="#e0e0e0" stroke-width="0.5" />
+      <text x="17" y="77.5" class="key-tag">FK</text>
+      <text x="42" y="77.5" class="attr-text" style="text-decoration: none;">medicine_id</text>
+      <line x1="0" y1="83" x2="255" y2="83" stroke="#000000" stroke-width="1.1" />
+      <text x="8" y="96.5" class="attr-text">quantity_used</text>
+    </g>
+    <!-- Entity: Patients -->
+    <g id="ent_Patients" transform="translate(935, 55)">
+      <rect x="0" y="0" width="255" height="182" fill="#ffffff" stroke="#000000" stroke-width="1.1" />
+      <rect x="0" y="0" width="255" height="26" fill="#ffffff" stroke="#000000" stroke-width="1.1" />
+      <text x="127.5" y="17.5" class="tbl-name">Patients</text>
+      <line x1="34" y1="26" x2="34" y2="64" stroke="#000000" stroke-width="0.7" />
+      <text x="17" y="39.5" class="key-tag">PK</text>
+      <text x="42" y="39.5" class="attr-text" style="text-decoration: underline;">id</text>
+      <line x1="0" y1="45" x2="255" y2="45" stroke="#e0e0e0" stroke-width="0.5" />
+      <text x="17" y="58.5" class="key-tag">FK</text>
+      <text x="42" y="58.5" class="attr-text" style="text-decoration: none;">facility_id</text>
+      <line x1="0" y1="64" x2="255" y2="64" stroke="#000000" stroke-width="1.1" />
+      <text x="8" y="77.5" class="attr-text">patient_code</text>
+      <line x1="0" y1="83" x2="255" y2="83" stroke="#ececec" stroke-width="0.5" />
+      <text x="8" y="96.5" class="attr-text">first_name</text>
+      <line x1="0" y1="102" x2="255" y2="102" stroke="#ececec" stroke-width="0.5" />
+      <text x="8" y="115.5" class="attr-text">last_name</text>
+      <line x1="0" y1="121" x2="255" y2="121" stroke="#ececec" stroke-width="0.5" />
+      <text x="8" y="134.5" class="attr-text">gender</text>
+      <line x1="0" y1="140" x2="255" y2="140" stroke="#ececec" stroke-width="0.5" />
+      <text x="8" y="153.5" class="attr-text">date_of_birth</text>
+      <line x1="0" y1="159" x2="255" y2="159" stroke="#ececec" stroke-width="0.5" />
+      <text x="8" y="172.5" class="attr-text">address</text>
+    </g>
+    <!-- Entity: Medicine Dispensing -->
+    <g id="ent_Medicine Dispensing" transform="translate(935, 285)">
+      <rect x="0" y="0" width="255" height="201" fill="#ffffff" stroke="#000000" stroke-width="1.1" />
+      <rect x="0" y="0" width="255" height="26" fill="#ffffff" stroke="#000000" stroke-width="1.1" />
+      <text x="127.5" y="17.5" class="tbl-name">Medicine Dispensing</text>
+      <line x1="34" y1="26" x2="34" y2="140" stroke="#000000" stroke-width="0.7" />
+      <text x="17" y="39.5" class="key-tag">PK</text>
+      <text x="42" y="39.5" class="attr-text" style="text-decoration: underline;">id</text>
+      <line x1="0" y1="45" x2="255" y2="45" stroke="#e0e0e0" stroke-width="0.5" />
+      <text x="17" y="58.5" class="key-tag">FK</text>
+      <text x="42" y="58.5" class="attr-text" style="text-decoration: none;">patient_id</text>
+      <line x1="0" y1="64" x2="255" y2="64" stroke="#e0e0e0" stroke-width="0.5" />
+      <text x="17" y="77.5" class="key-tag">FK</text>
+      <text x="42" y="77.5" class="attr-text" style="text-decoration: none;">facility_id</text>
+      <line x1="0" y1="83" x2="255" y2="83" stroke="#e0e0e0" stroke-width="0.5" />
+      <text x="17" y="96.5" class="key-tag">FK</text>
+      <text x="42" y="96.5" class="attr-text" style="text-decoration: none;">medicine_id</text>
+      <line x1="0" y1="102" x2="255" y2="102" stroke="#e0e0e0" stroke-width="0.5" />
+      <text x="17" y="115.5" class="key-tag">FK</text>
+      <text x="42" y="115.5" class="attr-text" style="text-decoration: none;">inventory_id</text>
+      <line x1="0" y1="121" x2="255" y2="121" stroke="#e0e0e0" stroke-width="0.5" />
+      <text x="17" y="134.5" class="key-tag">FK</text>
+      <text x="42" y="134.5" class="attr-text" style="text-decoration: none;">dispensed_by</text>
+      <line x1="0" y1="140" x2="255" y2="140" stroke="#000000" stroke-width="1.1" />
+      <text x="8" y="153.5" class="attr-text">quantity</text>
+      <line x1="0" y1="159" x2="255" y2="159" stroke="#ececec" stroke-width="0.5" />
+      <text x="8" y="172.5" class="attr-text">needed_quantity</text>
+      <line x1="0" y1="178" x2="255" y2="178" stroke="#ececec" stroke-width="0.5" />
+      <text x="8" y="191.5" class="attr-text">dispense_date</text>
+    </g>
+    <!-- Entity: Patient Medicine Records -->
+    <g id="ent_Patient Medicine Records" transform="translate(935, 565)">
+      <rect x="0" y="0" width="255" height="163" fill="#ffffff" stroke="#000000" stroke-width="1.1" />
+      <rect x="0" y="0" width="255" height="26" fill="#ffffff" stroke="#000000" stroke-width="1.1" />
+      <text x="127.5" y="17.5" class="tbl-name">Patient Medicine Records</text>
+      <line x1="34" y1="26" x2="34" y2="121" stroke="#000000" stroke-width="0.7" />
+      <text x="17" y="39.5" class="key-tag">PK</text>
+      <text x="42" y="39.5" class="attr-text" style="text-decoration: underline;">id</text>
+      <line x1="0" y1="45" x2="255" y2="45" stroke="#e0e0e0" stroke-width="0.5" />
+      <text x="17" y="58.5" class="key-tag">FK</text>
+      <text x="42" y="58.5" class="attr-text" style="text-decoration: none;">patient_id</text>
+      <line x1="0" y1="64" x2="255" y2="64" stroke="#e0e0e0" stroke-width="0.5" />
+      <text x="17" y="77.5" class="key-tag">FK</text>
+      <text x="42" y="77.5" class="attr-text" style="text-decoration: none;">medicine_dispensing_id</text>
+      <line x1="0" y1="83" x2="255" y2="83" stroke="#e0e0e0" stroke-width="0.5" />
+      <text x="17" y="96.5" class="key-tag">FK</text>
+      <text x="42" y="96.5" class="attr-text" style="text-decoration: none;">medicine_id</text>
+      <line x1="0" y1="102" x2="255" y2="102" stroke="#e0e0e0" stroke-width="0.5" />
+      <text x="17" y="115.5" class="key-tag">FK</text>
+      <text x="42" y="115.5" class="attr-text" style="text-decoration: none;">dispensed_by</text>
+      <line x1="0" y1="121" x2="255" y2="121" stroke="#000000" stroke-width="1.1" />
+      <text x="8" y="134.5" class="attr-text">medicine_quantity</text>
+      <line x1="0" y1="140" x2="255" y2="140" stroke="#ececec" stroke-width="0.5" />
+      <text x="8" y="153.5" class="attr-text">date_stamp</text>
+    </g>
+
+  <g id="figure_caption" transform="translate(0, 1680)">
+    <text x="620" y="18" class="caption-fig">Figure 7</text>
+    <text x="620" y="36" class="caption-sub">Entity Relationship Diagram</text>
+  </g>
+    </g>
+</svg>
+</body>
+</html>

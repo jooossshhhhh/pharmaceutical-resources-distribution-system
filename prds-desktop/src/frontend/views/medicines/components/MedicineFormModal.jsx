@@ -5,7 +5,7 @@ import {
   CUSTOM_UNIT_VALUE,
   UNIT_OF_MEASURE_OPTIONS,
 } from "@shared/utils/medicineUtils";
-import { ChevronIcon, PlusIcon, XIcon } from "./MedicineIcons";
+import { ChevronIcon, PlusIcon } from "./MedicineIcons";
 
 export default function MedicineFormModal({
   error,
@@ -122,7 +122,7 @@ export default function MedicineFormModal({
           <button
             type="button"
             onClick={onClose}
-            className="h-10 rounded-lg bg-neutral-100 px-6 text-sm font-black text-neutral-700 transition hover:bg-neutral-200"
+            className="h-10 rounded-lg bg-neutral-100 px-6 text-sm font-black text-neutral-700 transition hover:bg-neutral-200 cursor-pointer"
           >
             {isReadOnly ? "Close" : "Cancel"}
           </button>

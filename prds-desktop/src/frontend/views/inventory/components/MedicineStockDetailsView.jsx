@@ -4,7 +4,6 @@ import {
   Building2,
   Calendar,
   Package,
-  Plus,
   ShieldAlert,
   Sliders,
 } from "lucide-react";
@@ -23,6 +22,12 @@ import {
 import { formatMedicineCategories } from "@shared/utils/medicineUtils";
 import { isChoFacility } from "@shared/utils/facilityUtils";
 
+const isReturnBatch = (l) =>
+  l?.intake_type === "RETURN" ||
+  (typeof l?.po_number === "string" && l.po_number.startsWith("RET-")) ||
+  Boolean(l?.origin_facility_id) ||
+  Boolean(l?.return_reason);
+
 export default function MedicineStockDetailsView({
   item,
   canManage = false,
@@ -30,7 +35,6 @@ export default function MedicineStockDetailsView({
   onBack,
   onEditLot,
   onDisposeLot,
-  onAddBatch,
   onUpdateThreshold,
   consumptionByMedicine = {},
   facilityName = "CHO Naga",
@@ -64,47 +68,51 @@ export default function MedicineStockDetailsView({
     return () => window.removeEventListener("keydown", handleKeyDown);
   }, [onBack]);
 
-  if (!item) {
-    return null;
-  }
-
-  const isExpired = isLotExpired(item);
-  const stockStatus = getStockStatus(item);
-  const expiryStatus = getExpiryStatus(item);
-  const unit = item.medicine?.unit_of_measure ? ` ${item.medicine.unit_of_measure}` : "";
+  const isExpired = item ? isLotExpired(item) : false;
+  const stockStatus = item ? getStockStatus(item) : null;
+  const expiryStatus = item ? getExpiryStatus(item) : null;
+  const unit = item?.medicine?.unit_of_measure ? ` ${item.medicine.unit_of_measure}` : "";
 
   const allLots = useMemo(() => {
-    return item?.lots?.length ? item.lots : [item];
+    if (!item) return [];
+    return item.lots?.length ? item.lots : [item];
   }, [item]);
-
-  const isReturnBatch = (l) =>
-    l?.intake_type === "RETURN" ||
-    (typeof l?.po_number === "string" && l.po_number.startsWith("RET-")) ||
-    Boolean(l?.origin_facility_id) ||
-    Boolean(l?.return_reason);
 
   const procurementLotsCount = useMemo(() => {
     return allLots.filter((l) => !isReturnBatch(l)).length;
   }, [allLots]);
 
-  const returnedLotsCount = useMemo(() => {
-    return allLots.filter((l) => isReturnBatch(l)).length;
-  }, [allLots]);
+  const returnedLots = useMemo(() => {
+    const inlineReturned = allLots.filter((l) => isReturnBatch(l));
+    const attachedReturned = Array.isArray(item?.returned_lots) ? item.returned_lots : [];
+    const seen = new Set();
+    const combined = [];
+    for (const lot of [...inlineReturned, ...attachedReturned]) {
+      if (!lot) continue;
+      const key = lot.id || `${lot.po_number || ""}:${lot.batch_number || ""}`;
+      if (key && seen.has(key)) continue;
+      if (key) seen.add(key);
+      combined.push(lot);
+    }
+    return combined;
+  }, [allLots, item]);
+
+  const returnedLotsCount = returnedLots.length;
 
   const totalUnits = useMemo(() => {
     return allLots.reduce((sum, l) => sum + Number(l.quantity || 0), 0);
   }, [allLots]);
 
   const reservations = useMemo(() => {
-    return Array.isArray(item.reservations) ? item.reservations : [];
-  }, [item.reservations]);
+    return Array.isArray(item?.reservations) ? item.reservations : [];
+  }, [item]);
 
   const reservedQuantity = useMemo(() => {
-    if (item.reserved_quantity !== undefined && item.reserved_quantity !== null) {
+    if (item?.reserved_quantity !== undefined && item?.reserved_quantity !== null) {
       return Number(item.reserved_quantity || 0);
     }
     return reservations.reduce((sum, r) => sum + Number(r.quantity_reserved || 0), 0);
-  }, [item.reserved_quantity, reservations]);
+  }, [item, reservations]);
 
   const dispensableUnits = useMemo(() => {
     if (isExpired) return totalUnits;
@@ -116,12 +124,16 @@ export default function MedicineStockDetailsView({
       const cost =
         l.unit_cost !== null && l.unit_cost !== undefined && !isNaN(Number(l.unit_cost))
           ? Number(l.unit_cost)
-          : item.medicine?.unit_cost !== null && item.medicine?.unit_cost !== undefined && !isNaN(Number(item.medicine?.unit_cost))
+          : item?.medicine?.unit_cost !== null && item?.medicine?.unit_cost !== undefined && !isNaN(Number(item.medicine?.unit_cost))
             ? Number(item.medicine.unit_cost)
             : 0;
       return sum + Number(l.quantity || 0) * cost;
     }, 0);
-  }, [allLots, item.medicine]);
+  }, [allLots, item]);
+
+  if (!item) {
+    return null;
+  }
 
   const brandName = item.medicine?.brand_name || item.brand_name || "";
   const categories = formatMedicineCategories(item.medicine?.categories);
@@ -153,18 +165,6 @@ export default function MedicineStockDetailsView({
             </span>
           </div>
         </div>
-
-        {canManage && onAddBatch && (
-          <button
-            type="button"
-            onClick={onAddBatch}
-            className="btn-primary inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-bold text-white shadow-xs hover:brightness-105 active:scale-[0.98] transition cursor-pointer"
-            title="Record new batch for this medicine"
-          >
-            <Plus className="h-3.5 w-3.5" />
-            <span>Add Batch</span>
-          </button>
-        )}
       </div>
 
       {/* Hero Medicine Identification Banner - Clean & Uncluttered */}
@@ -263,7 +263,7 @@ export default function MedicineStockDetailsView({
               </div>
             ) : (
               <div className="mt-1 flex items-center gap-1 text-xs text-neutral-500 font-medium">
-                <span>{isExpired ? "Non-dispensable stock" : "Available in health station"}</span>
+                <span>{isExpired ? "Non-dispensable stock" : "Available in health center"}</span>
               </div>
             )}
           </div>
@@ -377,6 +377,7 @@ export default function MedicineStockDetailsView({
       {/* Supplier Batch & Lot Records Table */}
       <InventoryLotTable
         lots={allLots}
+        returnedLots={returnedLots}
         reservations={reservations}
         canEdit={canManage}
         isBhw={isBarangayFacility}

@@ -33,10 +33,17 @@ if (!env.TAURI_SIGNING_PRIVATE_KEY && fs.existsSync(keyPath)) {
   }
 }
 
-const args = process.argv.slice(2);
+const rawArgs = process.argv.slice(2);
+const isStaging = rawArgs.includes("--staging");
+const args = rawArgs.filter((a) => a !== "--staging");
 const isBuild = args.includes("build");
 
-const child = spawn("npx tauri " + args.join(" "), {
+if (isStaging) {
+  args.push("--config", "src-tauri/tauri.staging.conf.json");
+  console.log("Running PRDS Desktop in STAGING mode (.env.staging + prds-staging.db)");
+}
+
+const child = spawn(`npx tauri ${args.join(" ")}`, {
   stdio: "inherit",
   env,
   shell: true,
@@ -45,7 +52,9 @@ const child = spawn("npx tauri " + args.join(" "), {
 const handleSignal = () => {
   try {
     child.kill("SIGINT");
-  } catch {}
+  } catch {
+    // Child process may have already exited.
+  }
   process.exit(0);
 };
 
@@ -90,23 +99,28 @@ function generateLatestManifest() {
   if (!fs.existsSync(nsisDir)) return;
 
   const files = fs.readdirSync(nsisDir);
-  const sigFile = files.find((f) => f.endsWith(".sig"));
-  const exeFile = files.find(
-    (f) => f.endsWith("-setup.exe") || f.endsWith(".exe")
-  );
+  const versionToken = `_${version}_`;
+  const sigFile =
+    files.find((f) => f.includes(versionToken) && f.endsWith("-setup.exe.sig")) ||
+    files.find((f) => f.includes(versionToken) && f.endsWith(".sig")) ||
+    files.find((f) => f.endsWith(".sig"));
+  const exeFile =
+    files.find((f) => f.includes(versionToken) && f.endsWith("-setup.exe")) ||
+    files.find((f) => f.endsWith("-setup.exe") || f.endsWith(".exe"));
 
   if (sigFile && exeFile) {
     const signature = fs.readFileSync(path.join(nsisDir, sigFile), "utf8").trim();
-    const encodedExe = encodeURIComponent(exeFile);
+    // GitHub Releases automatically replaces spaces with dots in uploaded asset URLs.
+    const githubAssetName = exeFile.trim().replace(/\s+/g, ".");
 
     const manifest = {
       version,
-      notes: `PRDS Naga Desktop Release v${version}. Official release for the City Health Office and all 28 Barangay Health Stations.`,
+      notes: `PRDS Naga Desktop v${version} — Dual-location split prescription follow-up & barangay referral dispensing, exact search filtering, single-sheet BHS & default CHO RIS reports, patient list export fixes, PKCE desktop OAuth, offline procurement & shared-terminal outbox hardening, DB indexing, and coalesced realtime updates.`,
       pub_date: new Date().toISOString(),
       platforms: {
         "windows-x86_64": {
           signature,
-          url: `https://github.com/jooossshhhhh/pharmaceutical-resources-distribution-system/releases/download/v${version}/${encodedExe}`,
+          url: `https://github.com/jooossshhhhh/pharmaceutical-resources-distribution-system/releases/download/v${version}/${githubAssetName}`,
         },
       },
     };

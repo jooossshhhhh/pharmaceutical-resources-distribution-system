@@ -13,6 +13,7 @@ export const isDuplicateProfileEmailError = (error) => {
   if (error?.code === "23505") {
     return (
       context.includes("profiles_email_key") ||
+      context.includes("idx_profiles_email_lower_unique") ||
       context.includes("profiles.email") ||
       /key\s*\(email\)/.test(context) ||
       context.includes("email")
@@ -26,8 +27,32 @@ export const isDuplicateProfileEmailError = (error) => {
   return (
     context.includes("already registered") ||
     context.includes("already exists") ||
-    context.includes("profiles_email_key")
+    context.includes("profiles_email_key") ||
+    context.includes("idx_profiles_email_lower_unique")
   );
+};
+
+export const isDuplicateProfilePhoneError = (error) => {
+  const context = [
+    error?.code,
+    error?.message,
+    error?.details,
+    error?.hint,
+    error?.constraint,
+  ]
+    .filter(Boolean)
+    .join(" ")
+    .toLowerCase();
+
+  if (error?.code === "23505") {
+    return (
+      context.includes("idx_profiles_phone_unique") ||
+      context.includes("profiles_phone") ||
+      context.includes("phone_number")
+    );
+  }
+
+  return context.includes("idx_profiles_phone_unique");
 };
 
 export const isSmsGatewayError = (error) => {
@@ -112,11 +137,15 @@ export const getAuthErrorMessage = (error) => {
   }
 
   if (msgLower.includes("rate limit") || status === 429) {
-    return "Too many requests. Please wait a moment before trying again.";
+    return "Too many requests. Please wait 2 minutes before requesting another reset link.";
   }
 
   if (msgLower.includes("error sending") || status === 500) {
-    return "Unable to send verification code. Please check your network connection or contact your administrator.";
+    return "Unable to send the password reset email right now. Please try again later or contact your administrator.";
+  }
+
+  if (isDuplicateProfilePhoneError(error)) {
+    return "This phone number is already registered to another account. Please use a different number or sign in with your existing account.";
   }
 
   if (isDuplicateProfileEmailError(error)) {

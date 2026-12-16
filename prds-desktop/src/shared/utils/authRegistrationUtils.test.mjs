@@ -49,9 +49,11 @@ test("registration only accepts active facilities and allowed roles", () => {
 test("registration requires valid Gmail address when not already authenticated with Google", () => {
   // Missing email on standard registration
   assert.match(validateRegistrationFields({ ...base, email: "" }), /valid Gmail/);
-  // Invalid email on standard registration
+  // Invalid email and typo domains (.con, gamil.com) on standard registration
   assert.match(validateRegistrationFields({ ...base, email: "invalid-email" }), /valid Gmail/);
-  // Valid email on standard registration
+  assert.match(validateRegistrationFields({ ...base, email: "karljosephmalayao@gmail.con" }), /valid Gmail/);
+  assert.match(validateRegistrationFields({ ...base, email: "nurse@gamil.com" }), /valid Gmail/);
+  // Valid Gmail address on standard registration
   assert.equal(validateRegistrationFields({ ...base, email: "nurse@gmail.com" }), "");
 
   // Google reg does not require email field in payload (uses auth session email)

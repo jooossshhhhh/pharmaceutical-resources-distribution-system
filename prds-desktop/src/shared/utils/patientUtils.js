@@ -11,6 +11,124 @@ export const PATIENT_ARCHIVE_MODES = {
   all: "all",
 };
 
+export const PATIENT_CATEGORIES = {
+  regular: "REGULAR",
+  pwd: "PWD",
+  pregnant: "PREGNANT",
+  seniorCitizen: "SENIOR_CITIZEN",
+  other: "OTHER",
+};
+
+export const PATIENT_CATEGORY_OPTIONS = [
+  { value: "REGULAR", label: "None / Regular" },
+  { value: "PWD", label: "PWD (Person with Disability)" },
+  { value: "PREGNANT", label: "Pregnant" },
+  { value: "SENIOR_CITIZEN", label: "Senior Citizen" },
+  { value: "OTHER", label: "Other" },
+];
+
+export const PRIORITY_PATIENT_CATEGORIES = new Set([
+  "PWD",
+  "PREGNANT",
+  "SENIOR_CITIZEN",
+  "OTHER",
+]);
+
+export const isPriorityPatientCategory = (category) =>
+  PRIORITY_PATIENT_CATEGORIES.has(String(category || "").toUpperCase());
+
+export const normalizePatientCategory = (category = "") => {
+  const norm = String(category || "").trim().toUpperCase();
+  if (norm === "PWD") return "PWD";
+  if (norm === "PREGNANT") return "PREGNANT";
+  if (norm === "SENIOR_CITIZEN" || norm === "SENIOR" || norm === "SENIOR CITIZEN") return "SENIOR_CITIZEN";
+  if (norm === "OTHER") return "OTHER";
+  return "REGULAR";
+};
+
+export const formatPatientCategory = (category, otherText = "", options = {}) => {
+  const norm = normalizePatientCategory(category);
+  switch (norm) {
+    case "PWD":
+      return "PWD";
+    case "PREGNANT":
+      return "Pregnant";
+    case "SENIOR_CITIZEN":
+      return "Senior Citizen";
+    case "OTHER": {
+      let cleanOther = otherText && String(otherText).trim();
+      if (cleanOther) {
+        cleanOther = cleanOther.replace(/^other\s*[:-]\s*/i, "").trim();
+      }
+      if (!cleanOther) return "Other";
+      if (options?.omitPrefix) return cleanOther;
+      return "Other: " + cleanOther;
+    }
+    case "REGULAR":
+    default:
+      return "None / Regular";
+  }
+};
+
+export const formatDispensingPatientCategory = (category, otherText = "") => {
+  return formatPatientCategory(category, otherText, { omitPrefix: true });
+};
+
+export const getPatientCategoryBadgeConfig = (category, otherText = "") => {
+  const norm = normalizePatientCategory(category);
+  switch (norm) {
+    case "PWD":
+      return {
+        label: "PWD",
+        fullLabel: "PWD (Person with Disability)",
+        className: "bg-purple-100 text-purple-800 border-purple-200",
+        isPriority: true,
+      };
+    case "PREGNANT":
+      return {
+        label: "Pregnant",
+        fullLabel: "Pregnant",
+        className: "bg-rose-100 text-rose-800 border-rose-200",
+        isPriority: true,
+      };
+    case "SENIOR_CITIZEN":
+      return {
+        label: "Senior Citizen",
+        fullLabel: "Senior Citizen (60+)",
+        className: "bg-amber-100 text-amber-800 border-amber-200",
+        isPriority: true,
+      };
+    case "OTHER": {
+      let clean = otherText && String(otherText).trim();
+      if (clean) {
+        clean = clean.replace(/^other\s*[:-]\s*/i, "").trim();
+      }
+      return {
+        label: clean || "Other",
+        fullLabel: clean ? `Other (${clean})` : "Other",
+        className: "bg-teal-100 text-teal-800 border-teal-200",
+        isPriority: true,
+      };
+    }
+    case "REGULAR":
+    default:
+      return {
+        label: "None / Regular",
+        fullLabel: "None / Regular",
+        className: "bg-slate-100 text-slate-700 border-slate-200",
+        isPriority: false,
+      };
+  }
+};
+
+export const suggestPatientCategory = (dateOfBirth, currentCategory = "REGULAR") => {
+  const age = calculateAge(dateOfBirth);
+  if (age !== null && age >= 60 && (!currentCategory || currentCategory === "REGULAR")) {
+    return "SENIOR_CITIZEN";
+  }
+  return currentCategory || "REGULAR";
+};
+
 export const normalizePatientText = (value = "") =>
   (value || "").trim().toLowerCase().replace(/\s+/g, " ");
 
@@ -203,6 +321,9 @@ export const getPatientSearchText = (patient = {}) => {
     patient.suffix,
     patient.contact_number,
     patient.address,
+    patient.patient_category,
+    patient.patient_category_other,
+    formatPatientCategory(patient.patient_category, patient.patient_category_other),
     patient.facility?.facility_name,
     patient.facility?.facility_code,
   ]
@@ -210,7 +331,7 @@ export const getPatientSearchText = (patient = {}) => {
     .join(" ");
 };
 
-export const matchesPatientFilters = ({ patient, query, facilityId }) => {
+export const matchesPatientFilters = ({ categoryFilter, facilityId, patient, query }) => {
   const normalizedQuery = normalizePatientText(query);
 
   if (normalizedQuery && !normalizePatientText(getPatientSearchText(patient)).includes(normalizedQuery)) {
@@ -219,6 +340,13 @@ export const matchesPatientFilters = ({ patient, query, facilityId }) => {
 
   if (facilityId && patient.facility_id !== facilityId) {
     return false;
+  }
+
+  if (categoryFilter && categoryFilter !== "ALL") {
+    const patientCat = normalizePatientCategory(patient.patient_category);
+    if (patientCat !== normalizePatientCategory(categoryFilter)) {
+      return false;
+    }
   }
 
   return true;
@@ -240,6 +368,37 @@ export const filterPatientsByArchiveMode = ({
     const isArchived = isArchivedPatient(patient);
     return archiveMode === PATIENT_ARCHIVE_MODES.archived ? isArchived : !isArchived;
   });
+};
+
+/**
+ * Filter and split patients into sorted active and archived lists for Excel export.
+ */
+export const partitionPatientsForExport = ({
+  categoryFilter = "ALL",
+  facilityId = null,
+  patients = [],
+  query = "",
+  sortMode = "asc",
+} = {}) => {
+  const matching = (patients || []).filter((patient) =>
+    matchesPatientFilters({
+      categoryFilter,
+      facilityId,
+      patient,
+      query,
+    })
+  );
+
+  return {
+    activePatients: sortPatients({
+      patients: matching.filter((patient) => !isArchivedPatient(patient)),
+      sortMode,
+    }),
+    archivedPatients: sortPatients({
+      patients: matching.filter((patient) => isArchivedPatient(patient)),
+      sortMode,
+    }),
+  };
 };
 
 export const findDuplicatePatients = ({ patients, formValues, excludeId }) => {
@@ -301,6 +460,7 @@ export const buildPatientsCsv = ({ archiveMode = PATIENT_ARCHIVE_MODES.active, p
   const headers = [
     "Patient Code",
     "Full Name",
+    "Category",
     "Gender",
     "Age",
     "Date of Birth",
@@ -325,6 +485,7 @@ export const buildPatientsCsv = ({ archiveMode = PATIENT_ARCHIVE_MODES.active, p
     const row = [
       patient.patient_code || "",
       formatPatientName(patient),
+      formatPatientCategory(patient.patient_category, patient.patient_category_other),
       patient.gender || "",
       calculateAge(patient.date_of_birth) ?? "",
       patient.date_of_birth || "",
@@ -434,6 +595,10 @@ export const validatePatientForm = (formValues = {}) => {
 
   if (formValues.contact_number?.trim() && !isValidPatientContactNumber(formValues.contact_number)) {
     return "Contact number must be an 11-digit Philippine mobile number starting with 09 (e.g. 0917 123 4567).";
+  }
+
+  if (formValues.patient_category === "OTHER" && !formValues.patient_category_other?.trim()) {
+    return "Please specify the category when selecting 'Other'.";
   }
 
   return "";

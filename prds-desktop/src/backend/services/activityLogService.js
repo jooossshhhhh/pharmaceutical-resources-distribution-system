@@ -48,7 +48,7 @@ export const getActivityLogData = async () => {
         `
         )
         .order("created_at", { ascending: false })
-        .limit(200),
+        .limit(1000),
       supabase
         .from("facilities")
         .select("id, facility_name, facility_code")
@@ -70,11 +70,11 @@ export const getActivityLogData = async () => {
         `
         )
         .order("request_date", { ascending: false })
-        .limit(200),
+        .limit(500),
       supabase
         .from("patients")
         .select("id, patient_code, first_name, last_name")
-        .limit(200),
+        .limit(500),
       supabase
         .from("medicine_request_fulfillments")
         .select("id, request_id, request_item_id, quantity"),
@@ -104,13 +104,15 @@ export const getActivityLogData = async () => {
     if (logsResult.data) {
       saveSnapshot(STORAGE_KEYS.ACTIVITY_LOGS, logs);
     }
-    if (facilitiesResult.data) {
+    // facilitiesResult, requestsResult (.limit(200)), and patientsResult (.limit(200)) here are
+    // lightweight lookup projections for activity log display; only seed snapshots if currently empty.
+    if (facilitiesResult.data && cachedFacilities.length === 0) {
       saveSnapshot(STORAGE_KEYS.FACILITIES, facilities);
     }
-    if (requestsResult.data) {
+    if (requestsResult.data && cachedRequests.length === 0) {
       saveSnapshot(STORAGE_KEYS.REQUESTS, requests);
     }
-    if (patientsResult.data) {
+    if (patientsResult.data && cachedPatients.length === 0) {
       saveSnapshot(STORAGE_KEYS.PATIENTS, patients);
     }
 

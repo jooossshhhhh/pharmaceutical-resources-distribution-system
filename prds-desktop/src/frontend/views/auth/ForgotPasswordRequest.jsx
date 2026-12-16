@@ -1,22 +1,77 @@
 import { useState, useEffect } from "react";
 import { Link, useNavigate } from "react-router-dom";
-import { ArrowLeft, Mail, CheckCircle2 } from "lucide-react";
+import { ArrowLeft, Mail, CheckCircle2, Monitor } from "lucide-react";
 
 import {
   getAuthErrorMessage,
   sendPasswordResetEmail,
 } from "@backend/services/auth/authService";
+import { isTauriEnvironment } from "@backend/database/sqliteClient";
 import prdsEmblem from "@frontend/assets/prds-emblem.svg";
 
-const RESEND_COOLDOWN_SECONDS = 60;
+const RESET_LINK_LIFETIME_SECONDS = 120; // 2 minutes — matches Supabase Email OTP Expiration (120s)
+const COOLDOWN_STORAGE_KEY = "prds_password_reset_cooldown";
+
+const formatCountdown = (totalSeconds) => {
+  const safe = Math.max(0, Math.ceil(totalSeconds));
+  const mins = Math.floor(safe / 60);
+  const secs = safe % 60;
+  return `${mins}:${String(secs).padStart(2, "0")}`;
+};
+
+const readStoredCooldown = () => {
+  try {
+    if (typeof window === "undefined") return null;
+    const raw = window.localStorage.getItem(COOLDOWN_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    if (!parsed?.expiresAt || !parsed?.email) return null;
+    if (parsed.expiresAt <= Date.now()) {
+      window.localStorage.removeItem(COOLDOWN_STORAGE_KEY);
+      return null;
+    }
+    return parsed;
+  } catch {
+    return null;
+  }
+};
+
+const writeStoredCooldown = (email, expiresAt) => {
+  try {
+    if (typeof window === "undefined") return;
+    window.localStorage.setItem(
+      COOLDOWN_STORAGE_KEY,
+      JSON.stringify({ email, expiresAt })
+    );
+  } catch {
+    // ignore storage errors
+  }
+};
+
+const clearStoredCooldown = () => {
+  try {
+    if (typeof window === "undefined") return;
+    window.localStorage.removeItem(COOLDOWN_STORAGE_KEY);
+  } catch {
+    // ignore storage errors
+  }
+};
 
 export default function ForgotPasswordRequest() {
   const navigate = useNavigate();
-  const [identifier, setIdentifier] = useState("");
+  const isWebPortalOnly = !isTauriEnvironment() && !import.meta.env.DEV;
+
+  const [initialCooldown] = useState(() => readStoredCooldown());
+  const [identifier, setIdentifier] = useState(initialCooldown?.email || "");
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [errorMessage, setErrorMessage] = useState("");
-  const [sentEmail, setSentEmail] = useState("");
-  const [resendCooldown, setResendCooldown] = useState(0);
+  const [sentEmail, setSentEmail] = useState(initialCooldown?.email || "");
+  const [expiresAt, setExpiresAt] = useState(initialCooldown?.expiresAt || 0);
+  const [remainingSeconds, setRemainingSeconds] = useState(() =>
+    initialCooldown?.expiresAt
+      ? Math.max(0, Math.ceil((initialCooldown.expiresAt - Date.now()) / 1000))
+      : 0
+  );
 
   // If URL has recovery tokens (from email link redirect), forward directly to /reset-password
   useEffect(() => {
@@ -33,14 +88,64 @@ export default function ForgotPasswordRequest() {
     }
   }, [navigate]);
 
-  // Resend cooldown timer
+  // Exact wall-clock countdown synced to 2-minute (120s) Supabase link expiry
   useEffect(() => {
-    if (resendCooldown <= 0) return undefined;
+    if (!expiresAt) {
+      return undefined;
+    }
+
     const timer = setInterval(() => {
-      setResendCooldown((prev) => (prev > 0 ? prev - 1 : 0));
-    }, 1000);
+      const next = Math.max(0, Math.ceil((expiresAt - Date.now()) / 1000));
+      setRemainingSeconds(next);
+      if (next <= 0) {
+        clearStoredCooldown();
+      }
+    }, 500);
     return () => clearInterval(timer);
-  }, [resendCooldown]);
+  }, [expiresAt]);
+
+  const startTwoMinuteWindow = (email, startedAtMs = Date.now()) => {
+    const nextExpiresAt = startedAtMs + RESET_LINK_LIFETIME_SECONDS * 1000;
+    setSentEmail(email);
+    setExpiresAt(nextExpiresAt);
+    setRemainingSeconds(
+      Math.max(0, Math.ceil((nextExpiresAt - Date.now()) / 1000))
+    );
+    writeStoredCooldown(email, nextExpiresAt);
+  };
+
+  // Production Website Guard: requesting reset links is only available in PRDS Desktop
+  if (isWebPortalOnly) {
+    return (
+      <div className="flex min-h-screen w-full items-center justify-center bg-[#E5EFF1]/60 px-4 py-8 sm:px-6">
+        <div className="w-full max-w-md rounded-2xl border border-[#CFDDE0] bg-[#F9FBFB] p-6 shadow-xl shadow-slate-200/50 sm:p-8 md:p-9 text-center">
+          <img
+            src={prdsEmblem}
+            alt="PRDS Logo"
+            className="mx-auto mb-3.5 h-8 sm:h-9 w-auto object-contain"
+          />
+          <div className="mx-auto mb-4 flex h-12 w-12 items-center justify-center rounded-full bg-[#1F4E5A]/10 text-[#1F4E5A]">
+            <Monitor className="h-6 w-6" />
+          </div>
+          <h2 className="text-2xl font-black tracking-tight text-[#1B2B30]">
+            Request via PRDS Desktop
+          </h2>
+          <p className="mt-2 text-xs sm:text-sm text-[#5B7077] leading-relaxed">
+            This web portal is only used to set a new password after opening a reset link from your Gmail.
+          </p>
+
+          <div className="mt-5 rounded-xl border border-[#CFDDE0] bg-[#F4F8F8] p-4 text-left text-xs sm:text-sm text-[#1B2B30] leading-relaxed">
+            <p className="font-bold text-[#1F4E5A] mb-1.5">How to request a password reset link:</p>
+            <ol className="list-decimal pl-4 space-y-1 text-[#5B7077] font-medium">
+              <li>Open the <strong className="text-[#1B2B30]">PRDS Naga Desktop</strong> application on your computer.</li>
+              <li>Click <strong className="text-[#1B2B30]">Forgot Password</strong> on the Log In screen.</li>
+              <li>Enter your registered Gmail address and open the link within <strong className="text-[#1B2B30]">2 minutes</strong>.</li>
+            </ol>
+          </div>
+        </div>
+      </div>
+    );
+  }
 
   const handleSubmit = async (event) => {
     event.preventDefault();
@@ -58,11 +163,16 @@ export default function ForgotPasswordRequest() {
       return;
     }
 
+    if (remainingSeconds > 0 && sentEmail === clean) {
+      setSentEmail(clean);
+      return;
+    }
+
     setIsSubmitting(true);
+    const requestStartedAt = Date.now();
     try {
       await sendPasswordResetEmail(clean);
-      setSentEmail(clean);
-      setResendCooldown(RESEND_COOLDOWN_SECONDS);
+      startTwoMinuteWindow(clean, requestStartedAt);
     } catch (err) {
       setErrorMessage(getAuthErrorMessage(err));
     } finally {
@@ -71,12 +181,13 @@ export default function ForgotPasswordRequest() {
   };
 
   const handleResendEmail = async () => {
-    if (resendCooldown > 0 || !sentEmail || isSubmitting) return;
+    if (remainingSeconds > 0 || !sentEmail || isSubmitting) return;
     setIsSubmitting(true);
     setErrorMessage("");
+    const requestStartedAt = Date.now();
     try {
       await sendPasswordResetEmail(sentEmail);
-      setResendCooldown(RESEND_COOLDOWN_SECONDS);
+      startTwoMinuteWindow(sentEmail, requestStartedAt);
     } catch (err) {
       setErrorMessage(getAuthErrorMessage(err));
     } finally {
@@ -86,6 +197,8 @@ export default function ForgotPasswordRequest() {
 
   // Case 1: Email Reset Link Sent
   if (sentEmail) {
+    const formattedTime = formatCountdown(remainingSeconds);
+
     return (
       <div className="flex min-h-screen w-full items-center justify-center bg-[#E5EFF1]/60 px-4 py-8 sm:px-6">
         <div className="w-full max-w-md rounded-2xl border border-[#CFDDE0] bg-[#F9FBFB] p-6 shadow-xl shadow-slate-200/50 sm:p-8 md:p-9 text-center">
@@ -111,8 +224,8 @@ export default function ForgotPasswordRequest() {
           <div className="mt-5 rounded-xl border border-emerald-200 bg-emerald-50/80 p-4 text-left text-xs sm:text-sm text-emerald-900 leading-relaxed font-medium">
             <p className="font-bold mb-1">Next steps:</p>
             <ol className="list-decimal pl-4 space-y-1">
-              <li>Open your Gmail inbox in your browser.</li>
-              <li>Click the password reset link inside the email.</li>
+              <li>Open your Gmail inbox in your browser (check <strong>Spam</strong> if not in Inbox).</li>
+              <li>Click the password reset link within <strong>2 minutes</strong>.</li>
               <li>Create and confirm your new password in the browser window.</li>
             </ol>
           </div>
@@ -127,11 +240,11 @@ export default function ForgotPasswordRequest() {
             <button
               type="button"
               onClick={handleResendEmail}
-              disabled={resendCooldown > 0 || isSubmitting}
+              disabled={remainingSeconds > 0 || isSubmitting}
               className="w-full rounded-xl border border-[#1F4E5A] bg-transparent py-3 text-sm font-bold text-[#1F4E5A] transition hover:bg-[#1F4E5A]/5 disabled:cursor-not-allowed disabled:opacity-50 cursor-pointer"
             >
-              {resendCooldown > 0
-                ? `Resend link in ${resendCooldown}s`
+              {remainingSeconds > 0
+                ? `Resend link in ${formattedTime}`
                 : isSubmitting
                 ? "Resending..."
                 : "Resend reset link"}
@@ -141,6 +254,9 @@ export default function ForgotPasswordRequest() {
               type="button"
               onClick={() => {
                 setSentEmail("");
+                setExpiresAt(0);
+                setRemainingSeconds(0);
+                clearStoredCooldown();
                 setErrorMessage("");
               }}
               className="text-xs font-bold text-[#5B7077] transition hover:text-[#1B2B30] hover:underline cursor-pointer"
@@ -163,7 +279,7 @@ export default function ForgotPasswordRequest() {
     );
   }
 
-  // Default: Input form for Gmail
+  // Default: Input form for Gmail (Desktop App)
   return (
     <div className="flex min-h-screen w-full items-center justify-center bg-[#E5EFF1]/60 px-4 py-8 sm:px-6">
       <div className="w-full max-w-md rounded-2xl border border-[#CFDDE0] bg-[#F9FBFB] p-6 shadow-xl shadow-slate-200/50 sm:p-8 md:p-9">
@@ -206,7 +322,7 @@ export default function ForgotPasswordRequest() {
               />
             </div>
             <p className="mt-2 text-[11px] text-[#5B7077] leading-relaxed">
-              A secure password reset link will be sent to your Gmail inbox.
+              A secure password reset link (valid for <strong>2 minutes</strong>) will be sent to your Gmail.
             </p>
           </div>
 

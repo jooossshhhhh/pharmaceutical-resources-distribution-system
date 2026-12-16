@@ -147,6 +147,7 @@ export default function ModalShell({
   return createPortal(
     <div
       role="dialog"
+      aria-labelledby={labelledBy || undefined}
       data-route-path={routePath || undefined}
       data-view-active={isViewActive ? "true" : "false"}
       aria-modal={isViewActive ? "true" : "false"}

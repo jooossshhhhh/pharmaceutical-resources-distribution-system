@@ -4,9 +4,15 @@ import test from "node:test";
 import {
   buildFacilityView,
   filterFacilities,
+  findDuplicateFacilities,
+  formatFacilitySaveError,
   getHealthMeta,
   getStockStatus,
   isChoFacility,
+  isPaperBasedFacility,
+  getMonthlyReconciliationKey,
+  isFacilityReconciledForMonth,
+  getFacilityNetworkStats,
   sortFacilities,
 } from "./facilityUtils.js";
 import { formatStatus } from "./facilityFormat.js";
@@ -164,3 +170,189 @@ test("isChoFacility accurately distinguishes the City Health Office central hub"
   assert.equal(isChoFacility(null), false);
   assert.equal(isChoFacility(undefined), false);
 });
+
+test("isPaperBasedFacility correctly identifies offline and paper-based stations", () => {
+  assert.equal(isPaperBasedFacility({ connectivity_mode: "PAPER_BASED" }), true);
+  assert.equal(isPaperBasedFacility({ connectivity_mode: "ONLINE_SYSTEM" }), false);
+  assert.equal(isPaperBasedFacility({ connectivity_mode: null }), false);
+  assert.equal(isPaperBasedFacility(null), false);
+  assert.equal(isPaperBasedFacility(undefined), false);
+});
+
+test("getMonthlyReconciliationKey constructs consistent key format", () => {
+  assert.equal(getMonthlyReconciliationKey("fac-123", 2026, 11), "fac-123:2026-11");
+  assert.equal(getMonthlyReconciliationKey("fac-123", 2026, 4), "fac-123:2026-04");
+  assert.equal(getMonthlyReconciliationKey(null, 2026, 11), null);
+});
+
+test("isFacilityReconciledForMonth checks reconciliation presence", () => {
+  const mockRecMap = {
+    "fac-123:2026-11": { reconciledAt: "2026-11-01T00:00:00.000Z", itemCount: 5 },
+  };
+
+  assert.equal(isFacilityReconciledForMonth("fac-123", 2026, 11, mockRecMap), true);
+  assert.equal(isFacilityReconciledForMonth("fac-123", 2026, 10, mockRecMap), false);
+  assert.equal(isFacilityReconciledForMonth("fac-456", 2026, 11, mockRecMap), false);
+  assert.equal(isFacilityReconciledForMonth(null, 2026, 11, mockRecMap), false);
+});
+
+test("getFacilityNetworkStats calculates connectivity breakdown and adoption rate", () => {
+  const facilities = [
+    // CHO Central Hub
+    {
+      id: "cho-hub",
+      facility_name: "City Health Office",
+      facility_code: "CONHO",
+      facility_type: "CHO",
+      latitude: "10.2",
+      longitude: "123.7",
+    },
+    // Online station 1
+    {
+      id: "fac-online-1",
+      facility_name: "Alpaco Barangay Health Center",
+      connectivity_mode: "ONLINE_SYSTEM",
+      latitude: "10.22",
+      longitude: "123.72",
+    },
+    // Online station 2 (defaults to online when connectivity_mode is omitted or null)
+    {
+      id: "fac-online-2",
+      facility_name: "Inayagan Barangay Health Center",
+      latitude: "10.25",
+      longitude: "123.75",
+    },
+    // Paper station 1 (reconciled)
+    {
+      id: "fac-paper-1",
+      facility_name: "Lanas Barangay Health Center",
+      connectivity_mode: "PAPER_BASED",
+      latitude: "10.18",
+      longitude: "123.68",
+    },
+    // Paper station 2 (pending reconciliation)
+    {
+      id: "fac-paper-2",
+      facility_name: "Mainit Barangay Health Center",
+      connectivity_mode: "PAPER_BASED",
+      latitude: "10.19",
+      longitude: "123.69",
+    },
+    // Station without lat/lng coordinates (unmapped)
+    {
+      id: "fac-unmapped",
+      facility_name: "Unmapped Health Center",
+      connectivity_mode: "PAPER_BASED",
+    },
+  ];
+
+  const mockRecMap = {
+    "fac-paper-1:2026-11": { reconciledAt: "2026-11-05T00:00:00.000Z", itemCount: 4 },
+  };
+
+  const stats = getFacilityNetworkStats(facilities, 2026, 11, mockRecMap);
+
+  assert.equal(stats.mappedCount, 5); // 1 CHO + 2 Online + 2 Paper (excludes unmapped)
+  assert.equal(stats.choHubCount, 1);
+  assert.equal(stats.barangayStationsTotal, 4); // excludes CHO Hub
+  assert.equal(stats.onlineCount, 2);
+  assert.equal(stats.paperCount, 2);
+  assert.equal(stats.reconciledPaperCount, 1);
+  assert.equal(stats.pendingPaperCount, 1);
+  assert.equal(stats.adoptionPercent, 50); // 2 of 4 = 50%
+  assert.equal(stats.rolloutLabel, "2 of 4 (50%) System-Connected");
+});
+
+test("findDuplicateFacilities detects duplicate name, code, address, and map coordinates", () => {
+  const existing = [
+    {
+      id: "fac-1",
+      facility_name: "Alpaco Barangay Health Center",
+      facility_code: "HC-ALPACO",
+      address: "Alpaco Barangay Hall, Naga, 6037",
+      latitude: 10.2211,
+      longitude: 123.7111,
+    },
+    {
+      id: "fac-2",
+      facility_name: "Bairan Barangay Health Center",
+      facility_code: "HC-BAIRAN",
+      address: "Bairan Barangay Hall, Naga, 6037",
+      latitude: null,
+      longitude: null,
+    },
+  ];
+
+  // Case/whitespace-insensitive name match
+  const byName = findDuplicateFacilities({
+    facilities: existing,
+    formValues: {
+      facility_name: "  alpaco  barangay health center ",
+      facility_code: "HC-NEW",
+      address: "New Hall, Naga",
+      latitude: null,
+      longitude: null,
+    },
+  });
+  assert.equal(byName.hasDuplicate, true);
+  assert.equal(byName.matchedByField.facility_name?.id, "fac-1");
+  assert.match(byName.duplicateMessage, /already exists/i);
+
+  // Code match regardless of case/spacing
+  const byCode = findDuplicateFacilities({
+    facilities: existing,
+    formValues: {
+      facility_name: "Unique Health Station",
+      facility_code: "hc - bairan",
+      address: "Unique Address",
+      latitude: null,
+      longitude: null,
+    },
+  });
+  assert.equal(byCode.hasDuplicate, true);
+  assert.equal(byCode.matchedByField.facility_code?.id, "fac-2");
+
+  // Location match by address OR nearby map pin coordinates
+  const byLocation = findDuplicateFacilities({
+    facilities: existing,
+    formValues: {
+      facility_name: "Another Station",
+      facility_code: "HC-ANOTHER",
+      address: "Other Street",
+      latitude: 10.22112,
+      longitude: 123.71108,
+    },
+  });
+  assert.equal(byLocation.hasDuplicate, true);
+  assert.equal(byLocation.matchedByField.coordinates?.id, "fac-1");
+
+  // Null coordinates on both records must NOT falsely match
+  const distinctWithNullCoords = findDuplicateFacilities({
+    facilities: existing,
+    formValues: {
+      facility_name: "Tangke Barangay Health Center",
+      facility_code: "HC-TANGKE",
+      address: "Tangke Hall, Naga, 6037",
+      latitude: null,
+      longitude: null,
+    },
+  });
+  assert.equal(distinctWithNullCoords.hasDuplicate, false);
+
+  // Editing an existing facility excludes its own record id
+  const editingSelf = findDuplicateFacilities({
+    facilities: existing,
+    formValues: existing[0],
+    excludeId: "fac-1",
+  });
+  assert.equal(editingSelf.hasDuplicate, false);
+});
+
+test("formatFacilitySaveError converts unique constraint errors into user-friendly duplicate notice", () => {
+  const duplicateMsg = formatFacilitySaveError({
+    code: "23505",
+    message: 'duplicate key value violates unique constraint "facilities_facility_code_key"',
+  });
+  assert.match(duplicateMsg, /already exists/i);
+});
+

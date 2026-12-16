@@ -21,28 +21,162 @@ fn decode_base64(input: &str) -> Result<Vec<u8>, String> {
     Ok(out)
 }
 
-fn resolve_export_directory(custom_folder: Option<&str>) -> std::path::PathBuf {
-    let user_profile = std::env::var("USERPROFILE")
-        .map(std::path::PathBuf::from)
-        .unwrap_or_else(|_| std::env::temp_dir());
-    let downloads_dir = user_profile.join("Downloads");
+const ALLOWED_EXPORT_EXTENSIONS: &[&str] = &["xlsx", "xls", "csv", "pdf", "json", "txt"];
 
-    match custom_folder {
+fn sanitize_export_filename(filename: &str) -> Result<String, String> {
+    let trimmed = filename.trim();
+    if trimmed.is_empty() {
+        return Err("Export filename cannot be empty".to_string());
+    }
+
+    let file_name = std::path::Path::new(trimmed)
+        .file_name()
+        .and_then(|n| n.to_str())
+        .ok_or_else(|| "Invalid export filename".to_string())?;
+
+    if file_name.contains("..") || file_name.contains('/') || file_name.contains('\\') {
+        return Err("Path traversal in export filename is not allowed".to_string());
+    }
+
+    let ext = std::path::Path::new(file_name)
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+
+    if !ALLOWED_EXPORT_EXTENSIONS.contains(&ext.as_str()) {
+        return Err(format!("Unsupported export file extension: .{}", ext));
+    }
+
+    Ok(file_name.to_string())
+}
+
+fn get_user_home_dir() -> std::path::PathBuf {
+    std::env::var("USERPROFILE")
+        .or_else(|_| std::env::var("HOME"))
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|_| std::env::temp_dir())
+}
+
+fn allowed_export_roots() -> Vec<std::path::PathBuf> {
+    let home = get_user_home_dir();
+    vec![
+        home.join("Downloads"),
+        home.join("Documents"),
+        home.join("Desktop"),
+    ]
+}
+
+fn normalize_path_resolving_existing_ancestor(path: &std::path::Path) -> Result<std::path::PathBuf, String> {
+    if path
+        .components()
+        .any(|c| matches!(c, std::path::Component::ParentDir))
+    {
+        return Err("Parent directory traversal is not allowed".to_string());
+    }
+    if path.exists() {
+        return std::fs::canonicalize(path)
+            .map_err(|e| format!("Failed to resolve path {}: {}", path.display(), e));
+    }
+    let mut existing_ancestor = path.to_path_buf();
+    let mut tail: Vec<std::ffi::OsString> = Vec::new();
+    while !existing_ancestor.exists() {
+        let name = existing_ancestor
+            .file_name()
+            .ok_or_else(|| format!("Invalid export directory path: {}", path.display()))?;
+        tail.push(name.to_os_string());
+        if !existing_ancestor.pop() {
+            return Err(format!("No existing root ancestor for path: {}", path.display()));
+        }
+    }
+    let mut resolved = std::fs::canonicalize(&existing_ancestor)
+        .map_err(|e| format!("Failed to resolve ancestor {}: {}", existing_ancestor.display(), e))?;
+    for seg in tail.into_iter().rev() {
+        resolved.push(seg);
+    }
+    Ok(resolved)
+}
+
+fn is_path_within_allowed_roots(candidate: &std::path::Path) -> Result<bool, String> {
+    let resolved_candidate = normalize_path_resolving_existing_ancestor(candidate)?;
+    for root in allowed_export_roots() {
+        if let Ok(resolved_root) = std::fs::canonicalize(&root) {
+            if resolved_candidate.starts_with(&resolved_root) {
+                return Ok(true);
+            }
+        }
+        if resolved_candidate.starts_with(&root) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+fn validate_export_filepath(file_path: &str) -> Result<std::path::PathBuf, String> {
+    let path = std::path::Path::new(file_path.trim());
+    if !path.exists() || !path.is_file() {
+        return Err(format!("Export file not found: {}", file_path));
+    }
+
+    for component in path.components() {
+        if matches!(component, std::path::Component::ParentDir) {
+            return Err("Parent directory traversal is not allowed".to_string());
+        }
+    }
+
+    let canonical_path = std::fs::canonicalize(path)
+        .map_err(|e| format!("Failed to resolve export file path: {}", e))?;
+
+    if !is_path_within_allowed_roots(&canonical_path)? {
+        return Err("Export file path is outside allowed user export folders".to_string());
+    }
+
+    let ext = canonical_path
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+
+    if !ALLOWED_EXPORT_EXTENSIONS.contains(&ext.as_str()) {
+        return Err(format!("Refusing to open non-export file type: .{}", ext));
+    }
+
+    Ok(canonical_path)
+}
+
+fn resolve_export_directory(custom_folder: Option<&str>) -> Result<std::path::PathBuf, String> {
+    let downloads_dir = get_user_home_dir().join("Downloads");
+
+    let candidate = match custom_folder {
         Some(folder) if !folder.trim().is_empty() => {
-            let p = std::path::Path::new(folder);
+            let trimmed = folder.trim();
+            let p = std::path::Path::new(trimmed);
+            if p.components().any(|c| matches!(c, std::path::Component::ParentDir)) {
+                return Err("Parent directory traversal is not allowed in export folder".to_string());
+            }
             if p.is_absolute() {
                 p.to_path_buf()
             } else {
-                let lower = folder.to_lowercase();
+                let lower = trimmed.to_lowercase();
                 if lower.starts_with("downloads\\") || lower.starts_with("downloads/") {
-                    downloads_dir.join(&folder[10..])
+                    downloads_dir.join(&trimmed[10..])
+                } else if lower == "downloads" {
+                    downloads_dir.clone()
                 } else {
-                    downloads_dir.join(folder)
+                    downloads_dir.join(trimmed)
                 }
             }
         }
         _ => downloads_dir.join("PRDS_Exports"),
+    };
+
+    if !is_path_within_allowed_roots(&candidate)? {
+        return Err(
+            "Custom export folder must stay inside Downloads, Documents, or Desktop".to_string(),
+        );
     }
+
+    Ok(candidate)
 }
 
 fn get_unique_filepath(target_dir: &std::path::Path, filename: &str) -> (std::path::PathBuf, String) {
@@ -93,12 +227,19 @@ fn save_export_file(
 ) -> Result<String, String> {
     use std::io::Write;
 
-    let target_dir = resolve_export_directory(custom_folder.as_deref());
+    let safe_filename = sanitize_export_filename(&filename)?;
+    let target_dir = resolve_export_directory(custom_folder.as_deref())?;
 
     std::fs::create_dir_all(&target_dir)
         .map_err(|e| format!("Failed to create export folder: {}", e))?;
 
-    let (file_path, _actual_name) = get_unique_filepath(&target_dir, &filename);
+    let canonical_dir = std::fs::canonicalize(&target_dir)
+        .map_err(|e| format!("Failed to verify export folder: {}", e))?;
+    if !is_path_within_allowed_roots(&canonical_dir)? {
+        return Err("Refusing to write export outside allowed user folders".to_string());
+    }
+
+    let (file_path, _actual_name) = get_unique_filepath(&canonical_dir, &safe_filename);
     let bytes = decode_base64(&base64_data)?;
 
     let mut file = std::fs::File::create(&file_path)
@@ -160,33 +301,30 @@ fn is_excel_or_spreadsheet_app_available(file_path: &str) -> bool {
 
 #[tauri::command]
 fn view_export_file(file_path: String, force_open_with: Option<bool>) -> Result<bool, String> {
-    let path = std::path::Path::new(&file_path);
-    if !path.exists() {
-        return Err(format!("Export file not found: {}", file_path));
-    }
+    let validated_path = validate_export_filepath(&file_path)?;
+    let validated_path_str = validated_path.to_string_lossy().to_string();
 
     let force_dialog = force_open_with.unwrap_or(false);
 
     #[cfg(target_os = "windows")]
     {
-        if !force_dialog && is_excel_or_spreadsheet_app_available(&file_path) {
-            // Excel or compatible spreadsheet app detected: open directly
-            let open_status = std::process::Command::new("cmd")
-                .args(["/c", "start", "", &file_path])
+        if !force_dialog && is_excel_or_spreadsheet_app_available(&validated_path_str) {
+            // Open directly via url.dll FileProtocolHandler (avoids cmd.exe shell parsing)
+            let open_status = std::process::Command::new("rundll32.exe")
+                .args(["url.dll,FileProtocolHandler", &validated_path_str])
                 .status();
 
             match open_status {
                 Ok(status) if status.success() => return Ok(true),
                 _ => {
-                    // Fall back to "Open with" dialog if direct start fails
+                    // Fall back to "Open with" dialog if direct open fails
                 }
             }
         }
 
-        // If no Excel/spreadsheet app detected or if forced or if open failed:
         // Launch Windows standard "How do you want to open this file?" dialog
         let spawn_result = std::process::Command::new("rundll32.exe")
-            .args(["shell32.dll,OpenAs_RunDLL", &file_path])
+            .args(["shell32.dll,OpenAs_RunDLL", &validated_path_str])
             .spawn();
 
         return spawn_result
@@ -197,11 +335,71 @@ fn view_export_file(file_path: String, force_open_with: Option<bool>) -> Result<
     #[cfg(not(target_os = "windows"))]
     {
         let status = std::process::Command::new("open")
-            .arg(&file_path)
+            .arg(&validated_path_str)
             .status()
             .map_err(|e| format!("Failed to open file: {}", e))?;
         Ok(status.success())
     }
+}
+
+#[cfg(target_os = "windows")]
+fn canonical_to_native_explorer_path(path: &std::path::Path) -> String {
+    let raw = path.to_string_lossy();
+    if let Some(unc) = raw.strip_prefix(r"\\?\UNC\") {
+        format!(r"\\{}", unc)
+    } else if let Some(local) = raw.strip_prefix(r"\\?\") {
+        local.to_string()
+    } else {
+        raw.into_owned()
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+fn canonical_to_native_explorer_path(path: &std::path::Path) -> String {
+    path.to_string_lossy().into_owned()
+}
+
+#[tauri::command]
+fn open_export_folder(custom_folder: Option<String>) -> Result<String, String> {
+    let target_dir = resolve_export_directory(custom_folder.as_deref())?;
+
+    std::fs::create_dir_all(&target_dir)
+        .map_err(|e| format!("Failed to prepare export folder: {}", e))?;
+
+    let canonical_dir = std::fs::canonicalize(&target_dir)
+        .map_err(|e| format!("Failed to resolve export folder: {}", e))?;
+
+    if !is_path_within_allowed_roots(&canonical_dir)? {
+        return Err("Refusing to open folder outside allowed user export folders".to_string());
+    }
+
+    let native_path = canonical_to_native_explorer_path(&canonical_dir);
+
+    #[cfg(target_os = "windows")]
+    {
+        std::process::Command::new("explorer.exe")
+            .arg(&native_path)
+            .spawn()
+            .map_err(|e| format!("Failed to open folder in File Explorer: {}", e))?;
+    }
+
+    #[cfg(target_os = "macos")]
+    {
+        std::process::Command::new("open")
+            .arg(&native_path)
+            .spawn()
+            .map_err(|e| format!("Failed to open folder in Finder: {}", e))?;
+    }
+
+    #[cfg(all(not(target_os = "windows"), not(target_os = "macos")))]
+    {
+        std::process::Command::new("xdg-open")
+            .arg(&native_path)
+            .spawn()
+            .map_err(|e| format!("Failed to open folder in file manager: {}", e))?;
+    }
+
+    Ok(native_path)
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -227,7 +425,11 @@ pub fn run() {
         .plugin(tauri_plugin_process::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_sql::Builder::default().build())
-        .invoke_handler(tauri::generate_handler![save_export_file, view_export_file])
+        .invoke_handler(tauri::generate_handler![
+            save_export_file,
+            view_export_file,
+            open_export_folder
+        ])
         .setup(|app| {
             #[cfg(any(windows, target_os = "linux"))]
             {

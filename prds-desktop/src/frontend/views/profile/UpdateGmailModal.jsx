@@ -16,11 +16,13 @@ export default function UpdateGmailModal({
   const [resendCooldown, setResendCooldown] = useState(0);
 
   useEffect(() => {
-    if (isOpen) {
+    if (!isOpen) return undefined;
+    const timer = setTimeout(() => {
       setNewEmail("");
       setCode("");
       setResendCooldown(0);
-    }
+    }, 0);
+    return () => clearTimeout(timer);
   }, [isOpen]);
 
   useEffect(() => {

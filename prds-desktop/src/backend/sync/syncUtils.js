@@ -51,10 +51,20 @@ export const getSnapshotFailureMessage = (results, sourceNames = []) => {
   return `${failures.length} data source${failures.length === 1 ? "" : "s"} could not be refreshed. ${failureDetails.join("; ")}`;
 };
 
-export async function fetchAllRows(buildQuery, pageSize = 250) {
+export async function fetchAllRows(buildQuery, pageSize = 1000, perPageTimeoutMs = 20000) {
   const rows = [];
   for (let offset = 0; ; offset += pageSize) {
-    const { data, error } = await buildQuery().range(offset, offset + pageSize - 1);
+    const queryPromise = buildQuery().range(offset, offset + pageSize - 1);
+    const result =
+      perPageTimeoutMs > 0
+        ? await Promise.race([
+            queryPromise,
+            new Promise((_, reject) =>
+              setTimeout(() => reject(new Error(`Sync page fetch timed out at offset ${offset}`)), perPageTimeoutMs)
+            ),
+          ])
+        : await queryPromise;
+    const { data, error } = result;
     if (error) throw error;
     rows.push(...(data || []));
     if (!data || data.length < pageSize) return rows;
@@ -325,11 +335,13 @@ export function describeMutation(item = {}) {
   let payload = {};
   try {
     payload = typeof payload_json === "string" ? JSON.parse(payload_json) : (payload_json || {});
-  } catch {}
+  } catch {
+    // Invalid JSON payload — fall back to empty object for label inference.
+  }
 
-  let label = "Record Update";
-  let description = "Saved changes on this computer";
-  let details = "";
+  let label;
+  let description;
+  let details;
 
   if (target === "save_other_program" || target === "other_programs") {
     label = "Health Program";
@@ -356,12 +368,37 @@ export function describeMutation(item = {}) {
     const programName = payload.p_program_name || payload.program_name || "";
     description = programName ? `Cancelled: ${programName}` : "Community health program cancelled";
     details = "Marked as cancelled";
-  } else if (target === "medicine_dispensing" || target === "dispense_medicine") {
-    label = "Walk-in Dispensing";
-    const qty = payload.quantity || payload.needed_quantity || "";
+  } else if (
+    target === "medicine_dispensing" ||
+    target === "dispense_medicine" ||
+    target === "add_patient_manual_dispensing_record_idempotent" ||
+    target === "add_patient_manual_dispensing_record"
+  ) {
+    label =
+      target.startsWith("add_patient_manual_dispensing") ? "Manual Dispensing" : "Walk-in Dispensing";
+    const qty = payload.p_quantity || payload.quantity || payload.needed_quantity || "";
     description = qty ? `Dispensed ${qty} units` : "Medicine dispensing transaction";
     const medName = payload.medicine_name || payload.generic_name || "";
-    details = medName ? `Medicine: ${medName}` : "Patient walk-in dispensing";
+    details = medName ? `Medicine: ${medName}` : "Patient dispensing record";
+  } else if (target === "dispose_inventory_batches") {
+    label = "Dispose Stock";
+    const count = Array.isArray(payload.p_inventory_ids) ? payload.p_inventory_ids.length : 0;
+    description = count ? `Disposed ${count} inventory batch${count === 1 ? "" : "es"}` : "Stock disposal";
+    details = payload.p_method ? `Method: ${payload.p_method}` : "Expired or damaged stock disposal";
+  } else if (target === "confirm_request_received_idempotent" || target === "confirm_request_received") {
+    label = "Confirm Request Receipt";
+    description = "Confirmed receipt of approved medicine release";
+    details = payload.request_id ? `Request ID: ${String(payload.request_id).slice(0, 8).toUpperCase()}` : "Request receipt";
+  } else if (target === "reject_medicine_request_idempotent" || target === "reject_medicine_request") {
+    label = "Reject Request";
+    description = "Rejected pending medicine request";
+    details = payload.p_remarks || "Marked request as rejected";
+  } else if (target === "update_inventory_batch_delta" || target === "update_inventory_batch") {
+    label = "Adjust Inventory";
+    const batch = payload.p_batch_number ? `Batch #${payload.p_batch_number}` : "";
+    const qty = payload.p_quantity != null ? `${payload.p_quantity} units` : "";
+    description = [batch, qty].filter(Boolean).join(" - ") || "Batch adjustment";
+    details = "Stock balance adjustment";
   } else if (target === "patients") {
     label = mutation_type === "INSERT" ? "New Patient Profile" : "Update Patient Profile";
     const name = [payload.first_name, payload.last_name].filter(Boolean).join(" ");
@@ -373,11 +410,23 @@ export function describeMutation(item = {}) {
     const qty = payload.quantity != null ? `${payload.quantity} units` : "";
     description = [batch, qty].filter(Boolean).join(" - ") || "Stock balance update";
     details = payload.generic_name ? `Medicine: ${payload.generic_name}` : "Stock balance update";
-  } else if (target === "medicine_requests") {
+  } else if (
+    target === "medicine_requests" ||
+    target === "submit_bhw_medicine_request_idempotent" ||
+    target === "submit_bhw_medicine_request"
+  ) {
     label = "Medicine Request";
-    const num = payload.request_number || payload.id?.slice(0, 8) || "";
-    description = num ? `Request #${num}` : "Barangay health station request";
-    details = "Health station order";
+    const itemCount = Array.isArray(payload.p_items) ? payload.p_items.length : 0;
+    const totalUnits = Array.isArray(payload.p_items)
+      ? payload.p_items.reduce((sum, entry) => sum + Number(entry?.quantity || 0), 0)
+      : 0;
+    const num = payload.request_number || payload.p_operation_id?.slice(0, 8) || payload.id?.slice(0, 8) || "";
+    description = itemCount > 0
+      ? `Barangay medicine request (${itemCount} item${itemCount === 1 ? "" : "s"}${totalUnits > 0 ? `, ${totalUnits} units` : ""})`
+      : num
+      ? `Request #${num}`
+      : "Barangay health station request";
+    details = payload.p_remarks ? `Remarks: ${payload.p_remarks}` : "Health station order";
   } else if (target === "stock_returns") {
     label = "Stock Return";
     const num = payload.return_id || payload.returnRecord?.return_id || payload.returnRecord?.return_slip_no || payload.return_slip_no || payload.id?.slice(0, 8) || "";
@@ -422,21 +471,38 @@ export function getSafeWatermarkWindow(watermark, overlapMs = 5000) {
 
 /**
  * Merges delta rows into an existing array of records by matching primary keys (default 'id').
- * Updates matching records, appends new records, and purges any records whose IDs are in tombstoneIds.
+ * Updates matching records, appends new records, and purges any records whose IDs are in deletedItemIds (Deleted Items Log).
  * @param {Array} existingRows
  * @param {Array} deltaRows
- * @param {Array<string|number>} tombstoneIds
+ * @param {Array<string|number>} deletedItemIds List of deleted record IDs from the Deleted Items Log
  * @param {string} idKey
  * @returns {Array}
  */
-export function mergeSnapshotDelta(existingRows = [], deltaRows = [], tombstoneIds = [], idKey = "id") {
-  const tombstoneSet = new Set((tombstoneIds || []).map((id) => String(id)));
+export function mergeSnapshotDelta(existingRows = [], deltaRows = [], deletedItemIds = [], idKey = "id") {
+  const deletedSet = new Set((deletedItemIds || []).map((id) => String(id)));
+  const syncedDispensingTxIds = new Set();
+
+  for (const row of deltaRows || []) {
+    if (!row) continue;
+    const key = String(row[idKey] ?? "");
+    if (row.dispensing_transaction_id && !key.startsWith("disp-")) {
+      syncedDispensingTxIds.add(String(row.dispensing_transaction_id));
+    }
+  }
+
   const map = new Map();
 
   for (const row of existingRows || []) {
     if (!row) continue;
     const key = String(row[idKey] ?? "");
-    if (key && !tombstoneSet.has(key)) {
+    if (
+      key.startsWith("disp-") &&
+      row.dispensing_transaction_id &&
+      syncedDispensingTxIds.has(String(row.dispensing_transaction_id))
+    ) {
+      continue;
+    }
+    if (key && !deletedSet.has(key)) {
       map.set(key, row);
     }
   }
@@ -444,7 +510,7 @@ export function mergeSnapshotDelta(existingRows = [], deltaRows = [], tombstoneI
   for (const row of deltaRows || []) {
     if (!row) continue;
     const key = String(row[idKey] ?? "");
-    if (key && !tombstoneSet.has(key)) {
+    if (key && !deletedSet.has(key)) {
       map.set(key, row);
     }
   }

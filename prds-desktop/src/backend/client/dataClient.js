@@ -7,6 +7,7 @@
 import { isCurrentNetworkOnline } from "../sync/networkStatus.js";
 import { getSqliteDb, isTauriEnvironment } from "../database/sqliteClient.js";
 import { getSnapshot } from "../database/snapshotStore.js";
+import { fetchAllRows } from "../sync/syncUtils.js";
 import { supabase } from "./supabase.js";
 import { executeRpcWithFallback } from "./rpcAdapter.js";
 import {
@@ -54,11 +55,12 @@ export const dataClient = {
 
     const facilityId = query?.facilityId || query?.facility_id || null;
     const limit = Number.isInteger(query?.limit) && query.limit > 0 ? query.limit : null;
+    const preferLocal = query?.preferLocal ?? true;
     const hasFacilityColumn = adapter.columns.includes("facility_id");
     const isOnline = isCurrentNetworkOnline();
 
-    // 1. In Tauri desktop environment, local SQLite provides instantaneous read access
-    if (isTauriEnvironment()) {
+    // 1. In Tauri desktop environment, local SQLite provides instantaneous read access when preferLocal is enabled
+    if (isTauriEnvironment() && (preferLocal || !isOnline)) {
       try {
         const db = await getSqliteDb();
         const clauses = [];
@@ -78,17 +80,29 @@ export const dataClient = {
       }
     }
 
-    // 2. If online, query Supabase using the canonical Supabase table name
+    // 2. If online, query Supabase using the canonical Supabase table name (paginated when no limit specified)
     if (isOnline) {
-      let req = supabase.from(adapter.supabaseTable).select("*");
-      if (facilityId && hasFacilityColumn) {
-        req = req.eq("facility_id", facilityId);
-      }
       if (limit) {
+        let req = supabase.from(adapter.supabaseTable).select("*");
+        if (facilityId && hasFacilityColumn) {
+          req = req.eq("facility_id", facilityId);
+        }
         req = req.limit(limit);
+        const { data, error } = await req;
+        return { data, error };
       }
-      const { data, error } = await req;
-      return { data, error };
+      try {
+        const data = await fetchAllRows(() => {
+          let req = supabase.from(adapter.supabaseTable).select("*");
+          if (facilityId && hasFacilityColumn) {
+            req = req.eq("facility_id", facilityId);
+          }
+          return adapter.primaryKey === "id" ? req.order("id", { ascending: true }) : req;
+        }, 1000);
+        return { data, error: null };
+      } catch (error) {
+        return { data: null, error };
+      }
     }
 
     // 3. Offline fallback to L1 snapshot store if available
@@ -111,9 +125,13 @@ export const dataClient = {
    * Ensures instant local mirroring whenever data is created or modified.
    */
   async upsertLocalRecord(tableName, record) {
-    if (!record || !record.id) return false;
+    if (!record || typeof record !== "object") return false;
     const adapter = getRepositoryAdapter(tableName);
     if (!adapter) return false;
+    const hasCompositeKey =
+      adapter.primaryKey === null &&
+      Boolean(record.facility_id && record.medicine_id && record.month);
+    if (!record.id && !hasCompositeKey) return false;
 
     // 1. Update SQLite if in Tauri desktop environment
     if (isTauriEnvironment()) {

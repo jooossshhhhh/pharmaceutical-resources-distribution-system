@@ -50,7 +50,6 @@ export default function MonthYearSelector({
 
   // Compute period coverage and previous month anchor dates
   const periodInfo = useMemo(() => {
-    const targetDate = new Date(year, month - 1, 1);
     const monthName = MONTH_NAMES[month - 1] || "Current Month";
     const lastDay = new Date(year, month, 0).getDate();
 

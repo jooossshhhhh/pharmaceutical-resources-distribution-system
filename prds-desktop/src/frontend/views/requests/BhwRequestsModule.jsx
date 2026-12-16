@@ -18,9 +18,12 @@ import AdminShell from "../../components/layout/AdminShell";
 import ModalShell from "../../components/ModalShell";
 import NotificationModal from "../../components/NotificationModal";
 import PaginationControls from "../../components/PaginationControls";
+import SupplyRequestConfirmDialog from "./SupplyRequestConfirmDialog";
 import { useAuth } from "../../context/useAuth";
 import { logoutUser } from "@backend/services/auth/authService";
 import { usePaginatedRows } from "../../hooks/usePaginatedRows";
+import { useDomainRefresh } from "../../hooks/useDomainRefresh";
+import { PRDS_DOMAINS } from "@shared/utils/dataRefreshBus";
 import { formatDateTime } from "@shared/utils/dashboardUtils";
 import { downloadExportFile } from "../../services/downloadManager";
 import {
@@ -31,12 +34,10 @@ import {
 } from "@backend/services/requestsService";
 import {
   buildRequestsCsv,
+  buildSupplyRequestConfirmSummary,
   formatRequestDate,
   getChoAvailabilityMap,
-  getDuplicateRequestMedicineIds,
-  getItemStockStatus,
   getLowStockRequestItems,
-  getMedicineFullLabel,
   getRelativeTime,
   getRequestNumber,
   getRequestTotalQuantity,
@@ -47,6 +48,7 @@ import {
   requestStatusLabels,
   sortRequests,
   validateChoRequestAvailability,
+  validateSupplyRequestSubmission,
 } from "@shared/utils/requestUtils";
 import { SortDirectionIcon } from "./RequestUi";
 import {
@@ -209,23 +211,41 @@ export default function BhwRequestsModule() {
     await loadMedicines();
   };
 
+  useDomainRefresh(
+    [PRDS_DOMAINS.MEDICINES, PRDS_DOMAINS.INVENTORY, PRDS_DOMAINS.REQUESTS],
+    () => {
+      loadRequests();
+    }
+  );
+
   const location = useLocation();
 
   useEffect(() => {
-    if (location.state?.openNewRequest) {
+    const openState = location.state;
+    if (!openState?.openNewRequest) return undefined;
+    window.history.replaceState({}, document.title);
+    const timer = window.setTimeout(() => {
       setIsModalOpen(true);
       loadMedicines();
-      if (location.state.prefillMedicineId) {
+      if (Array.isArray(openState.prefillItems) && openState.prefillItems.length > 0) {
+        setRequestItems(
+          openState.prefillItems.map((item) => ({
+            ...emptyItem,
+            medicine_id: item.medicine_id,
+            quantity: String(item.quantity || ""),
+          }))
+        );
+      } else if (openState.prefillMedicineId) {
         setRequestItems([
           {
             ...emptyItem,
-            medicine_id: location.state.prefillMedicineId,
-            quantity_requested: String(location.state.prefillQuantity || ""),
+            medicine_id: openState.prefillMedicineId,
+            quantity: String(openState.prefillQuantity || ""),
           },
         ]);
       }
-      window.history.replaceState({}, document.title);
-    }
+    }, 0);
+    return () => window.clearTimeout(timer);
   }, [location.state, loadMedicines]);
 
   useEffect(() => {
@@ -260,45 +280,18 @@ export default function BhwRequestsModule() {
   };
 
   const submitRequest = async (event) => {
-    event.preventDefault();
+    event?.preventDefault();
 
-    const validItems = requestItems.filter((item) => {
-      return item.medicine_id && Number(item.quantity) > 0;
+    const validation = validateSupplyRequestSubmission({
+      profileId,
+      facilityId: profileFacilityId,
+      requestItems,
+      medicines,
+      choAvailabilityMap,
     });
 
-    if (!profileId || !profileFacilityId) {
-      setError("Your account is not assigned to a facility.");
-      return;
-    }
-
-    if (validItems.length === 0) {
-      setError("Please add at least one medicine and quantity.");
-      return;
-    }
-
-    const duplicateMedicineIds = getDuplicateRequestMedicineIds(validItems);
-
-    if (duplicateMedicineIds.length > 0) {
-      const duplicateNames = duplicateMedicineIds.map((medicineId) => {
-        const duplicateMedicine = medicines.find((medicine) => medicine.id === medicineId);
-        return duplicateMedicine
-          ? `${duplicateMedicine.brand_name || duplicateMedicine.generic_name} ${duplicateMedicine.dosage || ""}`.trim()
-          : "selected medicine";
-      });
-
-      setError(
-        `Each medicine can appear only once per request. Update the quantity for ${duplicateNames.join(", ")} instead.`
-      );
-      return;
-    }
-
-    const availabilityError = validateChoRequestAvailability(
-      validItems,
-      choAvailabilityMap
-    );
-
-    if (availabilityError) {
-      setError(availabilityError);
+    if (!validation.valid) {
+      setError(validation.error);
       return;
     }
 
@@ -307,7 +300,7 @@ export default function BhwRequestsModule() {
 
     try {
       const result = await createBhwMedicineRequest({
-        items: validItems,
+        items: validation.validItems,
         remarks,
       });
       setIsModalOpen(false);
@@ -510,24 +503,30 @@ export default function BhwRequestsModule() {
         <NewRequestModal
           choAvailabilityMap={choAvailabilityMap}
           error={error}
+          facilityId={profileFacilityId}
+          facilityName={profile?.facility_name || profile?.facility?.facility_name || ""}
           isMedicinesLoading={isMedicinesLoading}
           isSaving={isSaving}
           lowStockItems={lowStockItems}
           medicines={medicines}
           medicinesError={medicinesError}
+          onClearError={() => setError("")}
           onClose={() => {
+            if (isSaving) return;
+            setError("");
             setIsModalOpen(false);
             resetForm();
           }}
           onRetryMedicines={loadMedicines}
           onSubmit={submitRequest}
+          onValidationError={(message) => setError(message)}
           pendingRequestsByMedicine={pendingRequestsByMedicine}
+          profileId={profileId}
           remarks={remarks}
           requestItems={requestItems}
           setRemarks={setRemarks}
           setRequestItems={setRequestItems}
           stockMap={stockMap}
-          facilityId={profileFacilityId}
         />
       )}
 
@@ -927,11 +926,20 @@ function RequestTrackingModal({
           )}
 
           {request.status === "REJECTED" && (
-            <div className="flex items-center gap-2.5 rounded-xl border border-red-200 bg-red-50/70 p-3 text-xs text-red-900">
-              <AlertTriangle className="h-4 w-4 text-red-600 shrink-0" />
-              <span>
-                <strong>Request Rejected by CHO.</strong> Contact CHO pharmacy administrator for guidance.
-              </span>
+            <div className="flex items-start gap-2.5 rounded-xl border border-red-200 bg-red-50/80 p-3.5 text-xs text-red-950 shadow-2xs">
+              <AlertTriangle className="h-4 w-4 text-red-600 shrink-0 mt-0.5" />
+              <div className="space-y-1 flex-1">
+                <p className="font-black text-red-900">
+                  Request Rejected by CHO
+                </p>
+                {request.remarks ? (
+                  <p className="text-xs font-medium text-red-800 leading-relaxed">
+                    <strong>Reason for Rejection:</strong> {request.remarks}
+                  </p>
+                ) : (
+                  <p className="text-[11px] text-red-700">Contact CHO pharmacy administrator for guidance.</p>
+                )}
+              </div>
             </div>
           )}
 
@@ -942,8 +950,8 @@ function RequestTrackingModal({
             </div>
           )}
 
-          {/* CHO Remarks Banner (shown whenever remarks are present) */}
-          {request.remarks && (
+          {/* CHO Remarks Banner (for Approved/Completed requests with remarks) */}
+          {request.status !== "REJECTED" && request.remarks && (
             <div className="flex items-start gap-2.5 rounded-xl border border-amber-200 bg-amber-50/80 p-3 text-xs text-amber-900">
               <FileText className="h-4 w-4 shrink-0 text-amber-700 mt-0.5" />
               <div>
@@ -1037,7 +1045,7 @@ function RequestTrackingModal({
                             {/* Station Stock Status */}
                             {hasStockData && (
                               <div className="mt-2 flex flex-wrap items-center gap-1.5 text-[11px]">
-                                <span className="text-neutral-400 font-medium">Station on-hand:</span>
+                                <span className="text-neutral-400 font-medium">Center on-hand:</span>
                                 <span className="font-bold text-neutral-800">
                                   {onHand.toLocaleString()} {unit}
                                 </span>
@@ -1608,7 +1616,7 @@ function MedicineSearchDropdown({
                           )}
                           {isStationLow && (
                             <span className="rounded bg-orange-100 px-1.5 py-0.5 text-[10px] font-bold text-orange-800">
-                              Station Low ({stationQty})
+                              Center Low ({stationQty})
                             </span>
                           )}
                           <span
@@ -1641,21 +1649,27 @@ function NewRequestModal({
   choAvailabilityMap,
   error,
   facilityId,
+  facilityName,
   isMedicinesLoading,
   isSaving,
   lowStockItems,
   medicines,
   medicinesError,
+  onClearError,
   onClose,
   onRetryMedicines,
   onSubmit,
+  onValidationError,
   pendingRequestsByMedicine,
+  profileId,
   remarks,
   requestItems,
   setRemarks,
   setRequestItems,
   stockMap,
 }) {
+  const [isConfirmOpen, setIsConfirmOpen] = useState(false);
+
   const updateItem = (index, field, value) => {
     setRequestItems((currentItems) =>
       currentItems.map((item, itemIndex) =>
@@ -1711,17 +1725,73 @@ function NewRequestModal({
     choAvailabilityMap
   );
 
+  const confirmSummary = useMemo(
+    () =>
+      buildSupplyRequestConfirmSummary({
+        facilityName,
+        requestItems,
+        medicines,
+        choAvailabilityMap,
+        remarks,
+      }),
+    [facilityName, requestItems, medicines, choAvailabilityMap, remarks]
+  );
+
+  const handleRequestConfirm = (event) => {
+    event?.preventDefault();
+    onClearError?.();
+
+    const validation = validateSupplyRequestSubmission({
+      profileId,
+      facilityId,
+      requestItems,
+      medicines,
+      choAvailabilityMap,
+    });
+
+    if (!validation.valid) {
+      onValidationError?.(validation.error);
+      return;
+    }
+
+    setIsConfirmOpen(true);
+  };
+
+  const handleCancelConfirm = () => {
+    if (isSaving) return;
+    onClearError?.();
+    setIsConfirmOpen(false);
+  };
+
   return (
     <ModalShell
-      labelledBy="new-request-modal-title"
-      onClose={onClose}
+      labelledBy={isConfirmOpen ? "supply-request-confirm-title" : "new-request-modal-title"}
+      onClose={
+        isConfirmOpen
+          ? handleCancelConfirm
+          : () => {
+              if (!isSaving) onClose();
+            }
+      }
       overlayClassName="bg-slate-950/40 backdrop-blur-sm"
+      panelClassName={isConfirmOpen ? "max-w-lg" : "max-w-2xl"}
     >
-      <form
-        onSubmit={onSubmit}
-        onKeyDown={handleFormKeyDown}
-        className="w-full max-w-2xl overflow-hidden rounded-xl bg-white shadow-2xl"
-      >
+      {isConfirmOpen ? (
+        <div className="w-full overflow-hidden rounded-2xl border border-[#CFDDE0] bg-[#F9FBFB] shadow-2xl shadow-neutral-950/25">
+          <SupplyRequestConfirmDialog
+            summary={confirmSummary}
+            isSaving={isSaving}
+            error={error}
+            onCancel={handleCancelConfirm}
+            onConfirm={() => onSubmit()}
+          />
+        </div>
+      ) : (
+        <form
+          onSubmit={handleRequestConfirm}
+          onKeyDown={handleFormKeyDown}
+          className="w-full overflow-hidden rounded-xl bg-white shadow-2xl"
+        >
         <header className="border-b border-neutral-100 px-4 py-3">
           <h3 id="new-request-modal-title" className="text-sm font-black text-neutral-900">
             New Supply Request
@@ -1869,7 +1939,8 @@ function NewRequestModal({
             <button
               type="button"
               onClick={onClose}
-              className="h-8.5 rounded-lg bg-neutral-100 px-3.5 text-xs font-bold text-neutral-700 hover:bg-neutral-200 transition"
+              disabled={isSaving}
+              className="h-8.5 rounded-lg bg-neutral-100 px-3.5 text-xs font-bold text-neutral-700 hover:bg-neutral-200 transition disabled:cursor-not-allowed disabled:opacity-50"
             >
               Cancel
             </button>
@@ -1889,7 +1960,8 @@ function NewRequestModal({
             </button>
           </div>
         </footer>
-      </form>
+        </form>
+      )}
     </ModalShell>
   );
 }
@@ -2017,7 +2089,6 @@ function RequestItemFields({
   const choExceedsRequest =
     availableQuantity !== null && requestedQuantity > availableQuantity;
 
-  const choPhysical = Number(choAvailability?.physicalQuantity || 0);
   const choReserved = Number(choAvailability?.reservedQuantity || 0);
 
   return (
@@ -2118,11 +2189,11 @@ function RequestItemFields({
                 {currentQuantity === 0
                   ? "Out of Stock"
                   : currentQuantity <= threshold
-                  ? "Station Low"
+                  ? "Center Low"
                   : "In Stock"}
               </span>
               <span className="text-[11px] text-neutral-600">
-                Station on-hand: <strong className="text-neutral-900">{currentQuantity.toLocaleString()}</strong>
+                Center on-hand: <strong className="text-neutral-900">{currentQuantity.toLocaleString()}</strong>
                 {threshold > 0 && (
                   <span className="text-neutral-400 font-medium"> / min {threshold.toLocaleString()}</span>
                 )}
@@ -2134,7 +2205,7 @@ function RequestItemFields({
                 <button
                   type="button"
                   onClick={() => updateItem("quantity", String(Math.min(deficit, availableQuantity)))}
-                  title={`Fill Station Deficit (+${deficit.toLocaleString()})`}
+                  title={`Fill Center Deficit (+${deficit.toLocaleString()})`}
                   className="inline-flex items-center gap-1 rounded border border-amber-300 bg-amber-50 px-2 py-0.5 text-[11px] font-bold text-amber-800 shadow-2xs transition hover:bg-amber-100"
                 >
                   <Sparkles className="h-3 w-3 text-amber-600" />

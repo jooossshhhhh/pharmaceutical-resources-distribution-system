@@ -11,7 +11,7 @@ const labels = ["APPROVED", "PENDING", "DISPENSED", "REJECTED"];
 
 export default function RequestStatusChart({
   rows = {},
-  title = "Request Status Pipeline",
+  title = "Request Status",
   subtitle = "All requests",
 }) {
   const statusRows = labels.map((status) => ({

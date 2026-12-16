@@ -1,7 +1,10 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import ModalShell from "../ModalShell";
+import { getSnapshot, STORAGE_KEYS } from "@backend/database/snapshotStore";
 import {
   dismissMutation,
+  dismissOtherUserMutation,
+  getOtherUsersOutboxEntries,
   getOutboxEntries,
   retryFailedMutations,
   retryMutation,
@@ -9,6 +12,7 @@ import {
 } from "@backend/sync/outboxQueue";
 import { subscribeSyncStatus, syncAllData } from "@backend/sync/syncManager";
 import { useNetworkStatus } from "@backend/sync/networkStatus";
+import { useAuth } from "@frontend/context/useAuth";
 import {
   describeMutation,
   formatFriendlySyncTime,
@@ -18,33 +22,71 @@ import {
 
 export default function SyncOutboxModal({ isOpen, onClose }) {
   const isOnline = useNetworkStatus();
+  const { supabaseUser, profile } = useAuth();
+  const authUserId = supabaseUser?.id || profile?.id || null;
   const [entries, setEntries] = useState([]);
-  const [activeTab, setActiveTab] = useState("pending"); // "pending" | "failed"
+  const [otherEntries, setOtherEntries] = useState([]);
+  const [activeTab, setActiveTab] = useState("pending"); // "pending" | "failed" | "other"
   const [syncState, setSyncState] = useState({ status: "IDLE" });
   const [isManualSyncing, setIsManualSyncing] = useState(false);
   const [actionInProgressId, setActionInProgressId] = useState(null);
 
-  const reloadEntries = async () => {
+  const reloadEntries = useCallback(async ({ autoSelectOther = false } = {}) => {
     try {
-      const items = await getOutboxEntries();
+      const [items, otherItems] = await Promise.all([
+        getOutboxEntries(authUserId),
+        getOtherUsersOutboxEntries(authUserId),
+      ]);
       setEntries(items);
+      setOtherEntries(otherItems);
+      if (autoSelectOther && items.length === 0 && otherItems.length > 0) {
+        setActiveTab("other");
+      }
     } catch (err) {
       console.warn("Failed to load outbox entries:", err);
     }
-  };
+  }, [authUserId]);
 
   useEffect(() => {
     if (!isOpen) return;
 
-    reloadEntries();
-    const unsubQueue = subscribeOutboxQueue(reloadEntries);
+    const timer = setTimeout(() => {
+      reloadEntries({ autoSelectOther: true });
+    }, 0);
+    const unsubQueue = subscribeOutboxQueue(() => reloadEntries());
     const unsubSync = subscribeSyncStatus(setSyncState);
 
     return () => {
+      clearTimeout(timer);
       unsubQueue();
       unsubSync();
     };
-  }, [isOpen]);
+  }, [isOpen, reloadEntries]);
+
+  const userLookup = useMemo(() => {
+    if (!isOpen && otherEntries.length === 0) return new Map();
+    const users = getSnapshot(STORAGE_KEYS.USERS, []);
+    const facilities = getSnapshot(STORAGE_KEYS.FACILITIES, []);
+    const facilityById = new Map(
+      (Array.isArray(facilities) ? facilities : []).filter((f) => f?.id).map((f) => [f.id, f.facility_name])
+    );
+    const byId = new Map();
+    for (const user of Array.isArray(users) ? users : []) {
+      if (!user?.id) continue;
+      const fullName =
+        [user.first_name, user.last_name].filter(Boolean).join(" ") ||
+        user.full_name ||
+        user.email ||
+        `User ${String(user.id).slice(0, 8)}`;
+      const facName = user.facility_name || facilityById.get(user.facility_id) || "";
+      byId.set(user.id, {
+        name: fullName,
+        role: user.role || "",
+        facilityName: facName,
+      });
+    }
+    return byId;
+  }, [isOpen, otherEntries.length]);
 
   if (!isOpen) return null;
 
@@ -76,13 +118,20 @@ export default function SyncOutboxModal({ isOpen, onClose }) {
     }
   };
 
-  const handleDismissSingle = async (id) => {
-    if (!window.confirm("Are you sure you want to dismiss this item? It will be removed from the local outbox queue.")) {
+  const handleDismissSingle = async (id, isOtherUser = false) => {
+    const confirmMsg = isOtherUser
+      ? "Are you sure you want to remove this other user's stale queued action from this computer? Only remove it if the transaction is no longer needed or was already submitted elsewhere."
+      : "Are you sure you want to dismiss this item? It will be removed from the local outbox queue.";
+    if (!window.confirm(confirmMsg)) {
       return;
     }
     setActionInProgressId(id);
     try {
-      await dismissMutation(id);
+      if (isOtherUser) {
+        await dismissOtherUserMutation(id);
+      } else {
+        await dismissMutation(id);
+      }
       await reloadEntries();
     } finally {
       setActionInProgressId(null);
@@ -247,6 +296,23 @@ export default function SyncOutboxModal({ isOpen, onClose }) {
               {failedItems.length}
             </span>
           </button>
+
+          {otherEntries.length > 0 && (
+            <button
+              type="button"
+              onClick={() => setActiveTab("other")}
+              className={`flex items-center gap-2 border-b-2 px-3 py-2.5 text-xs font-bold transition cursor-pointer ${
+                activeTab === "other"
+                  ? "border-amber-600 text-amber-700"
+                  : "border-transparent text-[#5f6673] hover:text-[#0d1117]"
+              }`}
+            >
+              <span>Other Users</span>
+              <span className="rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-black text-amber-800">
+                {otherEntries.length}
+              </span>
+            </button>
+          )}
         </div>
 
         {/* Modal Scrollable Body */}
@@ -415,12 +481,88 @@ export default function SyncOutboxModal({ isOpen, onClose }) {
               )}
             </div>
           )}
+
+          {activeTab === "other" && (
+            <div>
+              {otherEntries.length === 0 ? (
+                <div className="flex flex-col items-center justify-center py-12 text-center">
+                  <div className="flex h-12 w-12 items-center justify-center rounded-2xl bg-emerald-50 text-emerald-600">
+                    <CheckCircleIcon className="h-6 w-6" />
+                  </div>
+                  <h3 className="mt-3 text-xs font-black text-[#0d1117]">
+                    No Other-User Queued Items
+                  </h3>
+                  <p className="mt-1 max-w-xs text-[11px] text-[#5f6673]">
+                    No other accounts have unsynced offline changes waiting on this computer.
+                  </p>
+                </div>
+              ) : (
+                <div className="space-y-3">
+                  <div className="rounded-xl border border-amber-200 bg-amber-50 p-3 text-[11px] leading-5 text-amber-900">
+                    <p className="font-bold">Queued by another account on this workstation</p>
+                    <p className="mt-0.5">
+                      For security and audit accuracy, only that user can automatically sync these items when they sign in on this device. You can dismiss stale or already-resolved items below.
+                    </p>
+                  </div>
+
+                  {otherEntries.map((item) => {
+                    const { label, description, details } = describeMutation(item);
+                    const owner = userLookup.get(item.user_id);
+                    const ownerLabel = owner
+                      ? [owner.name, owner.facilityName || owner.role].filter(Boolean).join(" · ")
+                      : `User ID ${String(item.user_id || "").slice(0, 8)}`;
+                    const isItemLoading = actionInProgressId === item.id;
+                    return (
+                      <div
+                        key={item.id}
+                        className="rounded-xl border border-amber-200 bg-white p-3.5 shadow-2xs"
+                      >
+                        <div className="flex items-start justify-between gap-2">
+                          <span className="rounded-md bg-amber-50 px-2 py-0.5 text-[10px] font-bold text-amber-800 uppercase tracking-wider">
+                            {label} · {item.status}
+                          </span>
+                          <span className="text-[10px] font-medium text-[#5f6673]">
+                            {formatTimestamp(item.created_at)}
+                          </span>
+                        </div>
+
+                        <div className="mt-2">
+                          <p className="text-xs font-bold text-[#0d1117]">{description}</p>
+                          {details && (
+                            <p className="mt-0.5 text-[11px] text-[#5f6673]">{details}</p>
+                          )}
+                          <p className="mt-1 text-[11px] font-semibold text-amber-800">
+                            Queued by: {ownerLabel}
+                          </p>
+                        </div>
+
+                        <div className="mt-3 flex items-center justify-between border-t border-[#eef0f3] pt-2.5">
+                          <span className="text-[10px] text-[#5f6673]">
+                            Waiting for owner sign-in
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => handleDismissSingle(item.id, true)}
+                            disabled={isItemLoading}
+                            className="rounded-lg px-2.5 py-1 text-xs font-bold text-amber-800 hover:bg-amber-50 transition cursor-pointer disabled:opacity-50"
+                          >
+                            {isItemLoading ? "Removing..." : "Dismiss Stale Item"}
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          )}
         </div>
 
         {/* Modal Footer */}
         <div className="flex items-center justify-between border-t border-[#eef0f3] bg-[#f8f9fc] px-6 py-3.5">
           <span className="text-[11px] text-[#5f6673]">
-            {entries.length} total queued action{entries.length === 1 ? "" : "s"}
+            {entries.length} queued action{entries.length === 1 ? "" : "s"}
+            {otherEntries.length > 0 ? ` · ${otherEntries.length} from other user${otherEntries.length === 1 ? "" : "s"}` : ""}
           </span>
           <button
             type="button"

@@ -19,17 +19,14 @@ import {
   X,
 } from "lucide-react";
 
-import { computeDaysOfSupply } from "@shared/utils/demandUtils";
 import {
   DISPOSAL_METHODS,
   formatCurrency,
   formatDate,
-  formatDateTime,
   formatNumber,
   formatReturnId,
   getExpiredDays,
   getExpiryStatus,
-  getLotStatus,
   getMedicineName,
   getStockStatus,
   isLotExpired,
@@ -94,7 +91,6 @@ export function MetricCard({
   active = false,
   icon,
   tone = "blue",
-  compact = false,
 }) {
   const toneSetting = toneConfig[tone] || toneConfig.blue;
   const Element = onClick ? "button" : "article";
@@ -133,6 +129,11 @@ export function MetricCard({
         <p className="text-2xl font-black leading-none tracking-tight text-[#1B2B30]">
           {value}
         </p>
+        {sub && (
+          <p className="mt-1.5 text-[11px] font-semibold text-[#5B7077] truncate">
+            {sub}
+          </p>
+        )}
       </div>
     </Element>
   );
@@ -319,7 +320,7 @@ export function FacilityPicker({
                         : "text-[#1B2B30] hover:bg-[#F4F8F8]"
                       }`}
                   >
-                    <div className="flex items-center gap-2 min-w-0 pr-2 text-left">
+                    <div className="flex items-center gap-1.5 min-w-0 pr-2 text-left">
                       <span className="truncate" title={facility.facility_name}>
                         {facility.facility_name}
                       </span>
@@ -357,11 +358,13 @@ export function DisposeStockModal({
   }, [lot]);
 
   useEffect(() => {
-    if (isOpen) {
+    if (!isOpen) return undefined;
+    const timer = setTimeout(() => {
       setSelectedLotId(availableLots.length > 1 ? "ALL" : (availableLots[0]?.id || "ALL"));
       setMethod("");
       setRemarks("");
-    }
+    }, 0);
+    return () => clearTimeout(timer);
   }, [isOpen, lot?.id, availableLots]);
 
   if (!isOpen || !lot) return null;
@@ -404,10 +407,10 @@ export function DisposeStockModal({
             </div>
             <div>
               <h3 id="dispose-stock-modal-title" className="text-sm font-black text-[#D9826B]">
-                Condemn &amp; Dispose Expired Stock
+                Dispose Expired Stock
               </h3>
               <p className="text-[11px] font-semibold text-[#D9826B]/80">
-                Official condemnation protocol &amp; audit record
+                Record expired medicine disposal for audit tracking
               </p>
             </div>
           </div>
@@ -417,7 +420,7 @@ export function DisposeStockModal({
           {availableLots.length > 1 && (
             <div>
               <label className="block text-[11px] font-black uppercase tracking-wider text-neutral-700 mb-1.5">
-                Select Batch to Condemn ({availableLots.length} expired batches)
+                Select Batch to Dispose ({availableLots.length} expired batches)
               </label>
               <div className="flex flex-wrap gap-1.5">
                 <button
@@ -463,12 +466,12 @@ export function DisposeStockModal({
               <span className="font-bold text-red-700">{displayExpDate}</span>
             </div>
             <div className="flex justify-between border-t border-neutral-200 pt-2">
-              <span className="text-neutral-500 font-semibold">Quantity to Condemn:</span>
+              <span className="text-neutral-500 font-semibold">Quantity to Dispose:</span>
               <span className="font-black text-sm text-red-600">{formatNumber(totalQty)} units</span>
             </div>
             {totalLoss > 0 && (
               <div className="flex justify-between">
-                <span className="text-neutral-500 font-semibold">Loss Value (COA):</span>
+                <span className="text-neutral-500 font-semibold">Estimated Value Lost:</span>
                 <span className="font-bold text-neutral-700">{formatCurrency(totalLoss)}</span>
               </div>
             )}
@@ -476,7 +479,7 @@ export function DisposeStockModal({
 
           <div>
             <label className="block text-[11px] font-black uppercase tracking-wider text-neutral-700 mb-1">
-              Disposal / Condemnation Method
+              Disposal Method
             </label>
             <input
               type="text"
@@ -489,19 +492,19 @@ export function DisposeStockModal({
 
           <div>
             <label className="block text-[11px] font-black uppercase tracking-wider text-neutral-700 mb-1">
-              Disposal Notes / COA Remarks (Optional)
+              Disposal Notes / Witness Remarks (Optional)
             </label>
             <textarea
               rows={2}
               value={remarks}
               onChange={(e) => setRemarks(e.target.value)}
-              placeholder="e.g. Condemned and witnessed by CHO Inspection and COA representative"
+              placeholder="e.g. Disposed and witnessed by CHO Inspection and COA representative"
               className="w-full rounded-lg border border-neutral-300 bg-white p-2.5 text-xs text-neutral-800 outline-none focus:border-[#D9826B] focus:ring-2 focus:ring-[#D9826B]/20"
             />
           </div>
 
           <p className="text-[11px] text-neutral-500 leading-relaxed">
-            Note: Disposing this batch permanently marks it as <strong>DISPOSED</strong> with zero active stock in all records, removing it from active dispensary, while logging the condemnation record for audit compliance.
+            Note: Disposing this batch permanently marks it as <strong>DISPOSED</strong> with zero active stock in all records, removing it from active stock while logging the disposal record for audit compliance.
           </p>
         </div>
 
@@ -520,7 +523,7 @@ export function DisposeStockModal({
             className="inline-flex items-center gap-1.5 rounded-lg bg-[#D9826B] px-4 py-2 text-xs font-black text-white hover:bg-[#C26B54] disabled:opacity-50 cursor-pointer shadow-xs"
           >
             <Trash2 className="h-3.5 w-3.5" />
-            {isSubmitting ? "Processing..." : "Confirm Condemnation"}
+            {isSubmitting ? "Processing..." : "Confirm Disposal"}
           </button>
         </div>
       </div>
@@ -532,8 +535,8 @@ export function StockLevelBar({ quantity, threshold }) {
   const qty = Number(quantity || 0);
   const thresh = Number(threshold || 0);
 
-  let widthPercent = 100;
-  let toneClass = "bg-linear-to-r from-[#4C9F80] to-[#2D7A5D]";
+  let widthPercent;
+  let toneClass;
 
   if (qty === 0) {
     widthPercent = 0;
@@ -676,21 +679,20 @@ export function InventoryTable({
   isLoading,
   totalCount,
   hasActiveFilters,
-  sortKey,
-  sortDirection,
-  onSort,
   onOpenItem,
+  onDisposeItem = null,
   onClearFilters,
-  consumptionByMedicine,
   currentPage,
   totalPages,
   onPageChange,
   emptyHint,
   emptyAction,
-  variant = "medicine",
   isExpiredTab = false,
   showFacility = false,
 }) {
+  const showDisposeCol = Boolean(isExpiredTab && onDisposeItem);
+  const colSpan = showDisposeCol ? 6 : 5;
+
   return (
     <>
       <div className="overflow-x-auto">
@@ -698,24 +700,27 @@ export function InventoryTable({
           <thead className="sticky top-0 z-10 border-b border-[#CFDDE0]/80 bg-[#F9FBFB] text-[11px] font-bold uppercase tracking-wider text-[#5B7077]">
             <tr>
               <th className="w-[32%] px-4 py-2.5">Medicine name</th>
-              <th className="w-[18%] px-4 py-2.5">Brand name</th>
-              <th className="w-[14%] px-4 py-2.5">Unit of Measurement</th>
+              <th className="w-[16%] px-4 py-2.5">Brand name</th>
+              <th className="w-[12%] px-4 py-2.5">Unit</th>
               <th className="w-[18%] px-4 py-2.5">
                 {isExpiredTab ? "Expired Qty" : "Stock Level"}
               </th>
-              <th className="w-[18%] px-4 py-2.5">
+              <th className="w-[16%] px-4 py-2.5">
                 {isExpiredTab ? "Date Expired" : "Expiration Date"}
               </th>
+              {showDisposeCol && (
+                <th className="w-[10%] px-4 py-2.5 text-right">Action</th>
+              )}
             </tr>
           </thead>
           <tbody className="divide-y divide-[#CFDDE0]/40">
             {isLoading ? (
               Array.from({ length: 10 }, (_, index) => (
-                <InventoryRowSkeleton key={index} columns={5} />
+                <InventoryRowSkeleton key={index} columns={colSpan} />
               ))
             ) : rows.length === 0 ? (
               <tr>
-                <td className="px-4 py-12 text-center" colSpan="5">
+                <td className="px-4 py-12 text-center" colSpan={colSpan}>
                   {isExpiredTab ? (
                     <>
                       <div className="mx-auto mb-2 flex h-10 w-10 items-center justify-center rounded-full bg-[#E2F3EC] text-[#226048]">
@@ -794,7 +799,7 @@ export function InventoryTable({
                   </td>
                   <td className="px-4 py-2.5 align-middle">
                     <p className="font-bold text-[#5B7077]">
-                      {item.medicine?.brand_name || "—"}
+                      {item.brand_name || item.medicine?.brand_name || "—"}
                     </p>
                   </td>
                   <td className="px-4 py-2.5 align-middle">
@@ -810,7 +815,7 @@ export function InventoryTable({
                         </p>
                         <span className="mt-0.5 inline-flex items-center gap-1 rounded-full bg-[#FBE9E3] border border-[#D9826B]/25 px-2 py-0.2 text-[10px] font-black text-[#8F3F2B]">
                           <Lock className="h-2.5 w-2.5" />
-                          Non-Dispensable
+                          Locked · Expired
                         </span>
                       </>
                     ) : (
@@ -860,6 +865,22 @@ export function InventoryTable({
                       )
                     )}
                   </td>
+                  {showDisposeCol && (
+                    <td className="px-4 py-2.5 align-middle text-right">
+                      <button
+                        type="button"
+                        onClick={(event) => {
+                          event.stopPropagation();
+                          onDisposeItem(item);
+                        }}
+                        className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-[#D9826B]/40 bg-[#FBE9E3] px-2.5 text-xs font-bold text-[#8F3F2B] transition hover:bg-[#D9826B] hover:text-white cursor-pointer"
+                        title="Record disposal for this expired batch"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                        <span>Dispose</span>
+                      </button>
+                    </td>
+                  )}
                 </tr>
               ))
             )}
@@ -900,8 +921,15 @@ export function InventoryTable({
   );
 }
 
+const isReturnBatch = (lot) =>
+  lot?.intake_type === "RETURN" ||
+  (typeof lot?.po_number === "string" && lot.po_number.startsWith("RET-")) ||
+  Boolean(lot?.origin_facility_id) ||
+  Boolean(lot?.return_reason);
+
 export function InventoryLotTable({
   lots = [],
+  returnedLots: externalReturnedLots = [],
   reservations = [],
   canEdit = false,
   isBhw = false,
@@ -914,21 +942,25 @@ export function InventoryLotTable({
   const isBarangayLot = Boolean(lots.length > 0 && lots[0]?.facility && !isChoFacility(lots[0].facility));
   const shouldShowProcurement = showProcurement && !isBhw && !isBarangayLot;
 
-  const isReturnBatch = (lot) =>
-    lot?.intake_type === "RETURN" ||
-    (typeof lot?.po_number === "string" && lot.po_number.startsWith("RET-")) ||
-    Boolean(lot?.origin_facility_id) ||
-    Boolean(lot?.return_reason);
-
   const procurementLots = useMemo(
     () => lots.filter((lot) => !isReturnBatch(lot)),
     [lots]
   );
 
-  const returnedLots = useMemo(
-    () => lots.filter((lot) => isReturnBatch(lot)),
-    [lots]
-  );
+  const returnedLots = useMemo(() => {
+    const fromLots = lots.filter((lot) => isReturnBatch(lot));
+    const external = Array.isArray(externalReturnedLots) ? externalReturnedLots : [];
+    const seen = new Set();
+    const combined = [];
+    for (const lot of [...fromLots, ...external]) {
+      if (!lot) continue;
+      const key = lot.id || `${lot.po_number || ""}:${lot.batch_number || ""}`;
+      if (key && seen.has(key)) continue;
+      if (key) seen.add(key);
+      combined.push(lot);
+    }
+    return combined;
+  }, [lots, externalReturnedLots]);
 
   const activeReservations = useMemo(() => {
     if (Array.isArray(reservations) && reservations.length > 0) return reservations;
@@ -944,9 +976,13 @@ export function InventoryLotTable({
 
   useEffect(() => {
     if (procurementLots.length === 0 && returnedLots.length > 0 && activeCategory === "PROCUREMENT") {
-      setActiveCategory("RETURNED");
+      const timer = setTimeout(() => {
+        setActiveCategory("RETURNED");
+      }, 0);
+      return () => clearTimeout(timer);
     }
-  }, [procurementLots.length, returnedLots.length]);
+    return undefined;
+  }, [procurementLots.length, returnedLots.length, activeCategory]);
 
   const displayedItems = useMemo(() => {
     if (!shouldShowProcurement) return lots;
@@ -954,8 +990,6 @@ export function InventoryLotTable({
     if (activeCategory === "RETURNED") return returnedLots;
     return procurementLots;
   }, [shouldShowProcurement, activeCategory, procurementLots, returnedLots, activeReservations, lots]);
-
-  const displayedLots = displayedItems;
 
   const {
     currentPage,
@@ -1010,7 +1044,7 @@ export function InventoryLotTable({
                 }`}
               >
                 <Truck className="h-3 w-3" />
-                <span>Procurement Stock</span>
+                <span>Supplier Deliveries</span>
                 <span
                   className={`rounded-full px-1.5 py-0.2 text-[10px] font-bold ${
                     activeCategory === "PROCUREMENT"
@@ -1078,10 +1112,12 @@ export function InventoryLotTable({
         {onSelectLot && (
           <p className="text-[11px] font-semibold text-neutral-400">
             {activeCategory === "RESERVED"
-              ? "Allocated stock for upcoming & ongoing programs"
-              : canEdit
-                ? "Click any lot record to view details or edit"
-                : "Click any lot record to view details"}
+              ? "Allocated stock for upcoming & in-progress programs"
+              : activeCategory === "RETURNED"
+                ? "Monitor returned medicine batches stored from Barangay Health Centers"
+                : canEdit
+                  ? "Click any lot record to view details or edit"
+                  : "Click any lot record to view details"}
           </p>
         )}
       </div>
@@ -1106,7 +1142,7 @@ export function InventoryLotTable({
                 <th className="px-4 py-2.5">Lot No.</th>
                 {shouldShowProcurement && (
                   <th className="px-4 py-2.5">
-                    {activeCategory === "RETURNED" ? "Returning Station" : "Supplier"}
+                    {activeCategory === "RETURNED" ? "Returning Center" : "Supplier"}
                   </th>
                 )}
                 <th className="px-4 py-2.5">Quantity</th>
@@ -1114,7 +1150,6 @@ export function InventoryLotTable({
                   {activeCategory === "RETURNED" ? "Restocked" : "Received"}
                 </th>
                 <th className="px-4 py-2.5">Expiration</th>
-                <th className="px-4 py-2.5">Batch Status</th>
                 {hasActions && <th className="px-4 py-2.5 text-center">Action</th>}
               </tr>
             )}
@@ -1125,7 +1160,7 @@ export function InventoryLotTable({
               <tr>
                 <td
                   className="px-4 py-12 text-center"
-                  colSpan={activeCategory === "RESERVED" ? 4 : ((shouldShowProcurement ? 7 : 5) + (hasActions ? 1 : 0))}
+                  colSpan={activeCategory === "RESERVED" ? 4 : ((shouldShowProcurement ? 6 : 4) + (hasActions ? 1 : 0))}
                 >
                   <div className="max-w-md mx-auto">
                     <div className="mx-auto mb-2 flex h-10 w-10 items-center justify-center rounded-full bg-neutral-100 text-neutral-500">
@@ -1150,7 +1185,7 @@ export function InventoryLotTable({
                       {activeCategory === "RESERVED"
                         ? "No upcoming programs have reserved or allocated this medicine."
                         : activeCategory === "RETURNED"
-                          ? "No batches for this medicine have been returned from Barangay Health Stations."
+                          ? "No batches for this medicine have been returned from Barangay Health Centers."
                           : activeCategory === "PROCUREMENT"
                             ? "No stock batches for this medicine have been recorded via Supplier Purchase Order."
                             : "No stock batches have been recorded for this medicine."}
@@ -1188,7 +1223,7 @@ export function InventoryLotTable({
                                 : "bg-[#34769B]"
                             }`}
                           />
-                          {reservation.program_status === "ONGOING" ? "Ongoing" : "Upcoming"}
+                          {reservation.program_status === "ONGOING" ? "In Progress" : "Upcoming"}
                         </span>
                       </div>
                     </td>
@@ -1229,15 +1264,6 @@ export function InventoryLotTable({
               paginatedRows.map((lot) => {
                 const expiry = getExpiryStatus(lot);
                 const isExpired = expiry.key === "EXPIRED";
-                const status = getLotStatus(lot);
-                const lotCost =
-                  lot.unit_cost !== null && lot.unit_cost !== undefined && !isNaN(Number(lot.unit_cost))
-                    ? Number(lot.unit_cost)
-                    : lot.medicine?.unit_cost !== null && lot.medicine?.unit_cost !== undefined && !isNaN(Number(lot.medicine?.unit_cost))
-                      ? Number(lot.medicine.unit_cost)
-                      : null;
-                const totalBatchValue =
-                  lotCost !== null ? Number(lot.quantity || 0) * lotCost : null;
                 const unitMeasure = lot.medicine?.unit_of_measure || "";
 
                 return (
@@ -1294,7 +1320,7 @@ export function InventoryLotTable({
                                   "Barangay Health Center"}
                               </p>
                               <p className="text-[10px] font-medium text-emerald-700 truncate">
-                                {lot.return_reason ? `Reason: ${lot.return_reason}` : "Station Return"}
+                                {lot.return_reason ? `Reason: ${lot.return_reason}` : "Center Return"}
                               </p>
                             </div>
                           ) : (
@@ -1365,29 +1391,7 @@ export function InventoryLotTable({
                       </div>
                     </td>
 
-                    {/* Column 5: Stock Health */}
-                    <td className="px-4 py-3 align-top whitespace-nowrap">
-                      <div className="flex items-center gap-1.5 flex-wrap">
-                        <span className={'inline-flex items-center rounded-full px-2.5 py-0.5 text-[11px] font-black ' + status.badgeClass}>
-                          {status.label}
-                        </span>
-                        {shouldShowProcurement && activeCategory === "ALL" && (
-                          isReturnBatch(lot) ? (
-                            <span className="inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-bold bg-emerald-50 text-emerald-800 border border-emerald-200">
-                              <RotateCcw className="h-2.5 w-2.5" />
-                              Return
-                            </span>
-                          ) : (
-                            <span className="inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-bold bg-blue-50 text-blue-800 border border-blue-200">
-                              <Truck className="h-2.5 w-2.5" />
-                              Procurement
-                            </span>
-                          )
-                        )}
-                      </div>
-                    </td>
-
-                    {/* Column 6: Action */}
+                    {/* Action */}
                     {hasActions && (
                       <td className="px-4 py-3 align-top text-center whitespace-nowrap">
                         <div className="flex items-center justify-center gap-1.5">

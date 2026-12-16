@@ -1,70 +1,75 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { useNetworkStatus } from "@backend/sync/networkStatus";
 import {
   getFailedMutationCount,
+  getOutboxSummaryByOwnership,
   refreshPendingCount,
   subscribeOutboxQueue,
   subscribeQueueCount,
 } from "@backend/sync/outboxQueue";
-import { subscribeSyncStatus, syncAllData } from "@backend/sync/syncManager";
+import { subscribeSyncStatus } from "@backend/sync/syncManager";
 import { getFriendlySyncTooltip } from "@backend/sync/syncUtils";
 import { useAuth } from "@frontend/context/useAuth";
 import SyncOutboxModal from "../layout/SyncOutboxModal";
 
 export default function SyncStatusBadge() {
   const isOnline = useNetworkStatus();
-  const { user } = useAuth();
+  const { supabaseUser, profile } = useAuth();
+  const authUserId = supabaseUser?.id || profile?.id || null;
   const [pendingCount, setPendingCount] = useState(0);
   const [failedCount, setFailedCount] = useState(0);
+  const [otherTerminalPendingCount, setOtherTerminalPendingCount] = useState(0);
   const [syncState, setSyncState] = useState({ status: "IDLE" });
-  const [isManualSyncing, setIsManualSyncing] = useState(false);
   const [isDrawerOpen, setIsDrawerOpen] = useState(false);
 
-  const refreshCounts = async () => {
+  const refreshCounts = useCallback(async ({ includePending = true } = {}) => {
     try {
-      const [failed, pending] = await Promise.all([
+      const [failed, ownership, pending] = await Promise.all([
         getFailedMutationCount(),
-        refreshPendingCount(),
+        getOutboxSummaryByOwnership(authUserId),
+        includePending ? refreshPendingCount({ notifyOutbox: false }) : Promise.resolve(null),
       ]);
       setFailedCount(failed);
-      setPendingCount(pending);
+      setOtherTerminalPendingCount((ownership?.otherPendingCount || 0) + (ownership?.otherFailedCount || 0));
+      if (pending !== null) {
+        setPendingCount(pending);
+      }
     } catch {
       setFailedCount(0);
-      setPendingCount(0);
+      setOtherTerminalPendingCount(0);
+      if (includePending) {
+        setPendingCount(0);
+      }
     }
-  };
+  }, [authUserId]);
 
   useEffect(() => {
     const unsubQueue = subscribeQueueCount(setPendingCount);
     const unsubSync = subscribeSyncStatus(setSyncState);
-    const unsubOutbox = subscribeOutboxQueue(refreshCounts);
-    refreshCounts();
+    // Outbox queue changes already update pending count via subscribeQueueCount;
+    // only refresh failed count here so listener notifications cannot recurse.
+    const unsubOutbox = subscribeOutboxQueue(() => {
+      refreshCounts({ includePending: false });
+    });
+    const timer = setTimeout(() => {
+      refreshCounts({ includePending: true });
+    }, 0);
 
     return () => {
+      clearTimeout(timer);
       unsubQueue();
       unsubSync();
       unsubOutbox();
     };
-  }, [user?.id]);
-
-  const handleManualSync = async () => {
-    if (!isOnline || syncState.status === "SYNCING") {
-      setIsDrawerOpen(true);
-      return;
-    }
-    setIsManualSyncing(true);
-    await syncAllData({ retryFailed: true });
-    setIsManualSyncing(false);
-    await refreshCounts();
-  };
+  }, [authUserId, refreshCounts]);
 
   const handleClickBadge = () => {
     setIsDrawerOpen(true);
   };
 
-  const isSyncing = syncState.status === "SYNCING" || isManualSyncing;
+  const isSyncing = syncState.status === "SYNCING";
 
-  const tooltip = getFriendlySyncTooltip({
+  const baseTooltip = getFriendlySyncTooltip({
     isOnline,
     isSyncing,
     syncStatus: syncState.status,
@@ -72,6 +77,13 @@ export default function SyncStatusBadge() {
     pendingCount,
     lastSyncTime: syncState.lastSyncTime,
   });
+  const tooltip =
+    otherTerminalPendingCount > 0
+      ? `${baseTooltip} Another user has ${otherTerminalPendingCount} queued change${otherTerminalPendingCount === 1 ? "" : "s"} waiting on this terminal.`
+      : baseTooltip;
+
+  const pillBaseClass =
+    "inline-flex h-8 items-center gap-1.5 rounded-full border px-3 text-xs font-semibold transition-colors cursor-pointer";
 
   return (
     <>
@@ -80,17 +92,17 @@ export default function SyncStatusBadge() {
           <button
             type="button"
             onClick={handleClickBadge}
-            className="flex items-center gap-1.5 px-2.5 py-1 text-xs font-semibold rounded-full bg-[#FBE9E3] text-[#8F3F2B] border border-[#D9826B]/30 hover:bg-[#FBE9E3]/80 transition-colors cursor-pointer"
+            className={`${pillBaseClass} border-[#D9826B]/35 bg-[#FBE9E3] text-[#8F3F2B] hover:bg-[#F7DDD3]`}
             title={`${tooltip} (Click to open Outbox monitor)`}
           >
-            <span className="w-2 h-2 rounded-full bg-[#D9826B] animate-pulse" />
+            <span className="h-2 w-2 rounded-full bg-[#D9826B] animate-pulse" />
             <span>Offline</span>
             {failedCount > 0 ? (
-              <span className="px-1.5 py-0.2 rounded-full bg-[#D9826B] text-white text-[11px] font-bold">
+              <span className="rounded-full bg-[#D9826B] px-1.5 py-0.2 text-[11px] font-bold text-white">
                 {failedCount} failed
               </span>
             ) : pendingCount > 0 ? (
-              <span className="px-1.5 py-0.2 rounded-full bg-[#FBE9E3] text-[#8F3F2B] border border-[#D9826B]/30 text-[11px] font-semibold">
+              <span className="rounded-full border border-[#D9826B]/30 bg-white/70 px-1.5 py-0.2 text-[11px] font-semibold text-[#8F3F2B]">
                 {pendingCount} queued
               </span>
             ) : null}
@@ -99,17 +111,17 @@ export default function SyncStatusBadge() {
           <button
             type="button"
             onClick={handleClickBadge}
-            className="flex items-center gap-1.5 px-2.5 py-1 text-xs font-semibold rounded-full bg-[#E3EEF5] text-[#1F4A66] border border-[#34769B]/30 hover:bg-[#E3EEF5]/80 transition-colors cursor-pointer"
+            className={`${pillBaseClass} border-[#34769B]/30 bg-[#E3EEF5] text-[#1F4A66] hover:bg-[#D7E7F1]`}
             title={`${tooltip} (Click to open Outbox monitor)`}
           >
-            <span className="w-2 h-2 rounded-full bg-[#34769B] animate-ping" />
+            <span className="h-2 w-2 rounded-full bg-[#34769B] animate-ping" />
             <span>Syncing...</span>
           </button>
         ) : failedCount > 0 || syncState.status === "ERROR" ? (
           <button
             type="button"
             onClick={handleClickBadge}
-            className="flex items-center gap-1.5 rounded-full border border-[#D9826B]/40 bg-[#FBE9E3] px-2.5 py-1 text-xs font-semibold text-[#8F3F2B] transition-colors hover:bg-[#FBE9E3]/80 cursor-pointer"
+            className={`${pillBaseClass} border-[#D9826B]/40 bg-[#FBE9E3] text-[#8F3F2B] hover:bg-[#F7DDD3]`}
             title={`${tooltip} (Click to inspect sync issues)`}
           >
             <span className="h-2 w-2 rounded-full bg-[#D9826B]" />
@@ -119,17 +131,26 @@ export default function SyncStatusBadge() {
           <button
             type="button"
             onClick={handleClickBadge}
-            className="flex items-center gap-1.5 px-2.5 py-1 text-xs font-semibold rounded-full bg-[#E2F3EC] text-[#226048] border border-[#4C9F80]/30 hover:bg-[#E2F3EC]/80 transition-colors cursor-pointer"
+            className={`${pillBaseClass} border-[#4C9F80]/30 bg-[#EDF7F2] text-[#1E5842] hover:border-[#4C9F80]/50 hover:bg-[#E1F2EA]`}
             title={`${tooltip} (Click to open Outbox monitor)`}
           >
-            <span className="w-2 h-2 rounded-full bg-[#4C9F80]" />
+            <span className="h-2 w-2 rounded-full bg-[#4C9F80]" />
             <span>Online</span>
             {pendingCount > 0 ? (
-              <span className="px-1.5 py-0.2 rounded-full bg-[#FBE9E3] text-[#8F3F2B] border border-[#D9826B]/30 text-[11px] font-semibold">
+              <span className="rounded-full border border-[#D9826B]/30 bg-[#FBE9E3] px-1.5 py-0.2 text-[11px] font-semibold text-[#8F3F2B]">
                 {pendingCount} syncing
               </span>
+            ) : otherTerminalPendingCount > 0 ? (
+              <span className="rounded-full border border-amber-300 bg-amber-50 px-1.5 py-0.2 text-[11px] font-semibold text-amber-800">
+                {otherTerminalPendingCount} other queued
+              </span>
             ) : (
-              <span className="text-[#226048] text-[11px] font-semibold">Synced</span>
+              <>
+                <span aria-hidden="true" className="text-[#4C9F80]/70">
+                  ·
+                </span>
+                <span>Synced</span>
+              </>
             )}
           </button>
         )}

@@ -14,13 +14,14 @@ const ADAPTER_DEFINITIONS = {
     sqliteTable: "facilities",
     supabaseTable: "facilities",
     snapshotKey: STORAGE_KEYS.FACILITIES,
-    columns: ["id", "facility_name", "facility_code", "facility_type", "status", "data_json"],
+    columns: ["id", "facility_name", "facility_code", "facility_type", "status", "connectivity_mode", "data_json"],
     toRow: (record) => [
       record.id,
       record.facility_name ?? null,
       record.facility_code ?? null,
       record.facility_type ?? null,
       record.status ?? "ACTIVE",
+      record.connectivity_mode ?? "ONLINE_SYSTEM",
       JSON.stringify(record),
     ],
   },
@@ -29,7 +30,7 @@ const ADAPTER_DEFINITIONS = {
     sqliteTable: "medicines",
     supabaseTable: "medicines",
     snapshotKey: STORAGE_KEYS.MEDICINES,
-    columns: ["id", "generic_name", "dosage", "unit_of_measure", "categories_json", "data_json"],
+    columns: ["id", "generic_name", "dosage", "unit_of_measure", "categories_json", "data_json", "updated_at"],
     toRow: (record) => [
       record.id,
       record.generic_name ?? null,
@@ -37,6 +38,7 @@ const ADAPTER_DEFINITIONS = {
       record.unit_of_measure ?? null,
       JSON.stringify(record.categories || []),
       JSON.stringify(record),
+      record.updated_at || nowIso(),
     ],
   },
 
@@ -58,10 +60,14 @@ const ADAPTER_DEFINITIONS = {
       "intake_type",
       "return_reason",
       "status",
+      "disposed_quantity",
       "brand_name",
       "supplier_name",
       "supplier_address",
       "supplier_contact",
+      "disposed_at",
+      "disposal_method",
+      "disposed_by",
       "data_json",
       "updated_at",
     ],
@@ -79,10 +85,14 @@ const ADAPTER_DEFINITIONS = {
       record.intake_type || "PROCUREMENT",
       record.return_reason || null,
       record.status || "ACTIVE",
+      record.disposed_quantity ?? 0,
       record.brand_name || null,
       record.supplier_name || null,
       record.supplier_address || null,
       record.supplier_contact || null,
+      record.disposed_at || null,
+      record.disposal_method || null,
+      record.disposed_by || null,
       JSON.stringify(record),
       record.updated_at || nowIso(),
     ],
@@ -107,13 +117,30 @@ const ADAPTER_DEFINITIONS = {
     sqliteTable: "patients",
     supabaseTable: "patients",
     snapshotKey: STORAGE_KEYS.PATIENTS,
-    columns: ["id", "facility_id", "first_name", "last_name", "philhealth_id", "data_json"],
+    columns: [
+      "id",
+      "facility_id",
+      "first_name",
+      "last_name",
+      "philhealth_id",
+      "patient_code",
+      "date_of_birth",
+      "gender",
+      "patient_category",
+      "patient_category_other",
+      "data_json",
+    ],
     toRow: (record) => [
       record.id,
       record.facility_id ?? null,
       record.first_name ?? null,
       record.last_name ?? null,
-      record.philhealth_id || record.patient_code || "",
+      record.philhealth_id || null,
+      record.patient_code || null,
+      record.date_of_birth || null,
+      record.gender || null,
+      record.patient_category || null,
+      record.patient_category_other || null,
       JSON.stringify(record),
     ],
   },
@@ -122,14 +149,30 @@ const ADAPTER_DEFINITIONS = {
     sqliteTable: "dispensing_records",
     supabaseTable: "medicine_dispensing",
     snapshotKey: STORAGE_KEYS.DISPENSING,
-    columns: ["id", "facility_id", "patient_id", "dispensed_by", "data_json", "created_at", "is_synced"],
+    columns: [
+      "id",
+      "dispensing_transaction_id",
+      "facility_id",
+      "patient_id",
+      "medicine_id",
+      "quantity",
+      "dispensed_by",
+      "data_json",
+      "created_at",
+      "updated_at",
+      "is_synced",
+    ],
     toRow: (record) => [
       record.id,
+      record.dispensing_transaction_id ?? null,
       record.facility_id ?? null,
       record.patient_id ?? null,
+      record.medicine_id ?? null,
+      record.quantity ?? 0,
       record.dispensed_by ?? null,
       JSON.stringify(record),
       record.dispense_date || record.created_at || nowIso(),
+      record.updated_at || record.dispense_date || record.created_at || nowIso(),
       record.is_synced ?? 1,
     ],
   },
@@ -387,7 +430,14 @@ export function hydrateSqliteRow(row) {
       const parsed = JSON.parse(row.data_json);
       if (parsed && typeof parsed === "object") {
         const { data_json: _ignored, ...restColumns } = row;
-        return { ...parsed, ...restColumns, ...parsed };
+        // Typed SQLite columns are authoritative (they may be updated without rewriting data_json).
+        // Null columns fall back to data_json so adapters that omit a column don't erase real values.
+        const merged = { ...parsed };
+        for (const [key, value] of Object.entries(restColumns)) {
+          if (value !== null && value !== undefined) merged[key] = value;
+          else if (!(key in merged)) merged[key] = value;
+        }
+        return merged;
       }
     } catch {
       // Fall through to raw row if JSON parsing fails
@@ -414,7 +464,7 @@ export async function upsertSqliteRecord(db, tableName, record) {
 /**
  * Executes a chunked multi-row INSERT OR REPLACE in SQLite using the table's repository adapter.
  */
-export async function batchUpsertSqliteRecords(db, tableName, records, chunkSize = 50) {
+export async function batchUpsertSqliteRecords(db, tableName, records, chunkSize = null) {
   if (!db || !Array.isArray(records) || records.length === 0) return false;
   const adapter = getRepositoryAdapter(tableName);
   if (!adapter) return false;

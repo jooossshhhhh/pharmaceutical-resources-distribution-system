@@ -30,12 +30,8 @@ import {
   getDailyDispensingTransactions,
   formatReportDate,
 } from "@shared/utils/reportUtils";
-import {
-  exportDailyRisExcel,
-  exportMonthlyInventoryExcel,
-  processMonthlyInventoryData,
-} from "@shared/utils/reportExportUtils";
-import { exportDetailedInventoryExcel } from "@shared/utils/inventoryDetailedExportUtils";
+import { processMonthlyInventoryData } from "@shared/utils/reportInventoryMath";
+import { isChoFacility } from "@shared/utils/facilityUtils";
 
 const enrichInventoryRows = (rawInventory = [], medicinesList = []) => {
   const map = new Map((medicinesList || []).map((m) => [String(m.id), m]));
@@ -53,6 +49,62 @@ const enrichInventoryRows = (rawInventory = [], medicinesList = []) => {
         unit_cost: unitCost,
       },
       unit_cost: unitCost,
+    };
+  });
+};
+
+const enrichDispensingRowsWithCost = (
+  rawDispensing = [],
+  inventoryList = [],
+  medicinesMap = new Map()
+) => {
+  const invById = new Map();
+  const invByBatch = new Map();
+  const invByMedWithCost = new Map();
+
+  for (const inv of inventoryList || []) {
+    if (inv?.id) invById.set(String(inv.id), inv);
+    const batchKey = (inv?.batch_number || "").trim().toUpperCase();
+    if (batchKey && !invByBatch.has(batchKey)) invByBatch.set(batchKey, inv);
+    if (inv?.medicine_id && Number(inv.unit_cost) > 0 && !invByMedWithCost.has(String(inv.medicine_id))) {
+      invByMedWithCost.set(String(inv.medicine_id), inv);
+    }
+  }
+
+  return (rawDispensing || []).map((r) => {
+    const med =
+      r.medicine ||
+      (r.medicine_id ? medicinesMap.get(String(r.medicine_id)) : null) ||
+      {};
+    const batchKey = (r.batch_number || "").trim().toUpperCase();
+    const invMatch =
+      (r.inventory_id ? invById.get(String(r.inventory_id)) : null) ||
+      (batchKey ? invByBatch.get(batchKey) : null) ||
+      (r.medicine_id ? invByMedWithCost.get(String(r.medicine_id)) : null);
+
+    const resolvedCost =
+      Number(r.unit_cost_at_dispense) > 0
+        ? Number(r.unit_cost_at_dispense)
+        : Number(r.batch?.unit_cost) > 0
+        ? Number(r.batch.unit_cost)
+        : Number(invMatch?.unit_cost) > 0
+        ? Number(invMatch.unit_cost)
+        : Number(r.unit_cost) > 0
+        ? Number(r.unit_cost)
+        : Number(med.unit_cost ?? 0);
+
+    return {
+      ...r,
+      unit_cost_at_dispense: resolvedCost,
+      unit_cost: resolvedCost,
+      medicine: {
+        ...med,
+        generic_name: med.generic_name || r.generic_name || invMatch?.medicine?.generic_name || "",
+        brand_name: med.brand_name || r.brand_name || invMatch?.brand_name || invMatch?.medicine?.brand_name || "",
+        dosage: med.dosage || r.dosage || invMatch?.dosage || invMatch?.medicine?.dosage || "",
+        unit_of_measure: med.unit_of_measure || r.unit_of_measure || invMatch?.unit_of_measure || invMatch?.medicine?.unit_of_measure || "",
+        unit_cost: resolvedCost,
+      },
     };
   });
 };
@@ -172,7 +224,11 @@ export default function ChoReportModule() {
     return enrichInventoryRows(rawInv, meds);
   });
   const [stockReturnsRows, setStockReturnsRows] = useState(() => getSnapshot(STORAGE_KEYS.STOCK_RETURNS, []));
-  const [selectedFacilityId, setSelectedFacilityId] = useState("ALL");
+  const [selectedFacilityId, setSelectedFacilityId] = useState(() => {
+    const initialFacilities = getSnapshot(STORAGE_KEYS.FACILITIES, []);
+    const initialCho = (initialFacilities || []).find((f) => isChoFacility(f));
+    return initialCho?.id || "";
+  });
   const [selectedDate, setSelectedDate] = useState(() => new Date());
   const [reportScope, setReportScope] = useState("daily"); // 'daily' | 'monthly'
   const [selectedPeriod, setSelectedPeriod] = useState(() => ({
@@ -189,9 +245,11 @@ export default function ChoReportModule() {
     (selectedPeriod.year === currentYear && selectedPeriod.month > currentMonth);
 
   useEffect(() => {
-    if (isFuturePeriod) {
+    if (!isFuturePeriod) return undefined;
+    const timer = setTimeout(() => {
       setSelectedPeriod({ year: currentYear, month: currentMonth });
-    }
+    }, 0);
+    return () => clearTimeout(timer);
   }, [isFuturePeriod, currentYear, currentMonth]);
   const [selectedProgramFilter, setSelectedProgramFilter] = useState(null);
   const [isLoading, setIsLoading] = useState(false);
@@ -302,43 +360,9 @@ export default function ChoReportModule() {
           }
 
           if (dispensingRes.status === "fulfilled" && Array.isArray(dispensingRes.value)) {
-            const enrichedDispensing = dispensingRes.value.map((r) => {
-              const med =
-                r.medicine ||
-                (r.medicine_id ? medicinesMap.get(String(r.medicine_id)) : null) ||
-                {};
-
-              const invMatch =
-                (r.inventory_id ? fetchedInventory.find((inv) => String(inv.id) === String(r.inventory_id)) : null) ||
-                (r.batch_number ? fetchedInventory.find((inv) => (inv.batch_number || "").trim().toUpperCase() === (r.batch_number || "").trim().toUpperCase()) : null) ||
-                (r.medicine_id ? fetchedInventory.find((inv) => String(inv.medicine_id) === String(r.medicine_id) && Number(inv.unit_cost) > 0) : null);
-
-              const resolvedCost =
-                Number(r.unit_cost_at_dispense) > 0
-                  ? Number(r.unit_cost_at_dispense)
-                  : Number(r.batch?.unit_cost) > 0
-                  ? Number(r.batch.unit_cost)
-                  : Number(invMatch?.unit_cost) > 0
-                  ? Number(invMatch.unit_cost)
-                  : Number(r.unit_cost) > 0
-                  ? Number(r.unit_cost)
-                  : Number(med.unit_cost ?? 0);
-
-              return {
-                ...r,
-                unit_cost_at_dispense: resolvedCost,
-                unit_cost: resolvedCost,
-                medicine: {
-                  ...med,
-                  generic_name: med.generic_name || r.generic_name || invMatch?.medicine?.generic_name || "",
-                  brand_name: med.brand_name || r.brand_name || invMatch?.brand_name || invMatch?.medicine?.brand_name || "",
-                  dosage: med.dosage || r.dosage || invMatch?.dosage || invMatch?.medicine?.dosage || "",
-                  unit_of_measure: med.unit_of_measure || r.unit_of_measure || invMatch?.unit_of_measure || invMatch?.medicine?.unit_of_measure || "",
-                  unit_cost: resolvedCost,
-                },
-              };
-            });
-            setDispensingRows(enrichedDispensing);
+            setDispensingRows(
+              enrichDispensingRowsWithCost(dispensingRes.value, fetchedInventory, medicinesMap)
+            );
           }
 
           try {
@@ -384,10 +408,13 @@ export default function ChoReportModule() {
 
     // 2. Smoothly fetch fresh data in background from server/SQLite
     try {
-      const [progDataRes, requestsDataRes] = await Promise.allSettled([
-        fetchOtherPrograms(),
-        getRequestsData(),
-      ]);
+      const [progDataRes, requestsDataRes, dispensingDataRes, stockReturnsDataRes] =
+        await Promise.allSettled([
+          fetchOtherPrograms(),
+          getRequestsData(),
+          getDispensingHistory(),
+          fetchStockReturns(),
+        ]);
 
       let freshInventory = latestSnapshotInv;
       if (requestsDataRes.status === "fulfilled" && requestsDataRes.value) {
@@ -435,6 +462,16 @@ export default function ChoReportModule() {
         }
       }
 
+      if (dispensingDataRes.status === "fulfilled" && Array.isArray(dispensingDataRes.value)) {
+        setDispensingRows(
+          enrichDispensingRowsWithCost(dispensingDataRes.value, freshInventory, medicinesMap)
+        );
+      }
+
+      if (stockReturnsDataRes.status === "fulfilled" && Array.isArray(stockReturnsDataRes.value)) {
+        setStockReturnsRows(stockReturnsDataRes.value);
+      }
+
       if (progDataRes.status === "fulfilled" && Array.isArray(progDataRes.value)) {
         const enrichedFresh = enrichOtherProgramsRows(progDataRes.value, freshInventory, medicinesMap);
         setOtherProgramsRows(enrichedFresh);
@@ -457,7 +494,7 @@ export default function ChoReportModule() {
     return () => clearTimeout(timer);
   }, [isViewActive, refreshOtherProgramsAndInventory]);
 
-  // Sync when switching to monthly tab or changing month/year period
+  // Sync when switching to monthly tab (period filter selection stays local in-memory)
   useEffect(() => {
     let timer;
     if (reportScope === "monthly") {
@@ -466,15 +503,11 @@ export default function ChoReportModule() {
       }, 0);
     }
     return () => clearTimeout(timer);
-  }, [reportScope, selectedPeriod.year, selectedPeriod.month, refreshOtherProgramsAndInventory]);
+  }, [reportScope, refreshOtherProgramsAndInventory]);
 
   // Listen to program completion/cancellation events and window focus
   useEffect(() => {
-    const handleProgramChange = () => {
-      refreshOtherProgramsAndInventory();
-    };
-
-    const handleInventoryChange = () => {
+    const handleDataChange = () => {
       refreshOtherProgramsAndInventory();
     };
 
@@ -484,31 +517,52 @@ export default function ChoReportModule() {
       }
     };
 
-    window.addEventListener("prds:other-programs-changed", handleProgramChange);
-    window.addEventListener("prds:inventory-changed", handleInventoryChange);
+    window.addEventListener("prds:other-programs-changed", handleDataChange);
+    window.addEventListener("prds:inventory-changed", handleDataChange);
+    window.addEventListener("prds:dispensing-changed", handleDataChange);
+    window.addEventListener("prds:stock-returns-changed", handleDataChange);
+    window.addEventListener("prds:medicines-changed", handleDataChange);
+    window.addEventListener("prds:facilities-changed", handleDataChange);
+    window.addEventListener("prds:requests-changed", handleDataChange);
     window.addEventListener("focus", handleWindowFocus);
 
     return () => {
-      window.removeEventListener("prds:other-programs-changed", handleProgramChange);
-      window.removeEventListener("prds:inventory-changed", handleInventoryChange);
+      window.removeEventListener("prds:other-programs-changed", handleDataChange);
+      window.removeEventListener("prds:inventory-changed", handleDataChange);
+      window.removeEventListener("prds:dispensing-changed", handleDataChange);
+      window.removeEventListener("prds:stock-returns-changed", handleDataChange);
+      window.removeEventListener("prds:medicines-changed", handleDataChange);
+      window.removeEventListener("prds:facilities-changed", handleDataChange);
+      window.removeEventListener("prds:requests-changed", handleDataChange);
       window.removeEventListener("focus", handleWindowFocus);
     };
   }, [refreshOtherProgramsAndInventory, reportScope]);
 
-  // Determine if selected facility is CHO
+  // Determine CHO facility and resolve default active facility to CHO
   const choFacility = useMemo(() => {
-    return facilities.find((f) => f.facility_type === "CHO") || null;
+    return facilities.find((f) => isChoFacility(f)) || null;
   }, [facilities]);
 
+  const activeFacilityId = useMemo(() => {
+    if (
+      selectedFacilityId &&
+      selectedFacilityId !== "ALL" &&
+      facilities.some((f) => String(f.id) === String(selectedFacilityId))
+    ) {
+      return selectedFacilityId;
+    }
+    return choFacility?.id || facilities[0]?.id || "";
+  }, [selectedFacilityId, facilities, choFacility]);
+
   const isChoSelected = useMemo(() => {
-    if (selectedFacilityId === "ALL") return false;
-    return choFacility && choFacility.id === selectedFacilityId;
-  }, [choFacility, selectedFacilityId]);
+    if (!choFacility) return true;
+    return String(choFacility.id) === String(activeFacilityId);
+  }, [choFacility, activeFacilityId]);
 
   // Filter rows based on facility dropdown selection
   const selectedFacility = useMemo(() => {
-    return facilities.find((f) => String(f.id) === String(selectedFacilityId));
-  }, [facilities, selectedFacilityId]);
+    return facilities.find((f) => String(f.id) === String(activeFacilityId));
+  }, [facilities, activeFacilityId]);
 
   const headerFacilityName = useMemo(() => {
     if (reportScope === "monthly") {
@@ -517,63 +571,68 @@ export default function ChoReportModule() {
     if (selectedFacility) {
       return selectedFacility.facility_name;
     }
-    return "Vicente Mendiola Center for Health (City Health Office)";
+    return "City Health Office - City of Naga";
   }, [selectedFacility, reportScope]);
 
   const filteredDispensing = useMemo(() => {
-    if (selectedFacilityId === "ALL") return dispensingRows;
+    if (!activeFacilityId) return dispensingRows;
     return dispensingRows.filter((r) => {
       const facId = String(r.facility_id || r.facility?.id || "");
-      return facId === String(selectedFacilityId);
+      if (isChoSelected && !facId) return true;
+      return facId === String(activeFacilityId);
     });
-  }, [dispensingRows, selectedFacilityId]);
+  }, [dispensingRows, activeFacilityId, isChoSelected]);
 
   const filteredRequests = useMemo(() => {
-    if (selectedFacilityId === "ALL" || isChoSelected) {
+    if (isChoSelected) {
       // CHO oversees all completed barangay distribution
       return requestRows;
     }
-    return requestRows.filter((r) => {
-      const facId = String(r.facility_id || r.facility?.id || "");
-      return facId === String(selectedFacilityId);
-    });
-  }, [requestRows, selectedFacilityId, isChoSelected]);
+    return [];
+  }, [requestRows, isChoSelected]);
 
   const filteredInventory = useMemo(() => {
-    if (selectedFacilityId === "ALL") return inventoryRows;
+    if (!activeFacilityId) return inventoryRows;
     return inventoryRows.filter((r) => {
       const facId = String(r.facility_id || r.facility?.id || "");
-      return facId === String(selectedFacilityId);
+      return facId === String(activeFacilityId);
     });
-  }, [inventoryRows, selectedFacilityId]);
+  }, [inventoryRows, activeFacilityId]);
+
+  // Only count completed requisitions as CHO issuance outflows when CHO is selected.
+  // Filtering to a specific Barangay Health Center shows only that center's walk-in dispensing.
+  const outflowRequestRows = useMemo(
+    () => (isChoSelected ? filteredRequests : []),
+    [isChoSelected, filteredRequests]
+  );
 
   // Calculations
   const kpis = useMemo(() => {
     return calculateReportKpis({
       dispensingRows: filteredDispensing,
-      requestRows: filteredRequests,
+      requestRows: outflowRequestRows,
       inventoryRows: filteredInventory,
       selectedDate,
     });
-  }, [filteredDispensing, filteredRequests, filteredInventory, selectedDate]);
+  }, [filteredDispensing, outflowRequestRows, filteredInventory, selectedDate]);
 
   const topMedicines = useMemo(() => {
     return aggregateTopMedicines({
       dispensingRows: filteredDispensing,
-      requestRows: filteredRequests,
+      requestRows: outflowRequestRows,
       inventoryRows: filteredInventory,
       selectedDate,
       limit: 5,
     });
-  }, [filteredDispensing, filteredRequests, filteredInventory, selectedDate]);
+  }, [filteredDispensing, outflowRequestRows, filteredInventory, selectedDate]);
 
   const facilityDistribution = useMemo(() => {
     return aggregateFacilityDistribution({
       dispensingRows: filteredDispensing,
-      requestRows: filteredRequests,
+      requestRows: outflowRequestRows,
       selectedDate,
     });
-  }, [filteredDispensing, filteredRequests, selectedDate]);
+  }, [filteredDispensing, outflowRequestRows, selectedDate]);
 
   const formattedSelectedDate = useMemo(() => {
     return formatReportDate(selectedDate);
@@ -582,20 +641,20 @@ export default function ChoReportModule() {
   const hourlyFlow = useMemo(() => {
     return aggregateHourlyDispensingFlow({
       dispensingRows: filteredDispensing,
-      requestRows: filteredRequests,
+      requestRows: outflowRequestRows,
       inventoryRows: filteredInventory,
       selectedDate,
     });
-  }, [filteredDispensing, filteredRequests, filteredInventory, selectedDate]);
+  }, [filteredDispensing, outflowRequestRows, filteredInventory, selectedDate]);
 
   const dailyTransactions = useMemo(() => {
     return getDailyDispensingTransactions({
       dispensingRows: filteredDispensing,
-      requestRows: filteredRequests,
+      requestRows: outflowRequestRows,
       inventoryRows: filteredInventory,
       selectedDate,
     });
-  }, [filteredDispensing, filteredRequests, filteredInventory, selectedDate]);
+  }, [filteredDispensing, outflowRequestRows, filteredInventory, selectedDate]);
 
   // For Monthly Inventory Reconciliation, the statutory ledger represents the
   // City Health Office (CHO) central warehouse stock (Sole Source of Truth).
@@ -638,7 +697,8 @@ export default function ChoReportModule() {
 
     const targetMonthPrefix = `${selectedPeriod.year}-${String(selectedPeriod.month).padStart(2, "0")}`;
     const activeProgs = (otherProgramsRows || []).filter((p) => {
-      if (p.status === "CANCELLED") return false;
+      const st = String(p.status || "").toUpperCase();
+      if (st === "CANCELLED" || st === "UPCOMING") return false;
       const pDate = p.program_date || p.completed_at || p.created_at || "";
       return String(pDate).startsWith(targetMonthPrefix);
     });
@@ -693,12 +753,16 @@ export default function ChoReportModule() {
   const handleExportRis = async () => {
     setIsExporting(true);
     try {
+      const { exportDailyRisExcel } = await import("@shared/utils/reportExportUtils");
       await exportDailyRisExcel({
         dispensingRows: filteredDispensing,
-        requestRows: filteredRequests,
+        requestRows: isChoSelected ? filteredRequests : [],
         selectedDate,
-        facilityName: isChoSelected || selectedFacilityId === "ALL" ? "VICENTE MENDIOLA CENTER FOR HEALTH" : selectedFacility?.facility_name,
-        facilityId: isChoSelected ? choFacility?.id : (selectedFacilityId !== "ALL" ? selectedFacilityId : null),
+        facilityName: isChoSelected
+          ? "VICENTE MENDIOLA CENTER FOR HEALTH"
+          : selectedFacility?.facility_name,
+        facilityId: isChoSelected ? choFacility?.id : activeFacilityId || null,
+        isBhw: !isChoSelected,
       });
     } catch (err) {
       console.error("Export RIS failed:", err);
@@ -707,9 +771,63 @@ export default function ChoReportModule() {
     }
   };
 
+  const handleExportWalkInSlip = async () => {
+    setIsExporting(true);
+    try {
+      const { exportWalkInDispensingSlipExcel } = await import("@shared/utils/reportExportUtils");
+      await exportWalkInDispensingSlipExcel({
+        dispensingRows: filteredDispensing,
+        selectedDate,
+        facilityName: isChoSelected
+          ? "VICENTE MENDIOLA CENTER FOR HEALTH"
+          : selectedFacility?.facility_name,
+        facilityId: isChoSelected ? choFacility?.id : activeFacilityId || null,
+      });
+    } catch (err) {
+      console.error("Export Walk-in Dispensing Slip failed:", err);
+    } finally {
+      setIsExporting(false);
+    }
+  };
+
+  const handleExportBarangayRis = async () => {
+    setIsExporting(true);
+    try {
+      const { exportBarangayIssuanceSlipExcel } = await import("@shared/utils/reportExportUtils");
+      await exportBarangayIssuanceSlipExcel({
+        requestRows: filteredRequests,
+        selectedDate,
+      });
+    } catch (err) {
+      console.error("Export Barangay Issuance Slip failed:", err);
+    } finally {
+      setIsExporting(false);
+    }
+  };
+
+  const handleExportSingleRequestRis = async (tx) => {
+    setIsExporting(true);
+    try {
+      const { exportBarangayIssuanceSlipExcel } = await import("@shared/utils/reportExportUtils");
+      const reqId = tx?.requestId || String(tx?.id || "").replace(/^bhw-/, "");
+      const risNo = tx?.requestNumber || tx?.recipientSub || "";
+      await exportBarangayIssuanceSlipExcel({
+        requestRows: filteredRequests,
+        selectedDate,
+        risNo,
+        requestId: reqId || null,
+      });
+    } catch (err) {
+      console.error("Export Single Request RIS failed:", err);
+    } finally {
+      setIsExporting(false);
+    }
+  };
+
   const handleExportInventory = async () => {
     setIsExporting(true);
     try {
+      const { exportMonthlyInventoryExcel } = await import("@shared/utils/reportExportUtils");
       const latestSnapshotProgs = getSnapshot(STORAGE_KEYS.OTHER_PROGRAMS, []);
       const mergedProgs = [...otherProgramsRows];
       const existingProgIds = new Set(otherProgramsRows.map((p) => String(p.id)));
@@ -774,6 +892,7 @@ export default function ChoReportModule() {
         }
       });
 
+      const { exportDetailedInventoryExcel } = await import("@shared/utils/inventoryDetailedExportUtils");
       await exportDetailedInventoryExcel({
         inventoryRows: monthlyInventory,
         dispensingRows: choWarehouseDispensing,
@@ -803,7 +922,7 @@ export default function ChoReportModule() {
       {/* Top Header */}
       <ReportHeader
         facilities={facilities}
-        selectedFacilityId={selectedFacilityId}
+        selectedFacilityId={activeFacilityId}
         onSelectFacility={setSelectedFacilityId}
         selectedDate={selectedDate}
         reportScope={reportScope}
@@ -855,11 +974,17 @@ export default function ChoReportModule() {
             <TopMedicinesChart data={topMedicines} />
           </div>
 
-          {/* Today's Dispensing & Issuance Transaction Log Table */}
+          {/* Today's Separated Walk-in Dispensing & Barangay Requisition Issuance Log Tables */}
           <div>
             <DailyDispensingLogTable
               transactions={dailyTransactions}
               formattedDate={formattedSelectedDate}
+              showRequestsChannel={isChoSelected}
+              onExportWalkInSlip={isChoSelected ? handleExportWalkInSlip : null}
+              onExportBarangayRis={isChoSelected ? handleExportBarangayRis : null}
+              onExportBhwFacilityRis={!isChoSelected ? handleExportRis : null}
+              onExportSingleRequestRis={isChoSelected ? handleExportSingleRequestRis : null}
+              isExporting={isExporting}
             />
           </div>
         </>

@@ -23,14 +23,17 @@ import { FacilityCard, FacilityCardSkeleton } from "./components/FacilityCard";
 import { FacilityFormModal } from "./components/FacilityFormModal";
 import { FacilityToolbar } from "./components/FacilityToolbar";
 import { usePaginatedRows } from "../../hooks/usePaginatedRows";
+import { useDomainRefresh } from "../../hooks/useDomainRefresh";
+import { emitDomainChange, PRDS_DOMAINS } from "@shared/utils/dataRefreshBus";
 import PaginationControls from "../../components/PaginationControls";
 import { formatFacilityType, formatStatus } from "@shared/utils/facilityFormat";
 import {
   buildFacilityView,
   filterFacilities,
-  formatCurrency,
+  findDuplicateFacilities,
   formatDate,
   formatDateTime,
+  formatFacilitySaveError,
   formatNumber,
   getExpiryMeta,
   getHealthMeta,
@@ -47,6 +50,7 @@ const emptyForm = {
   facility_type: "HEALTH_CENTER",
   address: "",
   status: "ACTIVE",
+  connectivity_mode: "ONLINE_SYSTEM",
   latitude: null,
   longitude: null,
 };
@@ -85,6 +89,17 @@ export default function FacilitiesModule() {
       buildFacilityView(facility, { inventory, requests, patients, forecasts })
     );
   }, [facilities, forecasts, inventory, patients, requests]);
+
+  const duplicateCheck = useMemo(() => {
+    if (modalMode !== "form") {
+      return { hasDuplicate: false, matches: [], matchedByField: {}, duplicateMessage: "" };
+    }
+    return findDuplicateFacilities({
+      facilities,
+      formValues,
+      excludeId: editingFacility?.id || null,
+    });
+  }, [modalMode, facilities, formValues, editingFacility]);
 
   const filteredFacilities = useMemo(() => {
     return sortFacilities(
@@ -195,7 +210,7 @@ export default function FacilitiesModule() {
       ] = await Promise.all([
         supabase
           .from("facilities")
-          .select("id, facility_name, facility_code, facility_type, address, status, latitude, longitude")
+          .select("id, facility_name, facility_code, facility_type, address, status, connectivity_mode, latitude, longitude")
           .order("facility_name", { ascending: true }),
         supabase
           .from("inventory")
@@ -249,21 +264,32 @@ export default function FacilitiesModule() {
         setFacilities(facilitiesResult.data);
         saveSnapshot(STORAGE_KEYS.FACILITIES, facilitiesResult.data);
       }
+      // Note: inventoryResult, requestsResult, patientsResult, and forecastsResult here are
+      // lightweight column-stripped projections used only for facility summary metrics; do not
+      // overwrite canonical cross-module snapshots unless a snapshot has not been seeded yet.
       if (inventoryResult.data) {
         setInventory(inventoryResult.data);
-        saveSnapshot(STORAGE_KEYS.INVENTORY, inventoryResult.data);
+        if (getSnapshot(STORAGE_KEYS.INVENTORY, []).length === 0) {
+          saveSnapshot(STORAGE_KEYS.INVENTORY, inventoryResult.data);
+        }
       }
       if (requestsResult.data) {
         setRequests(requestsResult.data);
-        saveSnapshot(STORAGE_KEYS.REQUESTS, requestsResult.data);
+        if (getSnapshot(STORAGE_KEYS.REQUESTS, []).length === 0) {
+          saveSnapshot(STORAGE_KEYS.REQUESTS, requestsResult.data);
+        }
       }
       if (patientsResult.data) {
         setPatients(patientsResult.data);
-        saveSnapshot(STORAGE_KEYS.PATIENTS, patientsResult.data);
+        if (getSnapshot(STORAGE_KEYS.PATIENTS, []).length === 0) {
+          saveSnapshot(STORAGE_KEYS.PATIENTS, patientsResult.data);
+        }
       }
       if (forecastsResult.data) {
         setForecasts(forecastsResult.data);
-        saveSnapshot(STORAGE_KEYS.FORECASTING, forecastsResult.data);
+        if (getSnapshot(STORAGE_KEYS.FORECASTING, []).length === 0) {
+          saveSnapshot(STORAGE_KEYS.FORECASTING, forecastsResult.data);
+        }
       }
       setRefreshError("");
     } catch (err) {
@@ -284,6 +310,11 @@ export default function FacilitiesModule() {
     return () => window.clearTimeout(timerId);
   }, [isOnline, loadFacilities]);
 
+  useDomainRefresh(
+    [PRDS_DOMAINS.FACILITIES, PRDS_DOMAINS.INVENTORY, PRDS_DOMAINS.REQUESTS],
+    loadFacilities
+  );
+
   const openCreateModal = () => {
     setEditingFacility(null);
     setFormValues(emptyForm);
@@ -300,6 +331,7 @@ export default function FacilitiesModule() {
       facility_type: facility.facility_type,
       address: facility.address,
       status: facility.status,
+      connectivity_mode: facility.connectivity_mode || "ONLINE_SYSTEM",
       latitude: facility.latitude,
       longitude: facility.longitude,
     });
@@ -334,6 +366,7 @@ export default function FacilitiesModule() {
 
   const handleFieldChange = (event) => {
     const { name, value } = event.target;
+    setFacilityError("");
     setFormValues((currentValues) => ({
       ...currentValues,
       [name]: name === "facility_code" ? value.toUpperCase() : value,
@@ -341,6 +374,7 @@ export default function FacilitiesModule() {
   };
 
   const handlePinChange = (pin) => {
+    setFacilityError("");
     if (pin === null) {
       setFormValues((currentValues) => ({
         ...currentValues,
@@ -399,6 +433,24 @@ export default function FacilitiesModule() {
       return;
     }
 
+    const cachedFacilities = getSnapshot(STORAGE_KEYS.FACILITIES, []);
+    const mergedKnownFacilities = Array.from(
+      new Map(
+        [...facilities, ...(Array.isArray(cachedFacilities) ? cachedFacilities : [])].map(
+          (item) => [item.id || `${item.facility_code}:${item.facility_name}`, item]
+        )
+      ).values()
+    );
+    const localDuplicateCheck = findDuplicateFacilities({
+      facilities: mergedKnownFacilities,
+      formValues,
+      excludeId: editingFacility?.id || null,
+    });
+    if (localDuplicateCheck.hasDuplicate) {
+      setFacilityError(localDuplicateCheck.duplicateMessage);
+      return;
+    }
+
     setIsSaving(true);
     setFacilityError("");
 
@@ -408,6 +460,10 @@ export default function FacilitiesModule() {
       facility_type: formValues.facility_type,
       address: formValues.address.trim(),
       status: formValues.status,
+      connectivity_mode:
+        formValues.facility_type === "CHO"
+          ? "ONLINE_SYSTEM"
+          : formValues.connectivity_mode || "ONLINE_SYSTEM",
       latitude: formValues.latitude,
       longitude: formValues.longitude,
     };
@@ -429,6 +485,10 @@ export default function FacilitiesModule() {
         : [insertPayload, ...current];
       saveSnapshot(STORAGE_KEYS.FACILITIES, updated);
       setFacilities(updated);
+      emitDomainChange(PRDS_DOMAINS.FACILITIES, {
+        action: editingFacility ? "update" : "create",
+        source: "offline",
+      });
       setFacilityNotice("Facility saved on this device and queued to sync when online.");
       setIsSaving(false);
       finishSave();
@@ -445,10 +505,38 @@ export default function FacilitiesModule() {
     }
 
     try {
+      const { data: liveFacilities, error: liveCheckError } = await supabase
+        .from("facilities")
+        .select("id, facility_name, facility_code, address, latitude, longitude");
+
+      if (!liveCheckError && Array.isArray(liveFacilities)) {
+        const liveDuplicateCheck = findDuplicateFacilities({
+          facilities: liveFacilities,
+          formValues: payload,
+          excludeId: editingFacility?.id || null,
+        });
+        if (liveDuplicateCheck.hasDuplicate) {
+          setFacilityError(liveDuplicateCheck.duplicateMessage);
+          setIsSaving(false);
+          return;
+        }
+      }
+
       const request = editingFacility
         ? supabase.from("facilities").update(payload).eq("id", editingFacility.id)
         : supabase.from("facilities").insert(payload);
-      const { error } = await request;
+      let { error } = await request;
+
+      // Safe fallback if connectivity_mode column is not yet present on remote DB
+      if (error && error.message && error.message.toLowerCase().includes("connectivity_mode")) {
+        const { connectivity_mode: _connectivityMode, ...safePayload } = payload;
+        const retryRequest = editingFacility
+          ? supabase.from("facilities").update(safePayload).eq("id", editingFacility.id)
+          : supabase.from("facilities").insert(safePayload);
+        const retryRes = await retryRequest;
+        error = retryRes.error;
+      }
+
       if (error) {
         if (!isConnectivityError(error)) throw error;
         await queueOfflineChange();
@@ -458,8 +546,12 @@ export default function FacilitiesModule() {
       setIsSaving(false);
       finishSave();
       await loadFacilities();
+      emitDomainChange(PRDS_DOMAINS.FACILITIES, {
+        action: editingFacility ? "update" : "create",
+        source: "online",
+      });
     } catch (err) {
-      setFacilityError(err.message || "Could not save this facility.");
+      setFacilityError(formatFacilitySaveError(err));
       setIsSaving(false);
     }
   };
@@ -638,6 +730,7 @@ export default function FacilitiesModule() {
 
       {modalMode === "form" && (
         <FacilityFormModal
+          duplicateCheck={duplicateCheck}
           editingFacility={editingFacility}
           formValues={formValues}
           error={facilityError}

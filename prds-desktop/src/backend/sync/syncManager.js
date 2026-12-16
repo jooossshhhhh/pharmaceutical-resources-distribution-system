@@ -4,16 +4,16 @@
  * and flushes offline outbox mutations when internet connection is active.
  */
 
-import { supabase } from "../client/supabase";
-import { isCurrentNetworkOnline, setNetworkOnlineState, subscribeNetworkStatus } from "./networkStatus";
-import { compileDashboardSnapshot } from "@shared/utils/dashboardUtils";
+import { supabase } from "../client/supabase.js";
+import { isCurrentNetworkOnline, setNetworkOnlineState, subscribeNetworkStatus } from "./networkStatus.js";
+import { compileDashboardSnapshot } from "../../shared/utils/dashboardUtils.js";
 import {
   getCachedUserSession,
   getSnapshot,
   getSnapshotRevision,
   saveSnapshot,
   STORAGE_KEYS,
-} from "../database/snapshotStore";
+} from "../database/snapshotStore.js";
 import {
   batchDeleteByIds,
   clearDatasetSyncWatermark,
@@ -22,26 +22,35 @@ import {
   initSqliteSchema,
   isTauriEnvironment,
   setDatasetSyncWatermark,
-} from "../database/sqliteClient";
-import { batchUpsertSqliteRecords } from "../client/tableRepositoryAdapters";
+} from "../database/sqliteClient.js";
+import { batchUpsertSqliteRecords } from "../client/tableRepositoryAdapters.js";
 import {
   getFailedMutationCount,
   getPendingMutations,
+  getProtectedOutboxRecordIds,
   processOutboxQueue,
   retryFailedMutations,
-} from "./outboxQueue";
+} from "./outboxQueue.js";
 import { restoreSupabaseSessionIfAvailable } from "../services/auth/authSessionRestore.js";
 import {
   fetchAllRows,
   getSafeWatermarkWindow,
   getSnapshotFailureMessage,
   mergeSnapshotDelta,
-} from "./syncUtils";
+} from "./syncUtils.js";
+import {
+  isCommercialInventoryRow,
+  mergeRemoteInventoryMetadata,
+} from "../../shared/utils/inventoryUtils.js";
 
 let isSyncing = false;
+// False when the last ERROR was caused only by terminal FAILED outbox items or local
+// storage quota (nothing a background re-pull can fix); prevents a 30s full-sync loop.
+let lastSyncErrorRetryable = true;
 let syncStatus = "IDLE"; // "IDLE" | "SYNCING" | "SUCCESS" | "ERROR" | "OFFLINE"
 let syncErrorMessage = "";
-let lastSyncTime = localStorage.getItem(STORAGE_KEYS.LAST_SYNC_TIME) || null;
+let lastSyncTime =
+  typeof localStorage !== "undefined" ? localStorage.getItem(STORAGE_KEYS.LAST_SYNC_TIME) || null : null;
 const statusListeners = new Set();
 
 const unsupportedUpdatedAtTables = new Set([
@@ -52,10 +61,7 @@ export function clearUnsupportedUpdatedAtTables() {
   unsupportedUpdatedAtTables.clear();
 }
 
-const unsupportedOptionalTables = new Set([
-  "sync_tombstones",
-  "stock_deficit_audits",
-]);
+const unsupportedOptionalTables = new Set();
 
 export function clearUnsupportedOptionalTables() {
   unsupportedOptionalTables.clear();
@@ -87,6 +93,7 @@ export async function syncAllData({ retryFailed = false, forceFullSync = false }
 
   if (retryFailed || forceFullSync) {
     unsupportedUpdatedAtTables.clear();
+    unsupportedOptionalTables.clear();
   }
 
   const syncUserId = getCachedUserSession().user?.id;
@@ -107,27 +114,13 @@ export async function syncAllData({ retryFailed = false, forceFullSync = false }
   try {
     updateSyncStatus("SYNCING");
     let outboxError = "";
+    let outboxProcessingFailed = false;
+    lastSyncErrorRetryable = true;
 
-    // Proactively verify/refresh Supabase auth token before firing network queries
+    // Proactively verify/refresh Supabase auth token using the shared single-flight restorer
     if (isCurrentNetworkOnline()) {
       try {
-        let activeSession = null;
-        try {
-          const { data: sessionData } = await supabase.auth.getSession();
-          activeSession = sessionData?.session;
-        } catch {}
-
-        if (activeSession?.access_token) {
-          const expiresAt = activeSession.expires_at ? activeSession.expires_at * 1000 : 0;
-          // Refresh if expired or within 2 minutes of expiry
-          if (!expiresAt || expiresAt - Date.now() < 120000) {
-            const { data: refreshed } = await supabase.auth.refreshSession();
-            if (refreshed?.session) activeSession = refreshed.session;
-          }
-        } else {
-          // No active in-memory session (e.g. offline passcode login) - restore session using persisted tokens
-          activeSession = await restoreSupabaseSessionIfAvailable();
-        }
+        const activeSession = await restoreSupabaseSessionIfAvailable();
 
         // If no authenticated Supabase session is available, skip cloud pull to prevent unauthenticated anon queries
         if (!activeSession?.access_token) {
@@ -151,6 +144,7 @@ export async function syncAllData({ retryFailed = false, forceFullSync = false }
     } catch (err) {
       console.warn("Outbox processing error during sync:", err);
       outboxError = err?.message || "Unable to process queued changes.";
+      outboxProcessingFailed = true;
     }
 
     const failedMutationCount = await getFailedMutationCount();
@@ -163,6 +157,20 @@ export async function syncAllData({ retryFailed = false, forceFullSync = false }
         outboxError,
         `${pendingMutationCount} local change${pendingMutationCount === 1 ? " is" : "s are"} still waiting to sync.`,
       ].filter(Boolean).join(" ");
+      // Do not overwrite local operational caches or advance watermarks while local outbox writes remain pending.
+      const isOfflineAbort =
+        !isCurrentNetworkOnline() ||
+        outboxError.toLowerCase().includes("timeout") ||
+        outboxError.toLowerCase().includes("failed to fetch") ||
+        outboxError.toLowerCase().includes("network") ||
+        outboxError.toLowerCase().includes("offline");
+      if (isOfflineAbort) {
+        setNetworkOnlineState(false);
+        updateSyncStatus("OFFLINE");
+      } else {
+        updateSyncStatus("ERROR", outboxError);
+      }
+      return false;
     }
 
     // 2. Fetch fresh snapshots / deltas concurrently with generous timeout guards (25s)
@@ -362,16 +370,25 @@ export async function syncAllData({ retryFailed = false, forceFullSync = false }
         ? allWatermarks.reduce((min, cur) => (cur < min ? cur : min))
         : null;
 
-    const tombstonesPromise = minSafeWatermark
-      ? safeOptionalFetch(
-          "sync_tombstones",
-          () =>
-            supabase
-              .from("sync_tombstones")
-              .select("id, table_name, record_id, deleted_at")
-              .gt("deleted_at", minSafeWatermark)
-              .order("deleted_at", { ascending: true })
-        )
+    // Deleted Items Log (deleted_items_log)
+    // Tracks records erased on the central server so offline laptops remove their local copies
+    const deletedItemsPromise = minSafeWatermark
+      ? safeOptionalFetch("deleted_items_log", async () => {
+          // Paginate: >1,000 server deletions while offline would otherwise be silently truncated.
+          try {
+            const rows = await fetchAllRows(() =>
+              supabase
+                .from("deleted_items_log")
+                .select("id, table_name, record_id, deleted_at")
+                .gt("deleted_at", minSafeWatermark)
+                .order("deleted_at", { ascending: true })
+                .order("id", { ascending: true })
+            );
+            return { data: rows, error: null };
+          } catch (error) {
+            return { data: null, error };
+          }
+        })
       : Promise.resolve({ data: [], error: null });
 
     const deficitAuditsPromise = safeOptionalFetch(
@@ -401,7 +418,7 @@ export async function syncAllData({ retryFailed = false, forceFullSync = false }
       activityLogsRes,
       notificationsRes,
       deficitAuditsRes,
-      tombstonesRes,
+      deletedItemsRes,
     ] = await Promise.all([
       // Medicines
       safeFetchSingle(
@@ -457,7 +474,7 @@ export async function syncAllData({ retryFailed = false, forceFullSync = false }
         (wm) => {
           let q = supabase
             .from("facilities")
-            .select("id, facility_name, facility_code, facility_type, address, status, latitude, longitude");
+            .select("id, facility_name, facility_code, facility_type, address, status, connectivity_mode, latitude, longitude");
           if (wm) {
             q = q.gt("updated_at", wm);
           }
@@ -485,6 +502,10 @@ export async function syncAllData({ retryFailed = false, forceFullSync = false }
           intake_type,
           return_reason,
           status,
+          disposed_at,
+          disposal_method,
+          disposed_by,
+          disposed_quantity,
           medicine:medicines(id, generic_name, dosage, unit_of_measure),
           facility:facilities!inventory_facility_id_fkey(id, facility_name, facility_code)
         `;
@@ -509,95 +530,113 @@ export async function syncAllData({ retryFailed = false, forceFullSync = false }
           facility:facilities!inventory_facility_id_fkey(id, facility_name, facility_code)
         `;
 
-        let res = await safeFetchSingle(
-          "inventory",
-          (wm) => {
-            let q = supabase.from("inventory").select(fullInventorySelect);
-            if (wm) {
+        let wm = unsupportedUpdatedAtTables.has("inventory") ? null : inventoryWatermark;
+        const fetchInventoryPaged = async (selectCols, useWatermark) => {
+          const rows = await fetchAllRows(() => {
+            let q = supabase.from("inventory").select(selectCols);
+            if (useWatermark && wm) {
               q = q.gt("updated_at", wm);
             }
-            return q;
-          },
-          inventoryWatermark
-        );
+            return q.order("id", { ascending: false });
+          }, 1000);
+          return { data: rows || [], error: null, usedWatermark: useWatermark ? wm : null };
+        };
 
-        if (
-          res?.error &&
-          (res.error.code === "42703" ||
-            String(res.error.message || "").toLowerCase().includes("does not exist") ||
-            String(res.error.message || "").toLowerCase().includes("could not find the"))
-        ) {
-          res = await safeFetchSingle(
-            "inventory",
-            (wm) => {
-              let q = supabase.from("inventory").select(baseInventorySelect);
-              if (wm) {
-                q = q.gt("updated_at", wm);
-              }
-              return q;
-            },
-            inventoryWatermark
-          );
+        try {
+          return await fetchInventoryPaged(fullInventorySelect, true);
+        } catch (err) {
+          const msg = String(err?.message || "").toLowerCase();
+          if (
+            err?.code === "42703" ||
+            msg.includes("does not exist") ||
+            msg.includes("could not find the")
+          ) {
+            if (wm && msg.includes("updated_at")) {
+              unsupportedUpdatedAtTables.add("inventory");
+              wm = null;
+            }
+            try {
+              return await fetchInventoryPaged(baseInventorySelect, Boolean(wm));
+            } catch (fallbackErr) {
+              return { data: null, error: fallbackErr, usedWatermark: null };
+            }
+          }
+          return { data: null, error: err, usedWatermark: null };
         }
-
-        return res;
       })(),
-      // Facility Medicine Thresholds
+      // Facility Medicine Thresholds (paginated)
       safeFetchSingle(
         "facility_medicine_thresholds",
-        (wm) => {
-          let q = supabase
-            .from("facility_medicine_thresholds")
-            .select("id, facility_id, medicine_id, threshold, is_custom, updated_at");
-          if (wm) {
-            q = q.gt("updated_at", wm);
+        async (wm) => {
+          try {
+            const rows = await fetchAllRows(() => {
+              let q = supabase
+                .from("facility_medicine_thresholds")
+                .select("id, facility_id, medicine_id, threshold, is_custom, updated_at");
+              if (wm) q = q.gt("updated_at", wm);
+              return q.order("id", { ascending: true });
+            }, 1000);
+            return { data: rows || [], error: null };
+          } catch (error) {
+            return { data: null, error };
           }
-          return q;
         },
         thresholdsWatermark
       ),
-      // Patients
+      // Patients (paginated)
       safeFetchSingle(
         "patients",
-        (wm) => {
-          let q = supabase
-            .from("patients")
-            .select(`
-              id,
-              facility_id,
-              first_name,
-              middle_name,
-              last_name,
-              suffix, date_of_birth, gender,
-              contact_number,
-              address,
-              patient_code,
-              created_by,
-              created_at,
-              updated_at,
-              archived_at,
-              archived_by,
-              archive_reason,
-              facility:facilities!patients_facility_id_fkey(
-                id,
-                facility_name,
-                facility_code,
-                facility_type,
-                address
-              ),
-              registered_by:profiles!patients_created_by_fkey(
-                id,
-                first_name,
-                last_name,
-                role
-              )
-            `);
-          if (wm) {
-            q = q.gt("updated_at", wm);
+        async (wm) => {
+          try {
+            const rows = await fetchAllRows(() => {
+              let q = supabase
+                .from("patients")
+                .select(`
+                  id,
+                  facility_id,
+                  first_name,
+                  middle_name,
+                  last_name,
+                  suffix, date_of_birth, gender,
+                  contact_number,
+                  address,
+                  patient_code,
+                  patient_category,
+                  patient_category_other,
+                  created_by,
+                  created_at,
+                  updated_at,
+                  archived_at,
+                  archived_by,
+                  archive_reason,
+                  facility:facilities!patients_facility_id_fkey(
+                    id,
+                    facility_name,
+                    facility_code,
+                    facility_type,
+                    address
+                  ),
+                  registered_by:profiles!patients_created_by_fkey(
+                    id,
+                    first_name,
+                    last_name,
+                    role
+                  )
+                `);
+              if (wm) {
+                q = q.gt("updated_at", wm);
+              }
+              return q
+                .order("last_name", { ascending: true })
+                .order("id", { ascending: true });
+            }, 1000);
+            return { data: rows || [], error: null };
+          } catch (error) {
+            return { data: null, error };
           }
-          return q.order("last_name", { ascending: true });
         },
-        patientsWatermark
+        patientsWatermark,
+        120000
       ),
       // Requests
       fetchWithTimeout(
@@ -614,6 +653,12 @@ export async function syncAllData({ retryFailed = false, forceFullSync = false }
                   status,
                   request_date,
                   remarks,
+                  approved_by,
+                  approved_at,
+                  received_by,
+                  received_at,
+                  request_source,
+                  manual_requested_by,
                   facility:facilities(id, facility_name, facility_code),
                   items:medicine_request_items(
                     id,
@@ -628,7 +673,7 @@ export async function syncAllData({ retryFailed = false, forceFullSync = false }
               return q
                 .order("request_date", { ascending: false })
                 .order("id", { ascending: false });
-            }, 250);
+            }, 1000);
             return { data: rows || [], error: null, usedWatermark: wm };
           } catch (err) {
             if (
@@ -658,58 +703,81 @@ export async function syncAllData({ retryFailed = false, forceFullSync = false }
                   `)
                   .order("request_date", { ascending: false })
                   .order("id", { ascending: false });
-              const rows = await fetchAllRows(fallbackBuilder, 250);
+              const rows = await fetchAllRows(fallbackBuilder, 1000);
               return { data: rows || [], error: null, usedWatermark: null };
             }
             return { data: null, error: err, usedWatermark: null };
           }
         })(),
-        60000
+        120000
       ),
-      // Stock Returns
+      // Stock Returns (paginated)
       safeFetchSingle(
         "stock_returns",
-        (wm) => {
-          let q = supabase.from("stock_returns").select(`
-            id,
-            return_id,
-            facility_id,
-            source_inventory_id,
-            medicine_id,
-            medicine_name,
-            brand_name,
-            dosage,
-            unit_of_measure,
-            lot_no,
-            quantity,
-            unit_cost,
-            expiration_date,
-            reason,
-            status,
-            remarks,
-            submitted_by_id,
-            submitted_at,
-            confirmed_by_id,
-            confirmed_at,
-            created_at,
-            updated_at,
-            facility:facilities!stock_returns_facility_id_fkey(id, facility_name, facility_code),
-            medicine:medicines(id, generic_name, dosage, unit_of_measure)
-          `);
-          if (wm) {
-            q = q.gt("updated_at", wm);
+        async (wm) => {
+          try {
+            const rows = await fetchAllRows(() => {
+              let q = supabase.from("stock_returns").select(`
+                id,
+                return_id,
+                facility_id,
+                source_inventory_id,
+                medicine_id,
+                medicine_name,
+                brand_name,
+                dosage,
+                unit_of_measure,
+                lot_no,
+                quantity,
+                unit_cost,
+                expiration_date,
+                reason,
+                status,
+                remarks,
+                submitted_by_id,
+                submitted_at,
+                confirmed_by_id,
+                confirmed_at,
+                created_at,
+                updated_at,
+                facility:facilities!stock_returns_facility_id_fkey(id, facility_name, facility_code),
+                medicine:medicines(id, generic_name, dosage, unit_of_measure)
+              `);
+              if (wm) {
+                q = q.gt("updated_at", wm);
+              }
+              return q
+                .order("submitted_at", { ascending: false })
+                .order("created_at", { ascending: false })
+                .order("id", { ascending: false });
+            }, 1000);
+            return { data: rows || [], error: null };
+          } catch (error) {
+            return { data: null, error };
           }
-          return q
-            .order("submitted_at", { ascending: false })
-            .order("created_at", { ascending: false });
         },
-        stockReturnsWatermark
+        stockReturnsWatermark,
+        120000
       ),
-      // Dispensing Summary
+      // Dispensing Summary (paginated)
       fetchWithTimeout(
-        supabase
-          .from("monthly_dispensing_summary")
-          .select("facility_id, medicine_id, month, total_dispensed")
+        (async () => {
+          try {
+            const rows = await fetchAllRows(() =>
+              supabase
+                .from("monthly_dispensing_summary")
+                .select("facility_id, medicine_id, month, total_dispensed")
+                .order("month", { ascending: false })
+                .order("facility_id", { ascending: true })
+                .order("medicine_id", { ascending: true }),
+              1000
+            );
+            return { data: rows || [], error: null };
+          } catch (error) {
+            return { data: null, error };
+          }
+        })(),
+        60000
       ),
       // Recent Dispensing records
       fetchWithTimeout(
@@ -765,7 +833,7 @@ export async function syncAllData({ retryFailed = false, forceFullSync = false }
               return q
                 .order("dispense_date", { ascending: false })
                 .order("id", { ascending: false });
-            }, 250);
+            }, 1000);
             return { data: rows || [], error: null, usedWatermark: wm };
           } catch (err) {
             if (
@@ -820,13 +888,13 @@ export async function syncAllData({ retryFailed = false, forceFullSync = false }
                   `)
                   .order("dispense_date", { ascending: false })
                   .order("id", { ascending: false });
-              const rows = await fetchAllRows(fallbackBuilder, 250);
+              const rows = await fetchAllRows(fallbackBuilder, 1000);
               return { data: rows || [], error: null, usedWatermark: null };
             }
             return { data: null, error: err, usedWatermark: null };
           }
         })(),
-        60000
+        120000
       ),
       // Forecasting
       fetchWithTimeout(
@@ -836,14 +904,14 @@ export async function syncAllData({ retryFailed = false, forceFullSync = false }
             const rows = await fetchAllRows(() => {
               let q = supabase
                 .from("forecasting")
-                .select("id, predicted_quantity, forecast_month, facility_id");
+                .select("id, medicine_id, predicted_quantity, forecast_month, facility_id");
               if (wm) {
                 q = q.gt("updated_at", wm);
               }
               return q
                 .order("forecast_month", { ascending: false })
                 .order("id", { ascending: false });
-            }, 250);
+            }, 1000);
             return { data: rows || [], error: null, usedWatermark: wm };
           } catch (err) {
             if (
@@ -856,16 +924,16 @@ export async function syncAllData({ retryFailed = false, forceFullSync = false }
               const fallbackBuilder = () =>
                 supabase
                   .from("forecasting")
-                  .select("id, predicted_quantity, forecast_month, facility_id")
+                  .select("id, medicine_id, predicted_quantity, forecast_month, facility_id")
                   .order("forecast_month", { ascending: false })
                   .order("id", { ascending: false });
-              const rows = await fetchAllRows(fallbackBuilder, 250);
+              const rows = await fetchAllRows(fallbackBuilder, 1000);
               return { data: rows || [], error: null, usedWatermark: null };
             }
             return { data: null, error: err, usedWatermark: null };
           }
         })(),
-        60000
+        120000
       ),
       // Users / Profiles for User Management
       safeFetchSingle(
@@ -927,7 +995,7 @@ export async function syncAllData({ retryFailed = false, forceFullSync = false }
               return q
                 .order("created_at", { ascending: false })
                 .order("id", { ascending: false });
-            }, 250);
+            }, 1000);
             return { data: rows || [], error: null, usedWatermark: wm };
           } catch (err) {
             if (
@@ -959,13 +1027,13 @@ export async function syncAllData({ retryFailed = false, forceFullSync = false }
                   `)
                   .order("created_at", { ascending: false })
                   .order("id", { ascending: false });
-              const rows = await fetchAllRows(fallbackBuilder, 250);
+              const rows = await fetchAllRows(fallbackBuilder, 1000);
               return { data: rows || [], error: null, usedWatermark: null };
             }
             return { data: null, error: err, usedWatermark: null };
           }
         })(),
-        60000
+        120000
       ),
       // Notifications
       fetchWithTimeout(
@@ -973,18 +1041,23 @@ export async function syncAllData({ retryFailed = false, forceFullSync = false }
       ),
       // Stock Deficit Audits
       deficitAuditsPromise,
-      // Tombstones
-      tombstonesPromise,
+      // Deleted Items Log
+      deletedItemsPromise,
     ]);
 
-    const tombstonesByTable = new Map();
-    if (tombstonesRes?.data && Array.isArray(tombstonesRes.data)) {
-      for (const t of tombstonesRes.data) {
+    const protectedRecordIds = await getProtectedOutboxRecordIds(syncUserId);
+    const deletedItemsByTable = new Map();
+    if (deletedItemsRes?.data && Array.isArray(deletedItemsRes.data)) {
+      for (const t of deletedItemsRes.data) {
         if (!t.table_name || !t.record_id) continue;
-        if (!tombstonesByTable.has(t.table_name)) {
-          tombstonesByTable.set(t.table_name, new Set());
+        const recordIdStr = String(t.record_id);
+        // Scenario 3 protection: do not purge local records that still have
+        // unresolved PENDING or FAILED offline mutations in the outbox queue.
+        if (protectedRecordIds.has(recordIdStr)) continue;
+        if (!deletedItemsByTable.has(t.table_name)) {
+          deletedItemsByTable.set(t.table_name, new Set());
         }
-        tombstonesByTable.get(t.table_name).add(String(t.record_id));
+        deletedItemsByTable.get(t.table_name).add(recordIdStr);
       }
     }
 
@@ -1055,24 +1128,41 @@ export async function syncAllData({ retryFailed = false, forceFullSync = false }
       let dataToCache = res.data;
       if (watermark && res.usedWatermark !== null && res.usedWatermark !== undefined) {
         const existing = getSnapshot(key) || [];
-        const tombstones = Array.from(tombstonesByTable.get(tableName) || []);
-        dataToCache = mergeSnapshotDelta(existing, res.data, tombstones);
+        const deletedRecordIds = Array.from(deletedItemsByTable.get(tableName) || []);
+        dataToCache = mergeSnapshotDelta(existing, res.data, deletedRecordIds);
+      } else if (protectedRecordIds.size > 0 && Array.isArray(dataToCache)) {
+        const existing = getSnapshot(key) || [];
+        const incomingIds = new Set(dataToCache.map((r) => String(r?.id || "")));
+        const protectedMissing = existing.filter(
+          (r) => r?.id && protectedRecordIds.has(String(r.id)) && !incomingIds.has(String(r.id))
+        );
+        if (protectedMissing.length > 0) {
+          dataToCache = [...dataToCache, ...protectedMissing];
+          res.data = dataToCache;
+        }
       }
       if (tableName === "inventory") {
         // Strict architectural segregation: commercial inventory must ONLY contain Supplier procurement stock.
         // Field returns are stored exclusively in stock_returns and stock_return_items.
-        dataToCache = dataToCache.filter(
-          (item) =>
-            item?.intake_type !== "RETURN" &&
-            !item?.origin_facility_id &&
-            !(typeof item?.po_number === "string" && item.po_number.startsWith("RET-"))
-        );
+        dataToCache = dataToCache.filter(isCommercialInventoryRow);
         if (res) {
           res.data = dataToCache;
         }
       }
       cacheSnapshot(key, dataToCache, label);
     };
+
+    // Capture raw delta payloads & change flags BEFORE applyDeltaOrFullSnapshot mutates res.data.
+    const rawInventoryDelta = Array.isArray(inventoryRes?.data) ? inventoryRes.data : [];
+    const rawDispensingDelta = Array.isArray(dispensingRes?.data) ? dispensingRes.data : [];
+    const inventoryChanged =
+      rawInventoryDelta.length > 0 ||
+      (deletedItemsByTable.get("inventory")?.size || 0) > 0 ||
+      inventoryRes?.usedWatermark === null;
+    const patientsChanged =
+      (Array.isArray(patientsRes?.data) && patientsRes.data.length > 0) ||
+      (deletedItemsByTable.get("patients")?.size || 0) > 0 ||
+      patientsRes?.usedWatermark === null;
 
     applyDeltaOrFullSnapshot(STORAGE_KEYS.MEDICINES, medicinesRes, medicinesWatermark, "medicines", "Medicines");
     applyDeltaOrFullSnapshot(STORAGE_KEYS.OTHER_PROGRAMS, otherProgramsRes, otherProgramsWatermark, "other_programs", "Other Programs");
@@ -1092,14 +1182,19 @@ export async function syncAllData({ retryFailed = false, forceFullSync = false }
 
     // Cache precompiled dashboard snapshot for instant offline startup
     try {
+      const cachedProfile = getCachedUserSession()?.profile || null;
       const dashboardSnapshot = compileDashboardSnapshot({
         inventory: getSnapshot(STORAGE_KEYS.INVENTORY) || inventoryRes.data || [],
         facilities: getSnapshot(STORAGE_KEYS.FACILITIES) || facilitiesRes.data || [],
         patients: getSnapshot(STORAGE_KEYS.PATIENTS) || patientsRes.data || [],
         requests: getSnapshot(STORAGE_KEYS.REQUESTS) || requestsRes.data || [],
         dispensing: getSnapshot(STORAGE_KEYS.DISPENSING) || dispensingRes?.data || [],
+        dispensingSummary: getSnapshot(STORAGE_KEYS.DISPENSING_SUMMARY) || dispensingSummaryRes.data || [],
+        thresholds: getSnapshot(STORAGE_KEYS.THRESHOLDS) || thresholdsRes.data || [],
         forecasting: getSnapshot(STORAGE_KEYS.FORECASTING) || forecastRes.data || [],
         users: getSnapshot(STORAGE_KEYS.USERS) || usersRes?.data || [],
+        facilityId: cachedProfile?.facility_id || null,
+        role: cachedProfile?.role || null,
       });
       cacheSnapshot(STORAGE_KEYS.DASHBOARD, dashboardSnapshot, "Dashboard");
     } catch (dashSnapErr) {
@@ -1116,10 +1211,10 @@ export async function syncAllData({ retryFailed = false, forceFullSync = false }
         }
         const db = await getSqliteDb();
 
-        const purgeTombstones = async (tableName, altName = null) => {
+        const purgeDeletedRecords = async (tableName, altName = null) => {
           const ids = [
-            ...Array.from(tombstonesByTable.get(tableName) || []),
-            ...(altName ? Array.from(tombstonesByTable.get(altName) || []) : []),
+            ...Array.from(deletedItemsByTable.get(tableName) || []),
+            ...(altName ? Array.from(deletedItemsByTable.get(altName) || []) : []),
           ];
           if (ids.length > 0) {
             await batchDeleteByIds(db, tableName, ids);
@@ -1129,7 +1224,7 @@ export async function syncAllData({ retryFailed = false, forceFullSync = false }
         if (facilitiesRes.data) {
           if (!isCurrentSession()) return false;
           if (facilitiesWatermark && facilitiesRes.usedWatermark !== null) {
-            await purgeTombstones("facilities");
+            await purgeDeletedRecords("facilities");
           } else {
             await db.execute("DELETE FROM facilities");
           }
@@ -1141,7 +1236,7 @@ export async function syncAllData({ retryFailed = false, forceFullSync = false }
         if (medicinesRes.data) {
           if (!isCurrentSession()) return false;
           if (medicinesWatermark && medicinesRes.usedWatermark !== null) {
-            await purgeTombstones("medicines");
+            await purgeDeletedRecords("medicines");
           } else {
             await db.execute("DELETE FROM medicines");
           }
@@ -1171,52 +1266,35 @@ export async function syncAllData({ retryFailed = false, forceFullSync = false }
           }
 
           if (inventoryWatermark && inventoryRes.usedWatermark !== null) {
-            await purgeTombstones("inventory");
+            await purgeDeletedRecords("inventory");
+            // Delete any rows that turned non-commercial (e.g. RETURN) during incremental sync.
+            const nonCommercialIds = rawInventoryDelta
+              .filter((row) => row?.id && !isCommercialInventoryRow(row))
+              .map((row) => row.id);
+            if (nonCommercialIds.length > 0) {
+              await batchDeleteByIds(db, "inventory", nonCommercialIds);
+            }
           } else {
             await db.execute("DELETE FROM inventory");
           }
 
-          const rawInventory =
-            Array.isArray(inventoryRes?.data) && inventoryRes.usedWatermark === null
-              ? inventoryRes.data
-              : (getSnapshot(STORAGE_KEYS.INVENTORY) || inventoryRes?.data || []);
-          const inventorySourceData = rawInventory.filter(
-            (inv) =>
-              inv?.intake_type !== "RETURN" &&
-              !inv?.origin_facility_id &&
-              !(typeof inv?.po_number === "string" && inv.po_number.startsWith("RET-"))
-          );
+          // On incremental sync, only upsert the delta rows rather than rewriting the entire table.
+          const inventorySourceData = (
+            inventoryRes.usedWatermark === null ? inventoryRes.data : rawInventoryDelta
+          ).filter(isCommercialInventoryRow);
           if (inventorySourceData.length > 0) {
             const enrichedRecords = inventorySourceData.map((inv) => {
               const bKey = `${inv.facility_id || ""}:${inv.medicine_id || ""}:${(inv.batch_number || "").toUpperCase().trim()}`;
               const local = (inv.id && localMetaMap.get(inv.id)) || localMetaMap.get(bKey);
-
-              const poNumber = inv.po_number || local?.po_number || null;
-              const unitCost = inv.unit_cost ?? local?.unit_cost ?? null;
-              const originFacilityId = inv.origin_facility_id || local?.origin_facility_id || null;
-              const intakeType =
-                inv.intake_type ||
-                local?.intake_type ||
-                (poNumber && String(poNumber).startsWith("RET-") ? "RETURN" : "PROCUREMENT");
-              const returnReason = inv.return_reason || local?.return_reason || null;
-              const status = inv.status || local?.status || "ACTIVE";
-              const brandName = inv.brand_name || local?.brand_name || inv.medicine?.brand_name || null;
-              const supplierName = inv.supplier_name || local?.supplier_name || inv.supplier?.supplier_name || null;
-              const supplierAddress = inv.supplier_address || local?.supplier_address || inv.supplier?.address || null;
-              const supplierContact = inv.supplier_contact || local?.supplier_contact || inv.supplier?.contact_number || null;
-
               return {
                 ...inv,
-                brand_name: brandName,
-                supplier_name: supplierName,
-                supplier_address: supplierAddress,
-                supplier_contact: supplierContact,
-                po_number: poNumber,
-                unit_cost: unitCost,
-                origin_facility_id: originFacilityId,
-                intake_type: intakeType,
-                return_reason: returnReason,
-                status: status,
+                ...mergeRemoteInventoryMetadata(inv, local, {
+                  unitCostDefault: null,
+                  medicineBrandName: inv.medicine?.brand_name || null,
+                  supplierName: inv.supplier?.supplier_name || null,
+                  supplierAddress: inv.supplier?.address || null,
+                  supplierContact: inv.supplier?.contact_number || null,
+                }),
               };
             });
 
@@ -1227,7 +1305,7 @@ export async function syncAllData({ retryFailed = false, forceFullSync = false }
         if (thresholdsRes?.data) {
           if (!isCurrentSession()) return false;
           if (thresholdsWatermark && thresholdsRes.usedWatermark !== null) {
-            await purgeTombstones("facility_medicine_thresholds");
+            await purgeDeletedRecords("facility_medicine_thresholds");
           } else {
             await db.execute("DELETE FROM facility_medicine_thresholds");
           }
@@ -1239,7 +1317,7 @@ export async function syncAllData({ retryFailed = false, forceFullSync = false }
         if (patientsRes.data) {
           if (!isCurrentSession()) return false;
           if (patientsWatermark && patientsRes.usedWatermark !== null) {
-            await purgeTombstones("patients");
+            await purgeDeletedRecords("patients");
           } else {
             await db.execute("DELETE FROM patients");
           }
@@ -1251,7 +1329,7 @@ export async function syncAllData({ retryFailed = false, forceFullSync = false }
         if (requestsRes.data) {
           if (!isCurrentSession()) return false;
           if (requestsWatermark && requestsRes.usedWatermark !== null) {
-            await purgeTombstones("requests", "medicine_requests");
+            await purgeDeletedRecords("requests", "medicine_requests");
           } else {
             await db.execute("DELETE FROM requests");
           }
@@ -1263,7 +1341,7 @@ export async function syncAllData({ retryFailed = false, forceFullSync = false }
         if (stockReturnsRes?.data) {
           if (!isCurrentSession()) return false;
           if (stockReturnsWatermark && stockReturnsRes.usedWatermark !== null) {
-            await purgeTombstones("stock_returns");
+            await purgeDeletedRecords("stock_returns");
           } else {
             await db.execute("DELETE FROM stock_returns");
           }
@@ -1281,19 +1359,38 @@ export async function syncAllData({ retryFailed = false, forceFullSync = false }
         if (dispensingRes?.data) {
           if (!isCurrentSession()) return false;
           if (dispensingWatermark && dispensingRes.usedWatermark !== null) {
-            await purgeTombstones("dispensing_records", "medicine_dispensing");
+            await purgeDeletedRecords("dispensing_records", "medicine_dispensing");
           } else {
             await db.execute("DELETE FROM dispensing_records");
           }
-          if (dispensingRes.data.length > 0) {
-            await batchUpsertSqliteRecords(db, "dispensing_records", dispensingRes.data);
+          const dispensingDeltaRows =
+            dispensingRes.usedWatermark === null ? dispensingRes.data : rawDispensingDelta;
+          if (dispensingDeltaRows.length > 0) {
+            // Remove local synthetic `disp-%` offline rows once their server UUID rows arrive.
+            const syncedTxIds = Array.from(
+              new Set(
+                dispensingDeltaRows
+                  .map((r) => r?.dispensing_transaction_id)
+                  .filter(Boolean)
+                  .map(String)
+              )
+            );
+            for (let i = 0; i < syncedTxIds.length; i += 200) {
+              const txChunk = syncedTxIds.slice(i, i + 200);
+              const placeholders = txChunk.map(() => "?").join(", ");
+              await db.execute(
+                `DELETE FROM dispensing_records WHERE id LIKE 'disp-%' AND dispensing_transaction_id IN (${placeholders})`,
+                txChunk
+              );
+            }
+            await batchUpsertSqliteRecords(db, "dispensing_records", dispensingDeltaRows);
           }
         }
 
         if (otherProgramsRes?.data) {
           if (!isCurrentSession()) return false;
           if (otherProgramsWatermark && otherProgramsRes.usedWatermark !== null) {
-            await purgeTombstones("other_programs");
+            await purgeDeletedRecords("other_programs");
           } else {
             await db.execute("DELETE FROM other_programs");
           }
@@ -1305,7 +1402,7 @@ export async function syncAllData({ retryFailed = false, forceFullSync = false }
         if (forecastRes?.data) {
           if (!isCurrentSession()) return false;
           if (forecastWatermark && forecastRes.usedWatermark !== null) {
-            await purgeTombstones("forecasting");
+            await purgeDeletedRecords("forecasting");
           } else {
             await db.execute("DELETE FROM forecasting");
           }
@@ -1317,7 +1414,7 @@ export async function syncAllData({ retryFailed = false, forceFullSync = false }
         if (usersRes?.data) {
           if (!isCurrentSession()) return false;
           if (profilesWatermark && usersRes.usedWatermark !== null) {
-            await purgeTombstones("profiles");
+            await purgeDeletedRecords("profiles");
           } else {
             await db.execute("DELETE FROM profiles");
           }
@@ -1329,7 +1426,7 @@ export async function syncAllData({ retryFailed = false, forceFullSync = false }
         if (activityLogsRes?.data) {
           if (!isCurrentSession()) return false;
           if (activityLogsWatermark && activityLogsRes.usedWatermark !== null) {
-            await purgeTombstones("activity_logs");
+            await purgeDeletedRecords("activity_logs");
           } else {
             await db.execute("DELETE FROM activity_logs");
           }
@@ -1347,7 +1444,7 @@ export async function syncAllData({ retryFailed = false, forceFullSync = false }
         if (deficitAuditsRes?.data) {
           if (!isCurrentSession()) return false;
           if (deficitAuditsWatermark && deficitAuditsRes.usedWatermark !== null) {
-            await purgeTombstones("stock_deficit_audits");
+            await purgeDeletedRecords("stock_deficit_audits");
           } else {
             await db.execute("DELETE FROM stock_deficit_audits");
           }
@@ -1368,13 +1465,48 @@ export async function syncAllData({ retryFailed = false, forceFullSync = false }
       }
     }
 
-    // 3. Update dataset sync watermarks for all successful queries
+    // 3. Update dataset sync watermarks for all successful queries.
+    // If the deletions log could not be read, keep the old watermarks so the next
+    // sync re-fetches the deletions window instead of permanently skipping it.
+    const deletionsLogFailed = Boolean(deletedItemsRes?.error);
+    if (deletionsLogFailed) {
+      console.warn("[syncManager] deleted_items_log fetch failed; watermarks not advanced:", deletedItemsRes.error);
+    }
+    const maxServerTimestampMs = [
+      ...(medicinesRes?.data || []),
+      ...(otherProgramsRes?.data || []),
+      ...(facilitiesRes?.data || []),
+      ...(rawInventoryDelta || []),
+      ...(thresholdsRes?.data || []),
+      ...(patientsRes?.data || []),
+      ...(requestsRes?.data || []),
+      ...(stockReturnsRes?.data || []),
+      ...(rawDispensingDelta || []),
+      ...(usersRes?.data || []),
+      ...(activityLogsRes?.data || []),
+      ...(deficitAuditsRes?.data || []),
+      ...(deletedItemsRes?.data || []),
+    ].reduce((maxTs, row) => {
+      const candidate = row?.updated_at || row?.deleted_at || row?.created_at;
+      if (!candidate) return maxTs;
+      const ms = new Date(candidate).getTime();
+      return Number.isFinite(ms) && ms > maxTs ? ms : maxTs;
+    }, 0);
+    // Guard against workstation clock being ahead of database UTC: if server rows exist
+    // whose latest timestamp trails syncStartTime by >5s, anchor watermark to the server's clock.
+    const syncStartMs = new Date(syncStartTime).getTime();
+    const effectiveWatermarkIso =
+      maxServerTimestampMs > 0 && syncStartMs - maxServerTimestampMs > 5000
+        ? new Date(maxServerTimestampMs).toISOString()
+        : syncStartTime;
+
     const updateWatermarkIfSuccess = async (datasetName, res) => {
+      if (deletionsLogFailed) return;
       if (res?.data && !res.error) {
-        if (res.usedWatermark !== null && res.usedWatermark !== undefined) {
-          await setDatasetSyncWatermark(datasetName, syncStartTime, res.data.length, "SUCCESS");
-        } else {
+        if (unsupportedUpdatedAtTables.has(datasetName) && datasetName !== "activity_logs") {
           await clearDatasetSyncWatermark(datasetName);
+        } else {
+          await setDatasetSyncWatermark(datasetName, effectiveWatermarkIso, res.data.length, "SUCCESS");
         }
       }
     };
@@ -1409,6 +1541,7 @@ export async function syncAllData({ retryFailed = false, forceFullSync = false }
         setNetworkOnlineState(false);
         updateSyncStatus("OFFLINE");
       } else {
+        lastSyncErrorRetryable = Boolean(snapshotError) || outboxProcessingFailed;
         updateSyncStatus("ERROR", syncError);
       }
       return false;
@@ -1416,9 +1549,28 @@ export async function syncAllData({ retryFailed = false, forceFullSync = false }
 
     if (typeof window !== "undefined") {
       try {
-        window.dispatchEvent(new CustomEvent("prds:inventory-changed"));
-        window.dispatchEvent(new CustomEvent("prds:patients-changed"));
-      } catch {}
+        if (inventoryChanged) {
+          window.dispatchEvent(new CustomEvent("prds:inventory-changed"));
+        }
+        if (patientsChanged) {
+          window.dispatchEvent(new CustomEvent("prds:patients-changed"));
+        }
+        const postSyncEvents = [
+          "prds:medicines-changed",
+          "prds:facilities-changed",
+          "prds:requests-changed",
+          "prds:dispensing-changed",
+          "prds:stock-returns-changed",
+          "prds:other-programs-changed",
+          "prds:forecasting-changed",
+          "prds:users-changed",
+        ];
+        for (const evtName of postSyncEvents) {
+          window.dispatchEvent(new CustomEvent(evtName, { detail: { source: "sync" } }));
+        }
+      } catch {
+        // CustomEvent dispatch unavailable — ignore.
+      }
     }
     updateSyncStatus("SUCCESS");
     return true;
@@ -1436,6 +1588,12 @@ export async function syncAllData({ retryFailed = false, forceFullSync = false }
       updateSyncStatus("ERROR", err?.message || (typeof err === "string" ? err : "") || String(err || ""));
     }
     return false;
+  } finally {
+    // Safety net: any early return (e.g. session switch mid-SQLite write) must not leave
+    // isSyncing stuck at true, which would block every future sync until app restart.
+    if (isSyncing) {
+      updateSyncStatus("IDLE");
+    }
   }
 }
 
@@ -1454,7 +1612,9 @@ if (typeof window !== "undefined") {
       }
       wasNetworkOnline = isOnline;
     });
-  } catch {}
+  } catch {
+    // Network status subscription unsupported in this environment.
+  }
 
   window.addEventListener("online", () => {
     restoreSupabaseSessionIfAvailable().catch(() => {});
@@ -1467,8 +1627,9 @@ if (typeof window !== "undefined") {
     if (!isCurrentNetworkOnline() || isSyncing) return;
     try {
       const pendingCount = (await getPendingMutations()).length;
-      // Auto-retry if there are pending offline changes OR if the sync status is stuck in ERROR
-      if (pendingCount > 0 || syncStatus === "ERROR") {
+      // Auto-retry if there are pending offline changes OR the last sync hit a retryable ERROR.
+      // Terminal FAILED outbox items need user action (Retry in the Sync drawer), not a full re-pull.
+      if (pendingCount > 0 || (syncStatus === "ERROR" && lastSyncErrorRetryable)) {
         syncAllData();
       }
     } catch (err) {

@@ -19,8 +19,8 @@ export function FacilityCard({ facility, isSelected, onView, onViewOnMap }) {
           <h3 className="line-clamp-2 text-base font-bold leading-snug text-[#1B2B30]">
             {facility.facility_name}
           </h3>
-          <p className="mt-0.5 text-sm font-medium text-[#5B7077]">
-            {formatFacilityType(facility.facility_type)} - {facility.facility_code}
+          <p className="mt-0.5 text-sm font-medium text-[#5B7077] flex items-center gap-1.5 flex-wrap">
+            <span>{formatFacilityType(facility.facility_type)} - {facility.facility_code}</span>
           </p>
         </div>
         <div className="flex shrink-0 items-center gap-2">

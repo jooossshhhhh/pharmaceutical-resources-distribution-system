@@ -111,35 +111,30 @@ export const getOwnFacilityInventory = async (facilityId) => {
   return data || [];
 };
 
-export const getStockTransferAllocationBatches = async (transferId) => {
+export const getStockTransferAllocationBatches = async () => {
   return [];
 };
 
-export const submitBhwStockTransferRequest = async ({ items, remarks, sourceFacilityId }) => {
+export const submitBhwStockTransferRequest = async () => {
   return retiredTransferResult();
 };
 
-export const createChoStockTransfer = async ({
-  destinationFacilityId,
-  items,
-  remarks,
-  sourceFacilityId,
-}) => {
+export const createChoStockTransfer = async () => {
   return retiredTransferResult();
 };
 
-export const approveStockTransfer = async ({ remarks, transferId }) => {
+export const approveStockTransfer = async () => {
   return retiredTransferResult();
 };
 
-export const allocateStockTransferForPickup = async ({ allocations, remarks, transferId }) => {
+export const allocateStockTransferForPickup = async () => {
   return retiredTransferResult();
 };
 
-export const rejectStockTransfer = async ({ remarks, transferId }) => {
+export const rejectStockTransfer = async () => {
   return retiredTransferResult();
 };
 
-export const confirmStockTransferReceived = async ({ transferId }) => {
+export const confirmStockTransferReceived = async () => {
   return retiredTransferResult();
 };

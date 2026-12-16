@@ -44,7 +44,9 @@ export default function BhwDispensingModule() {
             if (!cancelled && Array.isArray(rows) && rows.length > 0) {
               setFacilities([rows[0]]);
             }
-          } catch {}
+          } catch {
+            // SQLite facility lookup failed — fall through to network fetch.
+          }
         }
       }
 

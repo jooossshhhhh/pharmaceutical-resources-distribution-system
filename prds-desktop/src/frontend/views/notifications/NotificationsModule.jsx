@@ -23,19 +23,23 @@ import {
 import { groupItemsByDate, getRelativeTime } from "@shared/utils/AuditInboxUtils";
 import {
   getNotificationData,
+  updateAllOwnNotificationsReadStatus,
   updateOwnNotificationReadStatus,
 } from "@backend/services/notificationService";
 import { getSnapshot, STORAGE_KEYS } from "@backend/database/snapshotStore";
 import {
+  canFilterNotificationsByAllRoles,
   getNotificationCategory,
+  getNotificationCategoryDetails,
   getNotificationPanelLabel,
+  getStockAlertNavigationTarget,
   getVisibleNotifications,
   matchesNotificationFilters,
   notificationDateModes,
 } from "@shared/utils/notificationUtils";
 
 const roleFilterOptions = [
-  { value: "ALL", label: "All visible roles" },
+  { value: "ALL", label: "All Roles" },
   { value: "PHARMA_II", label: "Pharmacist II" },
   { value: "PHARMA_I", label: "Pharmacist I" },
   { value: "BHW", label: "Barangay Health Worker" },
@@ -52,7 +56,6 @@ const notificationTypeFilters = [
   { value: "programs", label: "Other Programs" },
   { value: "low_stock", label: "Low Stock" },
   { value: "requests", label: "Requests" },
-  { value: "transfers", label: "Transfers" },
   { value: "facility", label: "Facility" },
   { value: "system", label: "System" },
 ];
@@ -63,10 +66,6 @@ const readFilterOptions = [
   { value: "read", label: "Read Only" },
 ];
 
-const getFullName = (notification) => {
-  return `${notification.recipient_first_name || ""} ${notification.recipient_last_name || ""}`.trim() || "Unknown user";
-};
-
 const getNotificationMeta = (category) => {
   const meta = {
     programs: {
@@ -76,7 +75,7 @@ const getNotificationMeta = (category) => {
     },
     low_stock: {
       label: "Low Stock",
-      tone: "red",
+      tone: "amber",
       icon: <AlertIcon />,
     },
     requests: {
@@ -126,27 +125,20 @@ export default function NotificationsModule() {
 
   const [isLoading, setIsLoading] = useState(() => getSnapshot(STORAGE_KEYS.NOTIFICATIONS, []).length === 0);
   const [savingNotificationId, setSavingNotificationId] = useState("");
+  const [isUpdatingAllRead, setIsUpdatingAllRead] = useState(false);
   const [error, setError] = useState("");
+
+  const canFilterByAllRoles = canFilterNotificationsByAllRoles(profileRole);
+  const effectiveRoleFilter = canFilterByAllRoles ? roleFilter : "ALL";
+  const effectiveFacilityId = canFilterByAllRoles ? facilityId : "ALL";
 
   const visibleNotifications = useMemo(() => {
     return getVisibleNotifications(notifications, profile);
   }, [notifications, profile]);
 
   const allowedRoleOptions = useMemo(() => {
-    if (profileRole === "PHARMA_II") {
-      return roleFilterOptions;
-    }
-
-    if (profileRole === "PHARMA_I") {
-      return roleFilterOptions.filter((option) =>
-        ["ALL", "PHARMA_I", "BHW"].includes(option.value)
-      );
-    }
-
-    return roleFilterOptions.filter((option) =>
-      ["ALL", "BHW"].includes(option.value)
-    );
-  }, [profileRole]);
+    return canFilterByAllRoles ? roleFilterOptions : [];
+  }, [canFilterByAllRoles]);
 
   // Quick Pill Counts
   const counts = useMemo(() => {
@@ -176,19 +168,19 @@ export default function NotificationsModule() {
   // Count active advanced filters
   const activeAdvancedCount = useMemo(() => {
     let count = 0;
-    if (roleFilter !== "ALL") count++;
-    if (facilityId !== "ALL") count++;
+    if (effectiveRoleFilter !== "ALL") count++;
+    if (effectiveFacilityId !== "ALL") count++;
     if (dateMode !== "all") count++;
     return count;
-  }, [roleFilter, facilityId, dateMode]);
+  }, [effectiveRoleFilter, effectiveFacilityId, dateMode]);
 
   const hasAnyFiltersActive = useMemo(() => {
     return (
-      roleFilter !== "ALL" ||
-      facilityId !== "ALL" ||
+      effectiveRoleFilter !== "ALL" ||
+      effectiveFacilityId !== "ALL" ||
       dateMode !== "all"
     );
-  }, [roleFilter, facilityId, dateMode]);
+  }, [effectiveRoleFilter, effectiveFacilityId, dateMode]);
 
   const panelLabel = useMemo(() => {
     return getNotificationPanelLabel({
@@ -197,8 +189,8 @@ export default function NotificationsModule() {
       dateMode,
       endDate,
       facilities,
-      facilityId,
-      roleFilter,
+      facilityId: effectiveFacilityId,
+      roleFilter: effectiveRoleFilter,
       roleOptions: allowedRoleOptions,
       specificDate,
       startDate,
@@ -207,10 +199,10 @@ export default function NotificationsModule() {
     allowedRoleOptions,
     category,
     dateMode,
+    effectiveFacilityId,
+    effectiveRoleFilter,
     endDate,
     facilities,
-    facilityId,
-    roleFilter,
     specificDate,
     startDate,
   ]);
@@ -222,10 +214,10 @@ export default function NotificationsModule() {
         currentUserId: profileId,
         dateMode,
         endDate,
-        facilityId,
+        facilityId: effectiveFacilityId,
         keyword,
         readFilter,
-        roleFilter,
+        roleFilter: effectiveRoleFilter,
         specificDate,
         startDate,
       });
@@ -233,12 +225,12 @@ export default function NotificationsModule() {
   }, [
     category,
     dateMode,
+    effectiveFacilityId,
+    effectiveRoleFilter,
     endDate,
-    facilityId,
     keyword,
     profileId,
     readFilter,
-    roleFilter,
     specificDate,
     startDate,
     visibleNotifications,
@@ -289,7 +281,19 @@ export default function NotificationsModule() {
       loadNotifications();
     }, 0);
 
-    return () => window.clearTimeout(timerId);
+    const handleNotificationsChanged = () => {
+      const snapshot = getSnapshot(STORAGE_KEYS.NOTIFICATIONS, []);
+      if (Array.isArray(snapshot)) {
+        setNotifications(snapshot);
+      }
+    };
+
+    window.addEventListener("prds:notifications-changed", handleNotificationsChanged);
+
+    return () => {
+      window.clearTimeout(timerId);
+      window.removeEventListener("prds:notifications-changed", handleNotificationsChanged);
+    };
   }, [loadNotifications]);
 
   const toggleNotificationReadStatus = async (notification) => {
@@ -316,6 +320,57 @@ export default function NotificationsModule() {
       setError(saveError.message);
     } finally {
       setSavingNotificationId("");
+    }
+  };
+
+  // Scope bulk read/unread to active non-read-tab filters when filtered, or all own visible notifications otherwise
+  const hasContentFilters =
+    Boolean(keyword.trim()) ||
+    (category && category !== "all") ||
+    effectiveFacilityId !== "ALL" ||
+    effectiveRoleFilter !== "ALL" ||
+    dateMode !== "all";
+
+  const bulkTargetSource = hasContentFilters ? filteredNotifications : visibleNotifications;
+
+  const ownUnreadTargetIds = useMemo(
+    () =>
+      bulkTargetSource
+        .filter((item) => item && item.user_id === profileId && !item.is_read)
+        .map((item) => item.id),
+    [bulkTargetSource, profileId]
+  );
+
+  const handleMarkAllRead = async () => {
+    if (!profileId || ownUnreadTargetIds.length === 0 || isUpdatingAllRead) return;
+
+    const targetIdSet = new Set(ownUnreadTargetIds.map((id) => String(id)));
+    setIsUpdatingAllRead(true);
+    setError("");
+    try {
+      await updateAllOwnNotificationsReadStatus({
+        profileId,
+        isRead: true,
+        notificationIds: ownUnreadTargetIds,
+      });
+      setNotifications((currentNotifications) =>
+        currentNotifications.map((item) =>
+          item && item.user_id === profileId && targetIdSet.has(String(item.id))
+            ? { ...item, is_read: true }
+            : item
+        )
+      );
+      if (
+        selectedNotification &&
+        selectedNotification.user_id === profileId &&
+        targetIdSet.has(String(selectedNotification.id))
+      ) {
+        setSelectedNotification((prev) => (prev ? { ...prev, is_read: true } : null));
+      }
+    } catch (bulkError) {
+      setError(bulkError.message);
+    } finally {
+      setIsUpdatingAllRead(false);
     }
   };
 
@@ -371,6 +426,18 @@ export default function NotificationsModule() {
                   <span className="h-1.5 w-1.5 rounded-full bg-[#4C9F80] animate-pulse" />
                   {counts.unread} unread
                 </span>
+              )}
+
+              {ownUnreadTargetIds.length > 0 && (
+                <button
+                  type="button"
+                  onClick={handleMarkAllRead}
+                  disabled={isLoading || isUpdatingAllRead}
+                  className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-[#CFDDE0] bg-white px-3 text-xs font-black text-[#1F4E5A] transition hover:bg-[#E8F5F1] hover:border-[#4C9F80]/40 disabled:cursor-not-allowed disabled:opacity-45 cursor-pointer"
+                >
+                  <CheckIcon className="h-3.5 w-3.5" />
+                  <span>Mark all as read</span>
+                </button>
               )}
 
               {/* Filter Button */}
@@ -561,30 +628,6 @@ export default function NotificationsModule() {
                 </span>
               </button>
 
-              {/* Transfers Pill */}
-              <button
-                type="button"
-                onClick={() => {
-                  setCategory((prev) => (prev === "transfers" ? "all" : "transfers"));
-                }}
-                className={`inline-flex shrink-0 whitespace-nowrap items-center gap-1.5 rounded-full px-3 py-1 text-xs font-bold transition cursor-pointer ${
-                  category === "transfers"
-                    ? "bg-[#1F4E5A] text-white shadow-xs"
-                    : "bg-white text-[#5B7077] border border-[#CFDDE0] hover:bg-[#F4F8F8] hover:text-[#1B2B30]"
-                }`}
-              >
-                <span>Transfers</span>
-                <span
-                  className={`rounded-full px-1.5 py-0.2 text-[10px] ${
-                    category === "transfers"
-                      ? "bg-white/20 text-white"
-                      : "bg-[#E5EFF1] text-[#5B7077]"
-                  }`}
-                >
-                  {counts.transfers}
-                </span>
-              </button>
-
               {/* Facility Pill */}
               <button
                 type="button"
@@ -616,9 +659,9 @@ export default function NotificationsModule() {
             <div className="flex flex-wrap items-center gap-2 border-t border-[#CFDDE0] bg-[#F9FBFB] px-4 py-2 text-xs">
               <span className="font-bold text-[#5B7077]">Active filters:</span>
 
-              {roleFilter !== "ALL" && (
+              {effectiveRoleFilter !== "ALL" && (
                 <span className="inline-flex items-center gap-1 rounded-md border border-[#CFDDE0] bg-white px-2 py-0.5 font-bold text-[#1B2B30]">
-                  Role: {roleLabels[roleFilter] || roleFilter}
+                  Role: {roleLabels[effectiveRoleFilter] || effectiveRoleFilter}
                   <button
                     type="button"
                     onClick={() => setRoleFilter("ALL")}
@@ -629,7 +672,7 @@ export default function NotificationsModule() {
                 </span>
               )}
 
-              {facilityId !== "ALL" && activeFacilityName && (
+              {effectiveFacilityId !== "ALL" && activeFacilityName && (
                 <span className="inline-flex items-center gap-1 rounded-md border border-[#CFDDE0] bg-white px-2 py-0.5 font-bold text-[#1B2B30]">
                   Facility: {activeFacilityName}
                   <button
@@ -672,95 +715,172 @@ export default function NotificationsModule() {
 
           {/* Collapsible Advanced Filters Drawer */}
           {showFilters && (
-            <div className="border-t border-neutral-200 bg-neutral-50/40 p-4 transition-all">
-              <div className="flex items-center justify-between pb-3">
-                <span className="text-xs font-black uppercase tracking-wider text-neutral-500">
+            <div className="border-t border-neutral-200 bg-neutral-50/40 px-4 py-3 transition-all">
+              <div className="pb-2">
+                <span className="text-[11px] font-black uppercase tracking-wider text-neutral-500">
                   Advanced Filters
                 </span>
-                <button
-                  type="button"
-                  onClick={() => setShowFilters(false)}
-                  className="inline-flex items-center gap-1 text-xs font-bold text-neutral-500 hover:text-black cursor-pointer"
-                >
-                  <CloseIcon className="h-3.5 w-3.5" />
-                  <span>Close Drawer</span>
-                </button>
               </div>
 
-              <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-4">
-                <AuditSelectField
-                  label="Role"
-                  value={roleFilter}
-                  onChange={setRoleFilter}
-                  options={allowedRoleOptions}
-                />
-                <AuditSelectField
-                  label="Facility"
-                  value={facilityId}
-                  onChange={setFacilityId}
-                  options={[
-                    { value: "ALL", label: "All Facilities" },
-                    ...facilities.map((facility) => ({
-                      value: facility.id,
-                      label: facility.facility_name,
-                    })),
-                  ]}
-                />
-                <AuditSelectField
-                  label="Read Status"
-                  value={readFilter}
-                  onChange={setReadFilter}
-                  options={readFilterOptions}
-                />
-                <AuditSelectField
-                  label="Date Range"
-                  value={dateMode}
-                  onChange={setDateMode}
-                  options={notificationDateModes}
-                />
-              </div>
-
-              {dateMode !== "all" && (
-                <div className="mt-3 grid gap-3 border-t border-neutral-200/60 pt-3 md:grid-cols-2 xl:max-w-xl">
-                  {dateMode === "specific" ? (
-                    <AuditDateField
-                      label="Select Date"
-                      value={specificDate}
-                      onChange={setSpecificDate}
+              {canFilterByAllRoles ? (
+                <>
+                  <div className="grid gap-2.5 sm:grid-cols-2 xl:grid-cols-4">
+                    <AuditSelectField
+                      compact
+                      label="Role"
+                      value={roleFilter}
+                      onChange={setRoleFilter}
+                      options={allowedRoleOptions}
                     />
-                  ) : (
-                    <>
-                      <AuditDateField
-                        label="Start Date"
-                        value={startDate}
-                        onChange={setStartDate}
+                    <AuditSelectField
+                      compact
+                      label="Facility"
+                      value={facilityId}
+                      onChange={setFacilityId}
+                      options={[
+                        { value: "ALL", label: "All Facilities" },
+                        ...facilities.map((facility) => ({
+                          value: facility.id,
+                          label: facility.facility_name,
+                        })),
+                      ]}
+                    />
+                    <AuditSelectField
+                      compact
+                      label="Read Status"
+                      value={readFilter}
+                      onChange={setReadFilter}
+                      options={readFilterOptions}
+                    />
+                    <AuditSelectField
+                      compact
+                      label="Date Range"
+                      value={dateMode}
+                      onChange={setDateMode}
+                      options={notificationDateModes}
+                    />
+                  </div>
+
+                  <div className="mt-3 flex flex-wrap items-end justify-between gap-3 border-t border-neutral-200/60 pt-2.5">
+                    {dateMode !== "all" ? (
+                      <div className="grid w-full gap-2.5 sm:max-w-sm sm:grid-cols-2">
+                        {dateMode === "specific" ? (
+                          <AuditDateField
+                            compact
+                            label="Select Date"
+                            value={specificDate}
+                            onChange={setSpecificDate}
+                          />
+                        ) : (
+                          <>
+                            <AuditDateField
+                              compact
+                              label="Start Date"
+                              value={startDate}
+                              onChange={setStartDate}
+                            />
+                            <AuditDateField
+                              compact
+                              label="End Date"
+                              value={endDate}
+                              onChange={setEndDate}
+                            />
+                          </>
+                        )}
+                      </div>
+                    ) : (
+                      <div />
+                    )}
+
+                    <div className="ml-auto flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={resetFilters}
+                        className="h-8 rounded-lg px-3 text-xs font-bold text-neutral-600 transition hover:bg-neutral-200 hover:text-black cursor-pointer"
+                      >
+                        Clear Filters
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setShowFilters(false)}
+                        className="btn-primary h-8 rounded-lg px-4 text-xs font-bold text-white shadow-xs transition cursor-pointer"
+                      >
+                        Apply & Close
+                      </button>
+                    </div>
+                  </div>
+                </>
+              ) : (
+                <div className="flex flex-col gap-3 lg:flex-row lg:items-end lg:justify-between">
+                  <div className="flex flex-wrap items-end gap-2.5">
+                    <div className="w-full sm:w-48">
+                      <AuditSelectField
+                        compact
+                        label="Read Status"
+                        value={readFilter}
+                        onChange={setReadFilter}
+                        options={readFilterOptions}
                       />
-                      <AuditDateField
-                        label="End Date"
-                        value={endDate}
-                        onChange={setEndDate}
+                    </div>
+                    <div className="w-full sm:w-48">
+                      <AuditSelectField
+                        compact
+                        label="Date Range"
+                        value={dateMode}
+                        onChange={setDateMode}
+                        options={notificationDateModes}
                       />
-                    </>
-                  )}
+                    </div>
+                    {dateMode === "specific" && (
+                      <div className="w-full sm:w-44">
+                        <AuditDateField
+                          compact
+                          label="Select Date"
+                          value={specificDate}
+                          onChange={setSpecificDate}
+                        />
+                      </div>
+                    )}
+                    {dateMode === "range" && (
+                      <>
+                        <div className="w-full sm:w-44">
+                          <AuditDateField
+                            compact
+                            label="Start Date"
+                            value={startDate}
+                            onChange={setStartDate}
+                          />
+                        </div>
+                        <div className="w-full sm:w-44">
+                          <AuditDateField
+                            compact
+                            label="End Date"
+                            value={endDate}
+                            onChange={setEndDate}
+                          />
+                        </div>
+                      </>
+                    )}
+                  </div>
+
+                  <div className="flex items-center justify-end gap-2 shrink-0">
+                    <button
+                      type="button"
+                      onClick={resetFilters}
+                      className="h-9 rounded-lg px-3 text-xs font-bold text-neutral-600 transition hover:bg-neutral-200 hover:text-black cursor-pointer"
+                    >
+                      Clear Filters
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setShowFilters(false)}
+                      className="btn-primary h-9 rounded-lg px-4 text-xs font-bold text-white shadow-xs transition cursor-pointer"
+                    >
+                      Apply & Close
+                    </button>
+                  </div>
                 </div>
               )}
-
-              <div className="mt-4 flex items-center justify-end gap-2 border-t border-neutral-200/60 pt-3">
-                <button
-                  type="button"
-                  onClick={resetFilters}
-                  className="h-8 rounded-lg px-3 text-xs font-bold text-neutral-600 transition hover:bg-neutral-200 hover:text-black cursor-pointer"
-                >
-                  Clear Filters
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setShowFilters(false)}
-                  className="btn-primary h-8 rounded-lg px-4 text-xs font-bold text-white shadow-xs transition cursor-pointer"
-                >
-                  Apply & Close
-                </button>
-              </div>
             </div>
           )}
         </section>
@@ -793,6 +913,8 @@ export default function NotificationsModule() {
                     <NotificationCard
                       key={notification.id}
                       currentUserId={profileId}
+                      viewerRole={profileRole}
+                      facilities={facilities}
                       isSaving={savingNotificationId === notification.id}
                       notification={notification}
                       onToggleRead={toggleNotificationReadStatus}
@@ -811,6 +933,9 @@ export default function NotificationsModule() {
         <NotificationDetailModal
           notification={selectedNotification}
           currentUserId={profileId}
+          profile={profile}
+          facilities={facilities}
+          viewerRole={profileRole}
           isSaving={savingNotificationId === selectedNotification.id}
           onToggleRead={toggleNotificationReadStatus}
           onClose={() => setSelectedNotification(null)}
@@ -822,14 +947,34 @@ export default function NotificationsModule() {
 
 function NotificationCard({
   currentUserId,
+  viewerRole,
+  facilities = [],
   isSaving,
   notification,
   onToggleRead,
   onSelect,
 }) {
   const category = getNotificationCategory(notification);
-  const meta = getNotificationMeta(category);
+  const baseMeta = getNotificationMeta(category);
   const canUpdateReadStatus = notification.user_id === currentUserId;
+  const categoryDetails = useMemo(
+    () =>
+      getNotificationCategoryDetails(notification, {
+        facilities:
+          Array.isArray(facilities) && facilities.length > 0
+            ? facilities
+            : getSnapshot(STORAGE_KEYS.FACILITIES, []),
+        medicines: getSnapshot(STORAGE_KEYS.MEDICINES, []),
+        viewerRole,
+        currentUserId,
+      }),
+    [notification, facilities, viewerRole, currentUserId]
+  );
+  const meta = {
+    ...baseMeta,
+    label: categoryDetails.badgeLabel || baseMeta.label,
+    tone: categoryDetails.badgeTone || baseMeta.tone,
+  };
 
   return (
     <div
@@ -904,14 +1049,7 @@ function NotificationCard({
                 </div>
               </div>
             </div>
-            <AuditMetaRow
-              items={[
-                getFullName(notification),
-                roleLabels[notification.recipient_role] || "All Roles",
-                notification.facility_name || "All Facilities",
-                notification.is_read ? "Read" : "Unread",
-              ]}
-            />
+            <AuditMetaRow items={categoryDetails.cardMetaItems} />
           </div>
         </div>
       </AuditEventShell>
@@ -922,6 +1060,9 @@ function NotificationCard({
 function NotificationDetailModal({
   notification,
   currentUserId,
+  profile,
+  facilities = [],
+  viewerRole,
   isSaving,
   onToggleRead,
   onClose,
@@ -929,8 +1070,22 @@ function NotificationDetailModal({
   const navigate = useNavigate();
   const [copied, setCopied] = useState(false);
   const category = notification ? getNotificationCategory(notification) : "system";
-  const meta = getNotificationMeta(category);
+  const baseMeta = getNotificationMeta(category);
   const canUpdateReadStatus = Boolean(notification && notification.user_id === currentUserId);
+
+  const stockAlertTarget = useMemo(() => {
+    if (!notification) return null;
+    const cachedMedicines = getSnapshot(STORAGE_KEYS.MEDICINES, []);
+    const facilityList =
+      Array.isArray(facilities) && facilities.length > 0
+        ? facilities
+        : getSnapshot(STORAGE_KEYS.FACILITIES, []);
+    return getStockAlertNavigationTarget(notification, {
+      profile: profile || { id: currentUserId, role: viewerRole },
+      facilities: facilityList,
+      medicines: cachedMedicines,
+    });
+  }, [notification, facilities, profile, currentUserId, viewerRole]);
 
   const programInfo = useMemo(() => {
     if (!notification) return null;
@@ -1020,6 +1175,29 @@ function NotificationDetailModal({
     };
   }, [notification]);
 
+  const categoryDetails = useMemo(() => {
+    if (!notification) return null;
+    const facilityList =
+      Array.isArray(facilities) && facilities.length > 0
+        ? facilities
+        : getSnapshot(STORAGE_KEYS.FACILITIES, []);
+    return getNotificationCategoryDetails(notification, {
+      facilities: facilityList,
+      medicines: getSnapshot(STORAGE_KEYS.MEDICINES, []),
+      viewerRole,
+      currentUserId,
+      parsedStockAlert: stockAlertTarget,
+      programInfo,
+      requestInfo,
+    });
+  }, [notification, facilities, viewerRole, currentUserId, stockAlertTarget, programInfo, requestInfo]);
+
+  const meta = {
+    ...baseMeta,
+    label: categoryDetails?.badgeLabel || baseMeta.label,
+    tone: categoryDetails?.badgeTone || baseMeta.tone,
+  };
+
   if (!notification) return null;
 
   const handleCopyId = () => {
@@ -1070,18 +1248,71 @@ function NotificationDetailModal({
               </p>
             </div>
           </div>
-          <button
-            type="button"
-            onClick={onClose}
-            className="rounded-lg p-2 text-neutral-400 hover:bg-neutral-200/60 hover:text-neutral-700 transition cursor-pointer"
-            aria-label="Close modal"
-          >
-            <CloseIcon className="h-5 w-5" />
-          </button>
         </div>
 
         {/* Body */}
         <div className="p-6 space-y-4">
+          {/* Stock Alert Inventory Redirect Callout */}
+          {stockAlertTarget && (
+            <div
+              className={`flex flex-wrap items-center justify-between gap-3 rounded-xl border p-3.5 ${
+                stockAlertTarget.isCritical || stockAlertTarget.isExpired
+                  ? "border-red-200 bg-red-50/70"
+                  : "border-amber-200 bg-amber-50/70"
+              }`}
+            >
+              <div className="space-y-0.5 min-w-0">
+                <span
+                  className={`text-[11px] font-black uppercase tracking-wider ${
+                    stockAlertTarget.isCritical || stockAlertTarget.isExpired
+                      ? "text-red-700"
+                      : "text-amber-800"
+                  }`}
+                >
+                  {stockAlertTarget.specificBadgeLabel ||
+                    (stockAlertTarget.isExpired
+                      ? "Expired Stock Alert"
+                      : stockAlertTarget.isExpiring
+                        ? "Expiring Batch Alert"
+                        : stockAlertTarget.isCritical
+                          ? "Critical Stock Alert"
+                          : "Low Stock Alert")}
+                </span>
+                <p
+                  className={`text-sm font-black truncate ${
+                    stockAlertTarget.isCritical || stockAlertTarget.isExpired
+                      ? "text-red-950"
+                      : "text-amber-950"
+                  }`}
+                >
+                  {stockAlertTarget.facilityName || "Assigned Health Center"}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  onClose?.();
+                  navigate(stockAlertTarget.path, { state: stockAlertTarget.state });
+                }}
+                className={`inline-flex shrink-0 items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-bold text-white shadow-xs transition cursor-pointer ${
+                  stockAlertTarget.isCritical || stockAlertTarget.isExpired
+                    ? "bg-[#D9826B] hover:bg-[#b55a42]"
+                    : "bg-[#1F4E5A] hover:bg-[#286575]"
+                }`}
+              >
+                <span>
+                  {stockAlertTarget.isBhw
+                    ? "View My Inventory"
+                    : stockAlertTarget.facilityName &&
+                        !stockAlertTarget.facilityName.toLowerCase().includes("city health office")
+                      ? "Inspect Barangay Stock"
+                      : "View CHO Inventory"}
+                </span>
+                <ChevronRightIcon className="h-3.5 w-3.5" />
+              </button>
+            </div>
+          )}
+
           {/* Program Overview Callout if program notification */}
           {programInfo && (
             <div className="rounded-xl border border-amber-200 bg-amber-50/70 p-4 space-y-3">
@@ -1133,9 +1364,37 @@ function NotificationDetailModal({
             </div>
           )}
 
+          {/* Registration Approval Callout for Pharmacist II */}
+          {viewerRole === "PHARMA_II" &&
+            ((notification.title || "").toLowerCase().includes("registration") ||
+              (notification.message || "").toLowerCase().includes("account approval") ||
+              (notification.message || "").toLowerCase().includes("credential review")) && (
+              <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-200 bg-amber-50/70 p-3.5">
+                <div className="space-y-0.5">
+                  <span className="text-[11px] font-black uppercase tracking-wider text-amber-800">
+                    Account Verification
+                  </span>
+                  <p className="text-sm font-black text-amber-950">
+                    Review Applicant Credentials
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    onClose?.();
+                    navigate("/users");
+                  }}
+                  className="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-amber-400/50 bg-amber-600 px-3 py-1.5 text-xs font-bold text-white shadow-xs hover:bg-amber-700 transition cursor-pointer"
+                >
+                  <span>Open User Management</span>
+                  <ChevronRightIcon className="h-3.5 w-3.5" />
+                </button>
+              </div>
+            )}
+
           {/* Transaction / Request ID Callout if request is recognized */}
           {requestInfo?.requestNumber && (
-            <div className="flex items-center justify-between rounded-xl border border-emerald-200 bg-emerald-50/50 p-3.5">
+            <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-emerald-200 bg-emerald-50/50 p-3.5">
               <div className="space-y-0.5">
                 <span className="text-[11px] font-black uppercase tracking-wider text-emerald-700">
                   Transaction / Request ID
@@ -1144,14 +1403,27 @@ function NotificationDetailModal({
                   {requestInfo.requestNumber}
                 </p>
               </div>
-              <button
-                type="button"
-                onClick={handleCopyId}
-                className="inline-flex items-center justify-center gap-1.5 rounded-lg border border-emerald-300 bg-white px-3 py-1.5 text-xs font-black text-emerald-900 shadow-xs hover:bg-emerald-100 transition cursor-pointer shrink-0"
-              >
-                {copied ? <CheckIcon className="h-3.5 w-3.5 text-emerald-600" /> : <CopyIcon className="h-3.5 w-3.5 text-emerald-700" />}
-                {copied ? "Copied ID!" : "Copy ID"}
-              </button>
+              <div className="flex items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={handleCopyId}
+                  className="inline-flex items-center justify-center gap-1.5 rounded-lg border border-emerald-300 bg-white px-3 py-1.5 text-xs font-black text-emerald-900 shadow-xs hover:bg-emerald-100 transition cursor-pointer shrink-0"
+                >
+                  {copied ? <CheckIcon className="h-3.5 w-3.5 text-emerald-600" /> : <CopyIcon className="h-3.5 w-3.5 text-emerald-700" />}
+                  {copied ? "Copied ID!" : "Copy ID"}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    onClose?.();
+                    navigate("/requests");
+                  }}
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-[#1F4E5A] px-3 py-1.5 text-xs font-bold text-white shadow-xs hover:bg-[#286575] transition cursor-pointer"
+                >
+                  <span>Open Requests</span>
+                  <ChevronRightIcon className="h-3.5 w-3.5" />
+                </button>
+              </div>
             </div>
           )}
 
@@ -1164,26 +1436,28 @@ function NotificationDetailModal({
             </p>
           </div>
 
-          <div className="grid gap-3 sm:grid-cols-2">
-            <div className="rounded-xl border border-neutral-200 p-3.5 space-y-1">
-              <span className="text-xs font-black uppercase tracking-wider text-neutral-400">
-                Facility
-              </span>
-              <p className="text-sm font-black text-[#0d1117]">
-                {notification.facility_name || "All Facilities"}
-              </p>
-            </div>
-            <div className="rounded-xl border border-neutral-200 p-3.5 space-y-1">
-              <span className="text-xs font-black uppercase tracking-wider text-neutral-400">
-                Recipient
-              </span>
-              <p className="text-sm font-black text-[#0d1117]">
-                {getFullName(notification)}
-              </p>
-              <p className="text-xs text-neutral-500 font-medium">
-                {roleLabels[notification.recipient_role] || "All Roles"}
-              </p>
-            </div>
+          <div
+            className={`grid gap-3 ${
+              (categoryDetails?.detailCards?.length || 0) >= 3
+                ? "sm:grid-cols-3"
+                : "sm:grid-cols-2"
+            }`}
+          >
+            {(categoryDetails?.detailCards || []).map((card) => (
+              <div key={card.label} className="rounded-xl border border-neutral-200 p-3.5 space-y-1">
+                <span className="text-xs font-black uppercase tracking-wider text-neutral-400">
+                  {card.label}
+                </span>
+                <p className="text-sm font-black text-[#0d1117] break-words">
+                  {card.value}
+                </p>
+                {card.subtext && (
+                  <p className="text-xs text-neutral-500 font-medium">
+                    {card.subtext}
+                  </p>
+                )}
+              </div>
+            ))}
           </div>
 
           {/* Requested / Released Medicines Breakdown Table if available */}

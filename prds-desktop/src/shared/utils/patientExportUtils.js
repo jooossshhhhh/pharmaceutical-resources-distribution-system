@@ -36,17 +36,14 @@ export function decodeXmlContent(content) {
       ? content
       : Array.isArray(content)
       ? new Uint8Array(content)
-      : typeof Buffer !== "undefined" && Buffer.isBuffer(content)
+      : typeof globalThis.Buffer !== "undefined" && globalThis.Buffer.isBuffer(content)
       ? new Uint8Array(content.buffer, content.byteOffset, content.byteLength)
       : new Uint8Array(content);
   return new TextDecoder("utf-8").decode(bytes);
 }
 
-/**
- * Resolves registrar name from patient record with user snapshot fallbacks
- */
-export function getPatientRegistrarName(patient = {}, fallbackUsers = []) {
-  let users = [];
+const buildRegistrarUserList = (fallbackUsers = []) => {
+  let users;
   try {
     users = fallbackUsers && fallbackUsers.length ? fallbackUsers : getSnapshot(STORAGE_KEYS.USERS, []);
   } catch {
@@ -63,12 +60,38 @@ export function getPatientRegistrarName(patient = {}, fallbackUsers = []) {
   if (sessionProfile && !list.some((u) => u?.id === sessionProfile.id)) {
     list.push(sessionProfile);
   }
-  try {
-    const formatted = formatPatientRegisteredBy(patient.registered_by, patient.created_by, list);
-    return formatted && formatted !== "—" ? formatted : "-";
-  } catch {
-    return "-";
-  }
+  return list;
+};
+
+/**
+ * Creates a cached registrar name resolver bound to a pre-resolved user snapshot list
+ * so bulk exports avoid repeated localStorage reads and linear user scans per row.
+ */
+export function createPatientRegistrarResolver(fallbackUsers = []) {
+  const list = buildRegistrarUserList(fallbackUsers);
+  const cache = new Map();
+  return (patient = {}) => {
+    const key = `${patient.registered_by || ""}::${patient.created_by || ""}`;
+    if (cache.has(key)) {
+      return cache.get(key);
+    }
+    let resolved;
+    try {
+      const formatted = formatPatientRegisteredBy(patient.registered_by, patient.created_by, list);
+      resolved = formatted && formatted !== "—" ? formatted : "-";
+    } catch {
+      resolved = "-";
+    }
+    cache.set(key, resolved);
+    return resolved;
+  };
+}
+
+/**
+ * Resolves registrar name from patient record with user snapshot fallbacks
+ */
+export function getPatientRegistrarName(patient = {}, fallbackUsers = []) {
+  return createPatientRegistrarResolver(fallbackUsers)(patient);
 }
 
 /**
@@ -117,6 +140,8 @@ export function calculatePatientColumnWidths(patients = [], fallbackUsers = []) 
     N: 8,  // "Facility"
   };
 
+  const resolveRegistrar = createPatientRegistrarResolver(fallbackUsers);
+
   for (let i = 0; i < patients.length; i++) {
     const p = patients[i];
     if (!p) continue;
@@ -124,7 +149,7 @@ export function calculatePatientColumnWidths(patients = [], fallbackUsers = []) 
     const noLen = String(i + 1).length;
     if (noLen > maxLens.E) maxLens.E = noLen;
 
-    let name = "";
+    let name;
     try {
       name = formatPatientName(p);
     } catch {
@@ -135,7 +160,7 @@ export function calculatePatientColumnWidths(patients = [], fallbackUsers = []) 
     const gender = String(p.gender || "");
     if (gender.length > maxLens.G) maxLens.G = gender.length;
 
-    let ageStr = "";
+    let ageStr;
     try {
       const rawAge = calculateAge(p.date_of_birth);
       ageStr = rawAge !== null && rawAge !== undefined ? String(rawAge) : "";
@@ -144,7 +169,7 @@ export function calculatePatientColumnWidths(patients = [], fallbackUsers = []) 
     }
     if (ageStr.length > maxLens.H) maxLens.H = ageStr.length;
 
-    let dobStr = "";
+    let dobStr;
     try {
       const dob = formatPatientDateOfBirth(p.date_of_birth);
       dobStr = dob && dob !== "—" ? dob : (p.date_of_birth || "");
@@ -159,7 +184,7 @@ export function calculatePatientColumnWidths(patients = [], fallbackUsers = []) 
     const address = String(p.address || "");
     if (address.length > maxLens.K) maxLens.K = address.length;
 
-    let regAtStr = "";
+    let regAtStr;
     try {
       const regAt = formatPatientRegisteredAt(p.created_at);
       regAtStr = regAt && regAt !== "—" ? regAt : (p.created_at || "");
@@ -168,9 +193,9 @@ export function calculatePatientColumnWidths(patients = [], fallbackUsers = []) 
     }
     if (regAtStr.length > maxLens.L) maxLens.L = regAtStr.length;
 
-    let regByStr = "";
+    let regByStr;
     try {
-      regByStr = getPatientRegistrarName(p, fallbackUsers);
+      regByStr = resolveRegistrar(p);
     } catch {
       regByStr = "";
     }
@@ -235,6 +260,7 @@ export function buildPatientListSheetXml(originalXml, patients = [], fallbackUse
     <c r="N5" s="1" t="s"><v>7</v></c>
   </row>`;
 
+  const resolveRegistrar = createPatientRegistrarResolver(fallbackUsers);
   const rowCount = Math.max(patients.length, 7);
   for (let i = 0; i < rowCount; i++) {
     const rowNum = 6 + i;
@@ -243,7 +269,7 @@ export function buildPatientListSheetXml(originalXml, patients = [], fallbackUse
     sheetDataXml += `<row r="${rowNum}" spans="5:14" x14ac:dyDescent="0.25">`;
     if (p) {
       const autoNum = i + 1;
-      let name = "-";
+      let name;
       try {
         name = formatPatientName(p);
       } catch {
@@ -262,7 +288,7 @@ export function buildPatientListSheetXml(originalXml, patients = [], fallbackUse
         age = "-";
       }
 
-      let cleanDob = "-";
+      let cleanDob;
       try {
         const dob = formatPatientDateOfBirth(p.date_of_birth);
         cleanDob = dob && dob !== "—" ? dob : (p.date_of_birth || "-");
@@ -273,7 +299,7 @@ export function buildPatientListSheetXml(originalXml, patients = [], fallbackUse
       const contact = p.contact_number || "-";
       const address = p.address || "-";
 
-      let cleanRegistered = "-";
+      let cleanRegistered;
       try {
         const registeredAt = formatPatientRegisteredAt(p.created_at);
         cleanRegistered = registeredAt && registeredAt !== "—" ? registeredAt : "-";
@@ -281,9 +307,9 @@ export function buildPatientListSheetXml(originalXml, patients = [], fallbackUse
         cleanRegistered = p.created_at || "-";
       }
 
-      let registeredBy = "-";
+      let registeredBy;
       try {
-        registeredBy = getPatientRegistrarName(p, fallbackUsers);
+        registeredBy = resolveRegistrar(p);
       } catch {
         registeredBy = "-";
       }
@@ -364,6 +390,7 @@ export function buildPatientArchivedSheetXml(originalXml, patients = [], fallbac
     <c r="N5" s="1" t="s"><v>7</v></c>
   </row>`;
 
+  const resolveRegistrar = createPatientRegistrarResolver(fallbackUsers);
   const rowCount = Math.max(patients.length, 7);
   for (let i = 0; i < rowCount; i++) {
     const rowNum = 6 + i;
@@ -372,7 +399,7 @@ export function buildPatientArchivedSheetXml(originalXml, patients = [], fallbac
     sheetDataXml += `<row r="${rowNum}" spans="5:14" x14ac:dyDescent="0.25">`;
     if (p) {
       const autoNum = i + 1;
-      let name = "-";
+      let name;
       try {
         name = formatPatientName(p);
       } catch {
@@ -391,7 +418,7 @@ export function buildPatientArchivedSheetXml(originalXml, patients = [], fallbac
         age = "-";
       }
 
-      let cleanDob = "-";
+      let cleanDob;
       try {
         const dob = formatPatientDateOfBirth(p.date_of_birth);
         cleanDob = dob && dob !== "—" ? dob : (p.date_of_birth || "-");
@@ -402,7 +429,7 @@ export function buildPatientArchivedSheetXml(originalXml, patients = [], fallbac
       const contact = p.contact_number || "-";
       const address = p.address || "-";
 
-      let cleanRegistered = "-";
+      let cleanRegistered;
       try {
         const registeredAt = formatPatientRegisteredAt(p.created_at);
         cleanRegistered = registeredAt && registeredAt !== "—" ? registeredAt : "-";
@@ -410,9 +437,9 @@ export function buildPatientArchivedSheetXml(originalXml, patients = [], fallbac
         cleanRegistered = p.created_at || "-";
       }
 
-      let registeredBy = "-";
+      let registeredBy;
       try {
-        registeredBy = getPatientRegistrarName(p, fallbackUsers);
+        registeredBy = resolveRegistrar(p);
       } catch {
         registeredBy = "-";
       }
@@ -571,6 +598,7 @@ export function buildPatientExcelWorkbook({
     wb = XLSX.utils.book_new();
   }
 
+  const resolveRegistrar = createPatientRegistrarResolver(fallbackUsers);
   const populateSheet = (sheetName, list) => {
     let ws = wb.Sheets[sheetName];
     if (!ws) {
@@ -628,7 +656,7 @@ export function buildPatientExcelWorkbook({
         const dob = formatPatientDateOfBirth(p.date_of_birth);
         const regAt = formatPatientRegisteredAt(p.created_at);
         const name = formatPatientName(p);
-        const regBy = getPatientRegistrarName(p, fallbackUsers);
+        const regBy = resolveRegistrar(p);
         const facName = p.facility?.facility_name || p.facility || "-";
 
         ws[`E${rowNum}`] = { t: "n", v: idx + 1, s: baseStyle };

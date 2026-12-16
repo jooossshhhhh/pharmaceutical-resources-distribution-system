@@ -7,7 +7,7 @@ Stores notifications intended for specific users.
 
 Examples:
 - Low Stock Alert
-- Transfer Approved
+- Stock Return Confirmed
 - Request Approved
 - Registration Approved
 - Expiration Alert

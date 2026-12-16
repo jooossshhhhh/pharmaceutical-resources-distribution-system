@@ -9,9 +9,15 @@
 import { supabase } from "../client/supabase.js";
 import { getSqliteDb, isTauriEnvironment } from "../database/sqliteClient.js";
 import { getSnapshot, saveSnapshot, STORAGE_KEYS } from "../database/snapshotStore.js";
+import { batchUpsertSqliteRecords } from "../client/tableRepositoryAdapters.js";
+import { isCurrentNetworkOnline } from "../sync/networkStatus.js";
+import { isConnectivityError } from "../client/networkErrorUtils.js";
 import { enqueueMutation } from "../sync/outboxQueue.js";
-import { isChoFacility } from "../../shared/utils/facilityUtils.js";
-import { isLotExpired, formatReturnId } from "../../shared/utils/inventoryUtils.js";
+import {
+  formatReturnId,
+  isCommercialInventoryRow,
+  isDisposedLot,
+} from "../../shared/utils/inventoryUtils.js";
 
 export { formatReturnId };
 
@@ -644,7 +650,9 @@ export async function createStockReturn({
           if (rows?.[0]?.unit_cost && toMoneyNumber(rows[0].unit_cost) > 0) {
             resolvedCost = toMoneyNumber(rows[0].unit_cost);
           }
-        } catch {}
+        } catch {
+          // SQLite unit_cost lookup failed — fall through to Supabase lookup.
+        }
       }
       if (resolvedCost <= 0 && (await hasActiveAuthSession()) && (item.source_inventory_id || item.lot_no || item.batch_number)) {
         try {
@@ -659,7 +667,9 @@ export async function createStockReturn({
           if (invRows?.[0]?.unit_cost && toMoneyNumber(invRows[0].unit_cost) > 0) {
             resolvedCost = toMoneyNumber(invRows[0].unit_cost);
           }
-        } catch {}
+        } catch {
+          // Remote unit_cost lookup failed — keep default resolvedCost.
+        }
       }
     }
 
@@ -685,7 +695,26 @@ export async function createStockReturn({
       facilityCode,
     });
 
-    // 1. Automatically deduct stock from source facility inventory
+    // 1. Persist to Supabase first when online and authenticated so server validation/trigger
+    // errors abort cleanly before mutating local inventory; fall back to outbox only on connectivity errors.
+    let syncedToCloud = false;
+    if (await hasActiveAuthSession()) {
+      try {
+        const { error } = await supabase.from("stock_returns").insert(payload);
+        if (error) throw error;
+        syncedToCloud = true;
+      } catch (cloudErr) {
+        if (!isConnectivityError(cloudErr)) {
+          throw cloudErr;
+        }
+        console.warn("[stockReturnsService] Supabase insert offline/timed out, enqueuing to outbox:", cloudErr);
+        await enqueueMutation({ mutationType: "INSERT", target: "stock_returns", payload });
+      }
+    } else {
+      await enqueueMutation({ mutationType: "INSERT", target: "stock_returns", payload });
+    }
+
+    // 2. Deduct stock from source facility inventory locally
     await deductFacilityStockForReturn({
       facilityId: payload.facility_id,
       medicineId: payload.medicine_id,
@@ -694,7 +723,7 @@ export async function createStockReturn({
       quantity: payload.quantity,
     });
 
-    // 2. Persist to SQLite if Tauri
+    // 3. Persist to SQLite if Tauri (including data_json for restoreSnapshotsFromSqlite)
     if (isTauriEnvironment()) {
       try {
         const db = await getSqliteDb();
@@ -702,8 +731,8 @@ export async function createStockReturn({
           `INSERT OR REPLACE INTO stock_returns (
             id, return_id, facility_id, source_inventory_id, medicine_id, medicine_name, brand_name,
             dosage, unit_of_measure, lot_no, quantity, unit_cost, expiration_date, reason, status, remarks,
-            submitted_by_id, submitted_at, confirmed_by_id, confirmed_at, created_at, updated_at, is_synced
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+            submitted_by_id, submitted_at, confirmed_by_id, confirmed_at, created_at, updated_at, is_synced, data_json
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
           [
             payload.id,
             payload.return_id,
@@ -727,25 +756,13 @@ export async function createStockReturn({
             payload.confirmed_at,
             payload.created_at,
             payload.updated_at,
-            isOnline() ? 1 : 0,
+            syncedToCloud ? 1 : 0,
+            JSON.stringify(payload),
           ]
         );
       } catch (localWriteErr) {
         console.warn("[stockReturnsService] SQLite write error:", localWriteErr);
       }
-    }
-
-    // 3. Persist to Supabase if online and authenticated
-    if (await hasActiveAuthSession()) {
-      try {
-        const { error } = await supabase.from("stock_returns").insert(payload);
-        if (error) throw error;
-      } catch (cloudErr) {
-        console.warn("[stockReturnsService] Supabase insert failed, enqueuing to outbox:", cloudErr);
-        await enqueueMutation({ mutationType: "INSERT", target: "stock_returns", payload });
-      }
-    } else {
-      await enqueueMutation({ mutationType: "INSERT", target: "stock_returns", payload });
     }
 
     createdPayloads.push(payload);
@@ -812,7 +829,10 @@ export async function confirmStockReturn(returnId, confirmedByUserId = null) {
         })
         .eq("id", returnId);
       if (error) throw error;
-    } catch {
+    } catch (cloudErr) {
+      if (!isConnectivityError(cloudErr)) {
+        throw cloudErr;
+      }
       await enqueueMutation({ mutationType: "UPDATE", target: "stock_returns", payload: updatePayload });
     }
   } else {
@@ -852,201 +872,19 @@ export async function confirmStockReturn(returnId, confirmedByUserId = null) {
     currentSnapshot.map((row) => (row.id === returnId || row.return_id === returnId ? { ...row, ...updatePayload } : row))
   );
 
-  // 3. Put returned medicine into CHO inventory under its Lot Number
-  if (returnRecord) {
-    try {
-      let facilities = getSnapshot(STORAGE_KEYS.FACILITIES, []);
-      if ((!facilities || facilities.length === 0) && isTauriEnvironment()) {
-        try {
-          const db = await getSqliteDb();
-          facilities = await db.select("SELECT * FROM facilities");
-        } catch {}
-      }
-
-      const choFacility =
-        facilities.find((f) => isChoFacility(f)) ||
-        facilities.find(
-          (f) =>
-            f.facility_code === "CHO-NAGA" ||
-            f.facility_type === "CHO" ||
-            (f.facility_name && f.facility_name.includes("City Health Office"))
-        ) || {
-          id: "0b7e2eaa-1072-4fb1-8e14-d6fb46097aad",
-          facility_name: "City Health Office - City of Naga",
-          facility_code: "CHO-NAGA",
-        };
-
-      const choFacilityId = choFacility?.id;
-
-      if (choFacilityId) {
-        const currentInventory = getSnapshot(STORAGE_KEYS.INVENTORY, []);
-        const cleanLot = normalizeLotNo(returnRecord.lot_no);
-        const isExpired = isLotExpired({ expiration_date: returnRecord.expiration_date });
-        const originStationName = returnRecord.facility?.facility_name || "Barangay Health Center";
-
-        let medicines = getSnapshot(STORAGE_KEYS.MEDICINES, []);
-        if ((!medicines || medicines.length === 0) && isTauriEnvironment()) {
-          try {
-            const db = await getSqliteDb();
-            medicines = await db.select("SELECT * FROM medicines");
-          } catch {}
-        }
-        const matchedMed = medicines.find(
-          (m) =>
-            m.id === returnRecord.medicine_id ||
-            (returnRecord.medicine_name &&
-              m.generic_name?.toLowerCase().trim() === returnRecord.medicine_name.toLowerCase().trim())
-        );
-        const resolvedMedicineId = returnRecord.medicine_id || matchedMed?.id || null;
-
-        // Check if an existing return lot entry already exists at CHO
-        const existingLot = currentInventory.find(
-          (item) =>
-            item.facility_id === choFacilityId &&
-            normalizeLotNo(item.batch_number || item.lot_no) === cleanLot &&
-            (!resolvedMedicineId || item.medicine_id === resolvedMedicineId) &&
-            (item.intake_type === "RETURN" || (typeof item.po_number === "string" && item.po_number.startsWith("RET-")) || item.id === `inv_ret_${returnRecord.id}`)
-        );
-
-        let targetLot = null;
-        let isUpdate = false;
-
-        const existingBatch = currentInventory.find(
-          (it) =>
-            normalizeLotNo(it.batch_number || it.lot_no) === cleanLot ||
-            (resolvedMedicineId && it.medicine_id === resolvedMedicineId)
-        );
-        const resolvedCost =
-          toMoneyNumber(returnRecord.unit_cost) > 0
-            ? toMoneyNumber(returnRecord.unit_cost)
-            : existingBatch?.unit_cost > 0
-            ? Number(existingBatch.unit_cost)
-            : matchedMed?.unit_cost > 0
-            ? Number(matchedMed.unit_cost)
-            : 0;
-
-        if (existingLot) {
-          isUpdate = true;
-          const currentQty = parseInt(existingLot.quantity, 10) || 0;
-          const returnQty = parseInt(returnRecord.quantity, 10) || 0;
-          targetLot = {
-            ...existingLot,
-            medicine_id: resolvedMedicineId || existingLot.medicine_id,
-            quantity: currentQty + returnQty,
-            unit_cost: resolvedCost > 0 ? resolvedCost : existingLot.unit_cost,
-            updated_at: nowIso,
-          };
-        } else {
-          const invId = `inv_ret_${returnRecord.id || Date.now()}`;
-
-          targetLot = {
-            id: invId,
-            facility_id: choFacilityId,
-            medicine_id: resolvedMedicineId,
-            quantity: parseInt(returnRecord.quantity, 10) || 0,
-            batch_number: returnRecord.lot_no,
-            po_number: returnRecord.return_id,
-            unit_cost: resolvedCost,
-            date_received: returnRecord.confirmed_at ? returnRecord.confirmed_at.slice(0, 10) : nowIso.slice(0, 10),
-            expiration_date: returnRecord.expiration_date,
-            origin_facility_id: returnRecord.facility_id || null,
-            origin_facility: returnRecord.facility || {
-              id: returnRecord.facility_id,
-              facility_name: originStationName,
-            },
-            intake_type: "RETURN",
-            return_reason: returnRecord.reason || null,
-            status: isExpired ? "EXPIRED" : "ACTIVE",
-            brand_name: returnRecord.brand_name || matchedMed?.brand_name || null,
-            supplier_name: `Returned from ${originStationName}`,
-            facility: choFacility,
-            medicine: matchedMed || {
-              id: resolvedMedicineId,
-              generic_name: returnRecord.medicine_name,
-              dosage: returnRecord.dosage,
-              unit_of_measure: returnRecord.unit_of_measure,
-            },
-            created_at: nowIso,
-            updated_at: nowIso,
-          };
-        }
-
-        // Update local snapshot
-        const updatedInventory = isUpdate
-          ? currentInventory.map((item) => (item.id === targetLot.id ? targetLot : item))
-          : [targetLot, ...currentInventory.filter((item) => item.id !== targetLot.id)];
-        saveSnapshot(STORAGE_KEYS.INVENTORY, updatedInventory);
-
-        // Update SQLite
-        if (isTauriEnvironment()) {
-          try {
-            const db = await getSqliteDb();
-            await db.execute(
-              `INSERT OR REPLACE INTO inventory (
-                id, facility_id, medicine_id, quantity, batch_number, po_number,
-                unit_cost, date_received, expiration_date, origin_facility_id, intake_type,
-                return_reason, status, brand_name, supplier_name, updated_at
-              ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-              [
-                targetLot.id,
-                targetLot.facility_id,
-                targetLot.medicine_id,
-                targetLot.quantity,
-                targetLot.batch_number,
-                targetLot.po_number,
-                targetLot.unit_cost,
-                targetLot.date_received,
-                targetLot.expiration_date,
-                targetLot.origin_facility_id,
-                targetLot.intake_type,
-                targetLot.return_reason,
-                targetLot.status,
-                targetLot.brand_name,
-                targetLot.supplier_name,
-                nowIso,
-              ]
-            );
-          } catch (sqliteInvErr) {
-            console.warn("[stockReturnsService] SQLite inventory return insert error:", sqliteInvErr);
-          }
-        }
-
-        // Note: Confirmed returns are persisted in public.stock_returns (status = 'CONFIRMED')
-        // and projected into local CHO inventory via reconcileConfirmedReturnsIntoInventory.
-        // Do not upsert synthetic inv_ret_* IDs directly into public.inventory.
-
-        if (typeof window !== "undefined") {
-          window.dispatchEvent(
-            new CustomEvent("prds:inventory-changed", {
-              detail: { inventoryId: targetLot.id, action: "RETURN_CONFIRMED" },
-            })
-          );
-          window.dispatchEvent(
-            new CustomEvent("prds:stock-returns-changed", {
-              detail: { returnId, status: "CONFIRMED" },
-            })
-          );
-        }
-      }
-    } catch (invErr) {
-      console.warn("[stockReturnsService] Failed to place return stock into inventory:", invErr);
-    }
-
-    // 4. Send confirmation notification to submitting BHW
-    if (returnRecord.submitted_by_id && isOnline()) {
-      try {
-        await supabase.from("notifications").insert({
-          user_id: returnRecord.submitted_by_id,
-          title: "Stock Return Confirmed",
-          message: `Your stock return (${returnRecord.return_id} - Lot ${returnRecord.lot_no}: ${returnRecord.medicine_name}) has been verified and received into CHO inventory.`,
-          created_at: nowIso,
-        });
-      } catch (notifErr) {
-        console.warn("[stockReturnsService] Confirmation notification skipped:", notifErr);
-      }
-    }
+  // Strict architectural segregation: confirmed returns live exclusively in stock_returns.
+  // Do not synthesize or inject phantom inv_ret_* rows into local commercial procurement inventory.
+  if (typeof window !== "undefined") {
+    window.dispatchEvent(
+      new CustomEvent("prds:stock-returns-changed", {
+        detail: { returnId, status: "CONFIRMED" },
+      })
+    );
   }
 
+  // Note: Confirmation notifications to the submitting BHW are emitted server-side by the
+  // PostgreSQL trigger `trg_handle_stock_return_lifecycle` on `public.stock_returns`
+  // (SECURITY DEFINER), avoiding client-side RLS errors for PHARMA_I users.
   return true;
 }
 
@@ -1096,253 +934,135 @@ export function calculateStockReturnKpis(returns = []) {
 }
 
 /**
- * Reconciles confirmed stock returns with the local/active inventory ledger.
- * Ensures that any returned medicine batches confirmed by CHO Pharmacist
- * appear under Returned Stock for their corresponding medicine entry.
+ * Filters inventory rows to active, non-disposed commercial stock items
+ * eligible for return from the specified facility.
  */
-export async function reconcileConfirmedReturnsIntoInventory(
-  currentInventory = [],
-  { facilities = [], medicines = [], stockReturns = [] } = {}
-) {
-  try {
-    let resolvedFacilities = facilities.length > 0 ? facilities : getSnapshot(STORAGE_KEYS.FACILITIES, []);
-    let resolvedMedicines = medicines.length > 0 ? medicines : getSnapshot(STORAGE_KEYS.MEDICINES, []);
-
-    if (isTauriEnvironment()) {
-      try {
-        const db = await getSqliteDb();
-        if (resolvedFacilities.length === 0) {
-          resolvedFacilities = await db.select("SELECT * FROM facilities");
-        }
-        if (resolvedMedicines.length === 0) {
-          resolvedMedicines = await db.select("SELECT * FROM medicines");
-        }
-      } catch {}
-    }
-
-    const choFacility =
-      resolvedFacilities.find((f) => isChoFacility(f)) ||
-      resolvedFacilities.find(
-        (f) =>
-          f.facility_code === "CHO-NAGA" ||
-          f.facility_type === "CHO" ||
-          (f.facility_name && f.facility_name.includes("City Health Office"))
-      ) || {
-        id: "0b7e2eaa-1072-4fb1-8e14-d6fb46097aad",
-        facility_name: "City Health Office - City of Naga",
-        facility_code: "CHO-NAGA",
-      };
-
-    if (!choFacility?.id) return currentInventory;
-
-    let confirmedReturns = [];
-    if (isTauriEnvironment()) {
-      try {
-        const db = await getSqliteDb();
-        const rows = await db.select(
-          `SELECT sr.*, f.facility_name, f.facility_code
-           FROM stock_returns sr
-           LEFT JOIN facilities f ON sr.facility_id = f.id
-           WHERE UPPER(sr.status) IN ('CONFIRMED', 'VERIFIED')`
-        );
-        if (Array.isArray(rows) && rows.length > 0) {
-          confirmedReturns = rows.map((r) => ({
-            ...r,
-            facility: {
-              id: r.facility_id,
-              facility_name: r.facility_name || "Barangay Health Center",
-              facility_code: r.facility_code || "BHW",
-            },
-          }));
-        }
-      } catch (err) {
-        console.warn("[reconcileConfirmedReturnsIntoInventory] SQLite returns query failed:", err);
-      }
-    }
-
-    if ((!isTauriEnvironment() || confirmedReturns.length === 0) && (await hasActiveAuthSession())) {
-      try {
-        const cloudRes = await supabase
-          .from("stock_returns")
-          .select("id, return_id, facility_id, medicine_id, medicine_name, brand_name, dosage, unit_of_measure, lot_no, quantity, unit_cost, expiration_date, reason, status, confirmed_at, submitted_at, facility:facilities!stock_returns_facility_id_fkey(id, facility_name, facility_code)")
-          .in("status", ["CONFIRMED", "VERIFIED", "confirmed", "verified"]);
-        if (!cloudRes.error && Array.isArray(cloudRes.data) && cloudRes.data.length > 0) {
-          const cloudReturns = flattenStockReturnRows(cloudRes.data);
-          for (const cr of cloudReturns) {
-            confirmedReturns.push(cr);
-          }
-        }
-      } catch {}
-    }
-
-    const snapshotReturns = flattenStockReturnRows(getSnapshot(STORAGE_KEYS.STOCK_RETURNS, [])).filter(
-      (r) => ["CONFIRMED", "VERIFIED"].includes(String(r.status || "").toUpperCase())
-    );
-
-    const providedReturns = flattenStockReturnRows(stockReturns).filter(
-      (r) => ["CONFIRMED", "VERIFIED"].includes(String(r.status || "").toUpperCase())
-    );
-
-    const returnsMap = new Map();
-    for (const r of [...snapshotReturns, ...confirmedReturns, ...providedReturns]) {
-      const key = r.id || `${r.return_id}_${r.lot_no}`;
-      returnsMap.set(key, r);
-    }
-
-    let updatedInventory = [...currentInventory];
-    let hasNewLots = false;
-
-    for (const ret of returnsMap.values()) {
-      const retQty = parseInt(ret.quantity, 10) || 0;
-      if (retQty <= 0) continue;
-
-      const cleanLot = normalizeLotNo(ret.lot_no);
-      const existingLotIndex = updatedInventory.findIndex(
-        (item) =>
-          item.facility_id === choFacility.id &&
-          normalizeLotNo(item.batch_number || item.lot_no) === cleanLot &&
-          (item.intake_type === "RETURN" ||
-            (typeof item.po_number === "string" && item.po_number.startsWith("RET-")) ||
-            item.id === `inv_ret_${ret.id}`)
-      );
-
-      if (existingLotIndex >= 0) {
-        const existing = updatedInventory[existingLotIndex];
-        if (existing.intake_type !== "RETURN" || !existing.origin_facility_id) {
-          updatedInventory[existingLotIndex] = {
-            ...existing,
-            intake_type: "RETURN",
-            origin_facility_id: ret.facility_id || existing.origin_facility_id,
-            return_reason: ret.reason || existing.return_reason,
-            po_number: formatReturnId(ret.return_id) || existing.po_number,
-          };
-          hasNewLots = true;
-        }
-        continue;
-      }
-
-      const matchedMed =
-        resolvedMedicines.find((m) => m.id === ret.medicine_id) ||
-        resolvedMedicines.find(
-          (m) =>
-            ret.medicine_name &&
-            m.generic_name?.toLowerCase().trim() === ret.medicine_name.toLowerCase().trim()
-        ) ||
-        null;
-
-      const medId = ret.medicine_id || matchedMed?.id || null;
-
-      const existingBatch = updatedInventory.find(
-        (it) =>
-          normalizeLotNo(it.batch_number || it.lot_no) === cleanLot ||
-          (medId && it.medicine_id === medId)
-      );
-
-      const rawRetCost = toMoneyNumber(ret.unit_cost);
-      const unitCost =
-        rawRetCost > 0
-          ? rawRetCost
-          : existingBatch?.unit_cost > 0
-          ? Number(existingBatch.unit_cost)
-          : matchedMed?.unit_cost > 0
-          ? Number(matchedMed.unit_cost)
-          : 0;
-
-      const originStationName =
-        ret.facility?.facility_name ||
-        resolvedFacilities.find((f) => f.id === ret.facility_id)?.facility_name ||
-        "Barangay Health Center";
-
-      const isExpired = isLotExpired({ expiration_date: ret.expiration_date });
-      const nowIso = new Date().toISOString();
-
-      const newLot = {
-        id: `inv_ret_${ret.id}`,
-        facility_id: choFacility.id,
-        medicine_id: medId,
-        quantity: retQty,
-        batch_number: ret.lot_no,
-        po_number: formatReturnId(ret.return_id),
-        unit_cost: unitCost,
-        date_received: ret.confirmed_at
-          ? String(ret.confirmed_at).slice(0, 10)
-          : ret.submitted_at
-          ? String(ret.submitted_at).slice(0, 10)
-          : nowIso.slice(0, 10),
-        expiration_date: ret.expiration_date,
-        origin_facility_id: ret.facility_id || null,
-        origin_facility: ret.facility || {
-          id: ret.facility_id,
-          facility_name: originStationName,
-        },
-        intake_type: "RETURN",
-        return_reason: ret.reason || null,
-        status: isExpired ? "EXPIRED" : "ACTIVE",
-        brand_name: ret.brand_name || matchedMed?.brand_name || null,
-        supplier_name: `Returned from ${originStationName}`,
-        facility: choFacility,
-        medicine: matchedMed || {
-          id: medId,
-          generic_name: ret.medicine_name,
-          dosage: ret.dosage,
-          unit_of_measure: ret.unit_of_measure,
-        },
-        created_at: ret.confirmed_at || ret.created_at || nowIso,
-        updated_at: ret.updated_at || nowIso,
-      };
-
-      updatedInventory.push(newLot);
-      hasNewLots = true;
-
-      // Persist to local SQLite so it remains on disk
-      if (isTauriEnvironment()) {
-        try {
-          const db = await getSqliteDb();
-          await db.execute(
-            `INSERT OR REPLACE INTO inventory (
-              id, facility_id, medicine_id, quantity, batch_number, po_number,
-              unit_cost, date_received, expiration_date, origin_facility_id, intake_type,
-              return_reason, status, brand_name, supplier_name, data_json, updated_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-            [
-              newLot.id,
-              newLot.facility_id,
-              newLot.medicine_id,
-              newLot.quantity,
-              newLot.batch_number,
-              newLot.po_number,
-              newLot.unit_cost,
-              newLot.date_received,
-              newLot.expiration_date,
-              newLot.origin_facility_id,
-              newLot.intake_type,
-              newLot.return_reason,
-              newLot.status,
-              newLot.brand_name,
-              newLot.supplier_name,
-              JSON.stringify(newLot),
-              newLot.updated_at,
-            ]
-          );
-        } catch (dbErr) {
-          console.warn("[reconcileConfirmedReturnsIntoInventory] SQLite write failed:", dbErr);
-        }
-      }
-    }
-
-    if (hasNewLots) {
-      const globalInv = getSnapshot(STORAGE_KEYS.INVENTORY, []);
-      const updatedMap = new Map(updatedInventory.map((item) => [item.id, item]));
-      const mergedGlobal = [
-        ...updatedInventory,
-        ...(Array.isArray(globalInv) ? globalInv : []).filter((item) => item?.id && !updatedMap.has(item.id)),
-      ];
-      saveSnapshot(STORAGE_KEYS.INVENTORY, mergedGlobal);
-    }
-
-    return updatedInventory;
-  } catch (err) {
-    console.warn("[reconcileConfirmedReturnsIntoInventory] Error:", err);
-    return currentInventory;
-  }
+export function filterReturnableInventoryRows(rows = [], facilityId = null) {
+  return (rows || []).filter(
+    (item) =>
+      (!facilityId || item?.facility_id === facilityId) &&
+      Number(item?.quantity) > 0 &&
+      !isDisposedLot(item) &&
+      isCommercialInventoryRow(item)
+  );
 }
+
+/**
+ * Replaces the cached snapshot rows for the given facilityId (or all facilities if null)
+ * with freshly fetched live inventory rows.
+ */
+export function mergeFacilityInventorySnapshot(existingRows = [], freshRows = [], facilityId = null) {
+  const existingById = new Map(
+    (existingRows || []).filter((item) => item?.id).map((item) => [String(item.id), item])
+  );
+  const cleanFresh = (Array.isArray(freshRows) ? freshRows : []).map((row) => {
+    const prev = row?.id ? existingById.get(String(row.id)) : null;
+    return prev ? { ...prev, ...row } : row;
+  });
+  if (!facilityId) {
+    return cleanFresh;
+  }
+  const others = (existingRows || []).filter((item) => item?.facility_id !== facilityId);
+  return [...others, ...cleanFresh];
+}
+
+/**
+ * Fetches live returnable inventory batches for a specific facility (or all facilities)
+ * from Supabase when online, updating local snapshots/SQLite, and falling back to
+ * SQLite / snapshot storage when offline.
+ */
+export async function fetchLiveReturnableInventory(
+  { facilityId = null } = {},
+  deps = {}
+) {
+  const online = deps.isOnline ? deps.isOnline() : isCurrentNetworkOnline();
+  const client = deps.supabase || supabase;
+  const readSnapshot = deps.getSnapshot || getSnapshot;
+  const writeSnapshot = deps.saveSnapshot || saveSnapshot;
+  const checkTauri = deps.isTauriEnvironment || isTauriEnvironment;
+  const openSqlite = deps.getSqliteDb || getSqliteDb;
+
+  const existingSnapshot = readSnapshot(STORAGE_KEYS.INVENTORY, []) || [];
+
+  if (online && client) {
+    try {
+      let query = client
+        .from("inventory")
+        .select(
+          `
+          id, facility_id, medicine_id, quantity, batch_number, po_number, unit_cost,
+          date_received, expiration_date, origin_facility_id, intake_type, return_reason,
+          status, disposed_at, brand_name, supplier_name, updated_at,
+          medicine:medicines(id, generic_name, dosage, unit_of_measure)
+        `
+        )
+        .gt("quantity", 0)
+        .order("expiration_date", { ascending: true });
+
+      if (facilityId) {
+        query = query.eq("facility_id", facilityId);
+      }
+
+      const { data, error } = await query;
+      if (error) throw error;
+
+      const filteredRows = filterReturnableInventoryRows(data || [], facilityId);
+      const mergedInventory = mergeFacilityInventorySnapshot(existingSnapshot, filteredRows, facilityId);
+      writeSnapshot(STORAGE_KEYS.INVENTORY, mergedInventory);
+
+      if (checkTauri() && filteredRows.length > 0) {
+        try {
+          const db = await openSqlite();
+          await batchUpsertSqliteRecords(db, "inventory", filteredRows);
+        } catch (sqliteSyncErr) {
+          console.warn("[stockReturnsService] Non-fatal SQLite inventory cache sync:", sqliteSyncErr);
+        }
+      }
+
+      return {
+        rows: filteredRows,
+        allInventory: mergedInventory,
+        source: "remote",
+      };
+    } catch (remoteErr) {
+      console.warn("[stockReturnsService] Live inventory fetch failed, falling back locally:", remoteErr);
+    }
+  }
+
+  let localRows = [];
+  if (checkTauri()) {
+    try {
+      const db = await openSqlite();
+      const sql = facilityId
+        ? "SELECT id, facility_id, medicine_id, quantity, batch_number, po_number, unit_cost, date_received, expiration_date, origin_facility_id, intake_type, return_reason, status, disposed_at, brand_name, supplier_name, data_json FROM inventory WHERE facility_id = ? AND quantity > 0 ORDER BY expiration_date ASC"
+        : "SELECT id, facility_id, medicine_id, quantity, batch_number, po_number, unit_cost, date_received, expiration_date, origin_facility_id, intake_type, return_reason, status, disposed_at, brand_name, supplier_name, data_json FROM inventory WHERE quantity > 0 ORDER BY expiration_date ASC";
+      const sqliteRows = await db.select(sql, facilityId ? [facilityId] : []);
+      if (Array.isArray(sqliteRows) && sqliteRows.length > 0) {
+        localRows = sqliteRows.map((r) => {
+          let parsed = {};
+          try {
+            parsed = r.data_json ? JSON.parse(r.data_json) : {};
+          } catch {
+            // Invalid data_json — rely on normalized SQLite columns.
+          }
+          return { ...parsed, ...r };
+        });
+      }
+    } catch (sqliteErr) {
+      console.warn("[stockReturnsService] SQLite inventory fallback failed:", sqliteErr);
+    }
+  }
+
+  const candidateRows = localRows.length > 0 ? localRows : existingSnapshot;
+  const filteredLocal = filterReturnableInventoryRows(candidateRows, facilityId);
+  const mergedLocal = localRows.length > 0
+    ? mergeFacilityInventorySnapshot(existingSnapshot, filteredLocal, facilityId)
+    : existingSnapshot;
+
+  return {
+    rows: filteredLocal,
+    allInventory: mergedLocal,
+    source: "local",
+  };
+}
+

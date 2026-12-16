@@ -1,11 +1,13 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { saveUserSession, saveSnapshot, STORAGE_KEYS } from "../database/snapshotStore.js";
+import { getSnapshot, saveUserSession, saveSnapshot, STORAGE_KEYS } from "../database/snapshotStore.js";
 import { setNetworkOnlineState } from "../sync/networkStatus.js";
 import {
+  completeWalkInDispensing,
   getLocalWalkInInventory,
   getSyncSnapshotWalkInInventory,
   getWalkInInventory,
+  voidDispensingTransaction,
 } from "./dispensingService.js";
 import { buildMedicineOptions } from "../../shared/utils/dispensingUtils.js";
 
@@ -168,4 +170,101 @@ test("BHW dispensing fetches and hydrates only the assigned Barangay Health Cent
   assert.equal(options.length, 1);
   assert.equal(options[0].total_quantity, 100);
 });
+
+test("completeWalkInDispensing records batch-linked optimistic rows and voidDispensingTransaction restores exact batches safely", async () => {
+  globalThis.localStorage = createMemoryStorage();
+  setNetworkOnlineState(false);
+
+  saveUserSession(
+    { id: "user-bhw-void", email: "bhw-void@naga.gov.ph" },
+    { id: "user-bhw-void", role: "BHW", facility_id: INAYAGAN_ID }
+  );
+  saveSnapshot(STORAGE_KEYS.FACILITIES, MOCK_FACILITIES);
+  saveSnapshot(STORAGE_KEYS.MEDICINES, MOCK_MEDICINES);
+  saveSnapshot(STORAGE_KEYS.PATIENTS, [
+    { id: "pat-1", first_name: "Ana", last_name: "Cruz" },
+  ]);
+  saveSnapshot(STORAGE_KEYS.DISPENSING, [
+    {
+      id: "disp-unlinked-no-batch",
+      dispensing_transaction_id: "tx-unlinked",
+      facility_id: INAYAGAN_ID,
+      medicine_id: "med-folic",
+      inventory_id: null,
+      quantity: 5,
+      batch: null,
+    },
+  ]);
+  saveSnapshot(STORAGE_KEYS.INVENTORY, [
+    {
+      id: "lot-folic-1",
+      facility_id: INAYAGAN_ID,
+      medicine_id: "med-folic",
+      batch_number: "B-EARLY",
+      quantity: 4,
+      date_received: "2026-09-01",
+      expiration_date: "2028-03-31",
+      status: "ACTIVE",
+    },
+    {
+      id: "lot-folic-2",
+      facility_id: INAYAGAN_ID,
+      medicine_id: "med-folic",
+      batch_number: "B-LATE",
+      quantity: 6,
+      date_received: "2026-09-15",
+      expiration_date: "2028-06-30",
+      status: "ACTIVE",
+    },
+  ]);
+
+  const txResult = await completeWalkInDispensing({
+    facilityId: INAYAGAN_ID,
+    patientId: "pat-1",
+    prescribedBy: "Dr. Reyes",
+    items: [{ medicine_id: "med-folic", needed_quantity: 12, quantity: 12 }],
+  });
+  assert.equal(txResult.queued, true);
+
+  const invAfterDispense = getSnapshot(STORAGE_KEYS.INVENTORY, []);
+  assert.equal(invAfterDispense.find((l) => l.id === "lot-folic-1").quantity, 0);
+  assert.equal(invAfterDispense.find((l) => l.id === "lot-folic-2").quantity, 0);
+
+  const dispRows = getSnapshot(STORAGE_KEYS.DISPENSING, []).filter(
+    (d) => d.dispensing_transaction_id === txResult.transaction_id
+  );
+  assert.equal(dispRows.length, 3);
+  assert.equal(dispRows.find((r) => r.inventory_id === "lot-folic-1").quantity, 4);
+  assert.equal(dispRows.find((r) => r.inventory_id === "lot-folic-2").quantity, 6);
+  assert.equal(dispRows.find((r) => r.is_deficit === true).quantity, 2);
+
+  // Voiding the batch-linked transaction must restore 4 + 6 = 10 and ignore the 2 deficit units
+  await voidDispensingTransaction({
+    transactionId: txResult.transaction_id,
+    reason: "Wrong dosage entry",
+  });
+
+  const invAfterVoid = getSnapshot(STORAGE_KEYS.INVENTORY, []);
+  assert.equal(invAfterVoid.find((l) => l.id === "lot-folic-1").quantity, 4);
+  assert.equal(invAfterVoid.find((l) => l.id === "lot-folic-2").quantity, 6);
+
+  // Repeating void locally must not double-restore
+  await voidDispensingTransaction({
+    transactionId: txResult.transaction_id,
+    reason: "Duplicate tap",
+  });
+  const invAfterSecondVoid = getSnapshot(STORAGE_KEYS.INVENTORY, []);
+  assert.equal(invAfterSecondVoid.find((l) => l.id === "lot-folic-1").quantity, 4);
+  assert.equal(invAfterSecondVoid.find((l) => l.id === "lot-folic-2").quantity, 6);
+
+  // Voiding an unlinked legacy row missing batch_number must NOT inflate every lot of the medicine
+  await voidDispensingTransaction({
+    transactionId: "tx-unlinked",
+    reason: "Cleanup",
+  });
+  const invAfterUnlinkedVoid = getSnapshot(STORAGE_KEYS.INVENTORY, []);
+  assert.equal(invAfterUnlinkedVoid.find((l) => l.id === "lot-folic-1").quantity, 4);
+  assert.equal(invAfterUnlinkedVoid.find((l) => l.id === "lot-folic-2").quantity, 6);
+});
+
 

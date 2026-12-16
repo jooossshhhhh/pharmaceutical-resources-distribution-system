@@ -17,22 +17,28 @@ import {
 } from "lucide-react";
 
 import AdminShell from "../../components/layout/AdminShell";
+import NotificationModal from "../../components/NotificationModal";
 import PaginationControls from "../../components/PaginationControls";
 import { useAuth } from "../../context/useAuth";
+import { useDomainRefresh } from "../../hooks/useDomainRefresh";
+import { PRDS_DOMAINS } from "@shared/utils/dataRefreshBus";
 import { logoutUser } from "@backend/services/auth/authService";
+import { supabase } from "@backend/client/supabase";
 import { getSnapshot, saveSnapshot, STORAGE_KEYS } from "@backend/database/snapshotStore";
 import { getSqliteDb, isTauriEnvironment } from "@backend/database/sqliteClient";
+import { isCurrentNetworkOnline } from "@backend/sync/networkStatus";
 import {
   calculateStockReturnKpis,
+  fetchLiveReturnableInventory,
   fetchStockReturns,
   formatReturnId,
   getReturnReasonLabel,
-  getReturnReasonTone,
   getReturnStatusBadge,
+  mergeFacilityInventorySnapshot,
   resolveStockReturnMedicineInfo,
   RETURN_STATUS_OPTIONS,
 } from "@backend/services/stockReturnsService";
-import { formatCurrency, formatDate, formatNumber } from "@shared/utils/inventoryUtils";
+import { formatDate, formatNumber } from "@shared/utils/inventoryUtils";
 import { usePaginatedRows } from "../../hooks/usePaginatedRows";
 import RecordStockReturnModal from "./components/RecordStockReturnModal";
 import StockReturnDetailsModal from "./components/StockReturnDetailsModal";
@@ -55,10 +61,12 @@ export default function StockReturnsModule() {
   const location = useLocation();
 
   useEffect(() => {
-    if (location.state?.openNewReturn) {
+    if (!location.state?.openNewReturn) return undefined;
+    window.history.replaceState({}, document.title);
+    const timer = setTimeout(() => {
       setIsRecordModalOpen(true);
-      window.history.replaceState({}, document.title);
-    }
+    }, 0);
+    return () => clearTimeout(timer);
   }, [location.state]);
 
   const loadData = useCallback(async () => {
@@ -77,7 +85,11 @@ export default function StockReturnsModule() {
           if (rows?.length) {
             currentMeds = rows.map((r) => {
               let parsed = {};
-              try { parsed = r.data_json ? JSON.parse(r.data_json) : {}; } catch {}
+              try {
+                parsed = r.data_json ? JSON.parse(r.data_json) : {};
+              } catch {
+                // Invalid data_json — rely on normalized SQLite columns.
+              }
               return { ...parsed, id: r.id, generic_name: r.generic_name, dosage: r.dosage, unit_of_measure: r.unit_of_measure };
             });
             saveSnapshot(STORAGE_KEYS.MEDICINES, currentMeds);
@@ -87,43 +99,40 @@ export default function StockReturnsModule() {
         }
       }
 
-      setFacilities(getSnapshot(STORAGE_KEYS.FACILITIES, []));
+      let currentFacs = getSnapshot(STORAGE_KEYS.FACILITIES, []);
+      if (isCurrentNetworkOnline()) {
+        try {
+          const [facRes, medRes] = await Promise.all([
+            supabase
+              .from("facilities")
+              .select("id, facility_name, facility_code, facility_type, status, connectivity_mode")
+              .eq("status", "ACTIVE")
+              .order("facility_name", { ascending: true }),
+            supabase
+              .from("medicines")
+              .select("id, generic_name, dosage, unit_of_measure, categories")
+              .order("generic_name", { ascending: true }),
+          ]);
+          if (facRes.data?.length) {
+            currentFacs = facRes.data;
+            saveSnapshot(STORAGE_KEYS.FACILITIES, currentFacs);
+          }
+          if (medRes.data?.length) {
+            currentMeds = medRes.data;
+            saveSnapshot(STORAGE_KEYS.MEDICINES, currentMeds);
+          }
+        } catch (catalogErr) {
+          console.warn("[StockReturnsModule] Live catalog refresh skipped:", catalogErr);
+        }
+      }
+
+      setFacilities(currentFacs);
       setMedicines(currentMeds);
 
-      let currentInv = getSnapshot(STORAGE_KEYS.INVENTORY, []);
-      if (isTauriEnvironment()) {
-        try {
-          const db = await getSqliteDb();
-          const invRows = await db.select(
-            "SELECT id, facility_id, medicine_id, quantity, batch_number, po_number, unit_cost, date_received, expiration_date, origin_facility_id, intake_type, return_reason, status, brand_name, supplier_name, data_json FROM inventory WHERE quantity > 0"
-          );
-          if (invRows?.length) {
-            currentInv = invRows.map((r) => {
-              let parsed = {};
-              try { parsed = r.data_json ? JSON.parse(r.data_json) : {}; } catch {}
-              return { ...parsed, ...r };
-            });
-            saveSnapshot(STORAGE_KEYS.INVENTORY, currentInv);
-          }
-        } catch (e) {
-          console.warn("[StockReturnsModule] SQLite inventory read fallback:", e);
-        }
-      }
-      if (currentInv.length === 0 && isCurrentNetworkOnline()) {
-        try {
-          const { data: remoteInv } = await supabase
-            .from("inventory")
-            .select("id, facility_id, medicine_id, quantity, batch_number, po_number, unit_cost, date_received, expiration_date, origin_facility_id, intake_type, return_reason, status, brand_name, supplier_name")
-            .gt("quantity", 0);
-          if (remoteInv?.length) {
-            currentInv = remoteInv;
-            saveSnapshot(STORAGE_KEYS.INVENTORY, currentInv);
-          }
-        } catch (e) {
-          console.warn("[StockReturnsModule] Remote inventory read fallback:", e);
-        }
-      }
-      setInventory(currentInv);
+      const liveInvResult = await fetchLiveReturnableInventory({
+        facilityId: isBhw ? profile?.facility_id : undefined,
+      });
+      setInventory(liveInvResult.allInventory || []);
     } catch (err) {
       console.error("[StockReturnsModule] Failed to load stock returns:", err);
     } finally {
@@ -135,14 +144,46 @@ export default function StockReturnsModule() {
     void Promise.resolve().then(loadData);
   }, [loadData]);
 
-  // Listen for inventory change events across the app
+  useDomainRefresh(
+    [
+      PRDS_DOMAINS.MEDICINES,
+      PRDS_DOMAINS.FACILITIES,
+      PRDS_DOMAINS.INVENTORY,
+      PRDS_DOMAINS.STOCK_RETURNS,
+    ],
+    loadData
+  );
+
+  // Listen for inventory & request changes across the app and refresh live inventory
   useEffect(() => {
+    let active = true;
     const handleInvChange = () => {
       setInventory(getSnapshot(STORAGE_KEYS.INVENTORY, []));
+      if (isCurrentNetworkOnline()) {
+        fetchLiveReturnableInventory({
+          facilityId: isBhw ? profile?.facility_id : undefined,
+        })
+          .then((res) => {
+            if (active && res?.allInventory) {
+              setInventory(res.allInventory);
+            }
+          })
+          .catch(() => {});
+      }
     };
-    window.addEventListener("prds:inventory-changed", handleInvChange);
-    return () => window.removeEventListener("prds:inventory-changed", handleInvChange);
-  }, []);
+    const eventNames = [
+      "prds:inventory-changed",
+      "prds:inventory-updated-by-module",
+      "prds:requests-changed",
+      "prds:stock-returns-changed",
+      "prds:reconciliation-changed",
+    ];
+    eventNames.forEach((evt) => window.addEventListener(evt, handleInvChange));
+    return () => {
+      active = false;
+      eventNames.forEach((evt) => window.removeEventListener(evt, handleInvChange));
+    };
+  }, [isBhw, profile?.facility_id]);
 
   const barangayFacilities = useMemo(
     () =>
@@ -170,7 +211,7 @@ export default function StockReturnsModule() {
       return (returnsList || []).filter((item) => item.facility_id === profile.facility_id);
     }
     return returnsList || [];
-  }, [returnsList, isBhw, profile?.facility_id]);
+  }, [returnsList, isBhw, profile]);
 
   const filteredReturns = useMemo(() => {
     const term = searchTerm.trim().toLowerCase();
@@ -204,14 +245,9 @@ export default function StockReturnsModule() {
   const pagination = usePaginatedRows(filteredReturns, 10);
   const kpis = useMemo(() => calculateStockReturnKpis(baseReturns), [baseReturns]);
 
-  const totalValuation = useMemo(
-    () =>
-      filteredReturns.reduce(
-        (sum, item) => sum + (parseInt(item.quantity, 10) || 0) * (parseFloat(item.unit_cost) || 0),
-        0
-      ),
-    [filteredReturns]
-  );
+  const handleModalInventorySynced = useCallback((freshRows, syncedFacilityId) => {
+    setInventory((prev) => mergeFacilityInventorySnapshot(prev, freshRows, syncedFacilityId));
+  }, []);
 
   const handleRecordSuccess = (newRecord) => {
     const record = Array.isArray(newRecord) ? newRecord[0] : newRecord;
@@ -223,7 +259,6 @@ export default function StockReturnsModule() {
         ? `Stock return ${returnId} (${count} ${count === 1 ? "medicine" : "medicines"}) recorded and confirmed.`
         : `Stock return ${returnId} (${count} ${count === 1 ? "medicine" : "medicines"}) submitted to CHO (Pending confirmation).`
     );
-    setTimeout(() => setNotice(""), 5000);
     loadData();
   };
 
@@ -238,28 +273,22 @@ export default function StockReturnsModule() {
         return item.id === updatedRecord.id ? { ...item, ...updatedRecord } : item;
       })
     );
-    setNotice("Stock return successfully confirmed.");
-    setTimeout(() => setNotice(""), 5000);
+    const displayReturnId = formatReturnId(targetReturnId);
+    setNotice(
+      displayReturnId
+        ? `Stock return ${displayReturnId} has been successfully confirmed.`
+        : "Stock return successfully confirmed."
+    );
   };
 
   return (
     <AdminShell profile={profile} onSignOut={logoutUser}>
+      <NotificationModal
+        notice={notice}
+        onClose={() => setNotice("")}
+        autoCloseMs={8000}
+      />
       <div className="space-y-4 pb-12">
-        {notice && (
-          <div className="flex items-center justify-between rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-xs font-bold text-emerald-900 shadow-2xs">
-            <div className="flex items-center gap-2">
-              <CheckCircle2 className="h-4 w-4 text-emerald-600 shrink-0" />
-              <span>{notice}</span>
-            </div>
-            <button
-              type="button"
-              onClick={() => setNotice("")}
-              className="text-emerald-700 hover:text-emerald-900 cursor-pointer"
-            >
-              <X className="h-4 w-4" />
-            </button>
-          </div>
-        )}
 
         {/* Top Header Card */}
         <section className="rounded-xl border border-[#d8dadc] bg-white px-4 py-3 shadow-xs">
@@ -271,7 +300,7 @@ export default function StockReturnsModule() {
               <p className="mt-1 text-xs font-semibold text-neutral-500">
                 {isBhw
                   ? "Record and dispatch returned medicine stock to the City Health Office central warehouse."
-                  : "Review, confirm, and reconcile medicines returned by barangay health stations."}
+                  : "Review, confirm, and reconcile medicines returned by barangay health centers."}
               </p>
             </div>
 
@@ -529,8 +558,8 @@ export default function StockReturnsModule() {
                       <p className="font-bold text-[#0d1117]">No Stock Returns Found</p>
                       <p className="mt-0.5 text-xs font-medium text-neutral-400">
                         {isBhw
-                          ? "Use 'Send Return' when your barangay station has medicines to return to CHO."
-                          : "Returned medicines from barangay stations will be listed here for inspection."}
+                          ? "Use 'Send Return' when your barangay center has medicines to return to CHO."
+                          : "Returned medicines from barangay centers will be listed here for inspection."}
                       </p>
                     </td>
                   </tr>
@@ -661,6 +690,7 @@ export default function StockReturnsModule() {
         medicines={medicines}
         inventory={inventory}
         currentUserProfile={profile}
+        onInventorySynced={handleModalInventorySynced}
       />
 
       <StockReturnDetailsModal

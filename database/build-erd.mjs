@@ -162,24 +162,6 @@ export const TABLES = [
     ]
   },
   {
-    name: 'profile_facility_change_requests',
-    domain: 'core',
-    title: 'profile_facility_change_requests',
-    subtitle: 'Staff station reassignment requests',
-    columns: [
-      { name: 'id', type: 'uuid', pk: true, nn: true },
-      { name: 'profile_id', type: 'uuid', fk: 'profiles.id', nn: true },
-      { name: 'current_facility_id', type: 'uuid', fk: 'facilities.id' },
-      { name: 'requested_facility_id', type: 'uuid', fk: 'facilities.id', nn: true },
-      { name: 'reason', type: 'text' },
-      { name: 'status', type: 'facility_change_request_status', nn: true, desc: "'PENDING'|'APPROVED'..." },
-      { name: 'reviewed_by', type: 'uuid', fk: 'profiles.id' },
-      { name: 'reviewed_at', type: 'timestamptz' },
-      { name: 'created_at', type: 'timestamptz', nn: true },
-      { name: 'updated_at', type: 'timestamptz', nn: true }
-    ]
-  },
-  {
     name: 'medicines',
     domain: 'inventory',
     title: 'medicines',
@@ -478,8 +460,6 @@ export const TABLES = [
 export const RELATIONSHIPS = [
   // Facilities relations
   { from: 'facilities', fromCol: 'id', to: 'profiles', toCol: 'facility_id', label: 'assigned to', type: '1:N' },
-  { from: 'facilities', fromCol: 'id', to: 'profile_facility_change_requests', toCol: 'current_facility_id', label: 'current station', type: '1:N' },
-  { from: 'facilities', fromCol: 'id', to: 'profile_facility_change_requests', toCol: 'requested_facility_id', label: 'target station', type: '1:N' },
   { from: 'facilities', fromCol: 'id', to: 'inventory', toCol: 'facility_id', label: 'stocks batch', type: '1:N', onDelete: 'RESTRICT' },
   { from: 'facilities', fromCol: 'id', to: 'patients', toCol: 'facility_id', label: 'registered at', type: '1:N', onDelete: 'RESTRICT' },
   { from: 'facilities', fromCol: 'id', to: 'medicine_requests', toCol: 'facility_id', label: 'submits request', type: '1:N', onDelete: 'RESTRICT' },
@@ -492,8 +472,6 @@ export const RELATIONSHIPS = [
 
   // Profiles relations
   { from: 'profiles', fromCol: 'id', to: 'profiles', toCol: 'approved_by', label: 'approves profile', type: '1:N' },
-  { from: 'profiles', fromCol: 'id', to: 'profile_facility_change_requests', toCol: 'profile_id', label: 'submits change', type: '1:N', onDelete: 'CASCADE' },
-  { from: 'profiles', fromCol: 'id', to: 'profile_facility_change_requests', toCol: 'reviewed_by', label: 'reviews change', type: '1:N' },
   { from: 'profiles', fromCol: 'id', to: 'patients', toCol: 'created_by', label: 'registers patient', type: '1:N' },
   { from: 'profiles', fromCol: 'id', to: 'patients', toCol: 'archived_by', label: 'archives patient', type: '1:N', onDelete: 'RESTRICT' },
   { from: 'profiles', fromCol: 'id', to: 'medicine_requests', toCol: 'requested_by', label: 'creates request', type: '1:N', onDelete: 'RESTRICT' },
@@ -562,8 +540,7 @@ function xmlEscape(str) {
 export const TABLOID_POSITIONS = {
   // Column 1: Core & Users (x: 50, width: 280)
   facilities: { x: 50, y: 90, width: 280, height: 280 },
-  profiles: { x: 50, y: 400, width: 280, height: 370 },
-  profile_facility_change_requests: { x: 50, y: 800, width: 280, height: 260 },
+  profiles: { x: 50, y: 420, width: 280, height: 400 },
 
   // Column 2: Patients & Dispensing (x: 380, width: 280)
   patients: { x: 380, y: 90, width: 280, height: 350 },
@@ -595,9 +572,8 @@ export const TABLOID_POSITIONS = {
 // Master Layout Positioning for LONG BOND PAPER (1300 × 850 pt) — PH Folio
 export const LONG_BOND_POSITIONS = {
   // Column 1: Core & Users (x: 40, width: 220)
-  facilities: { x: 40, y: 75, width: 220, height: 225 },
-  profiles: { x: 40, y: 320, width: 220, height: 290 },
-  profile_facility_change_requests: { x: 40, y: 630, width: 220, height: 200 },
+  facilities: { x: 40, y: 75, width: 220, height: 235 },
+  profiles: { x: 40, y: 340, width: 220, height: 320 },
 
   // Column 2: Patients & Dispensing (x: 295, width: 220)
   patients: { x: 295, y: 75, width: 220, height: 275 },
@@ -628,9 +604,8 @@ export const LONG_BOND_POSITIONS = {
 
 // Master Layout Positioning for A4 (1169 × 827 pt)
 export const A4_POSITIONS = {
-  facilities: { x: 35, y: 70, width: 205, height: 215 },
-  profiles: { x: 35, y: 300, width: 205, height: 275 },
-  profile_facility_change_requests: { x: 35, y: 590, width: 205, height: 195 },
+  facilities: { x: 35, y: 70, width: 205, height: 225 },
+  profiles: { x: 35, y: 320, width: 205, height: 300 },
 
   patients: { x: 260, y: 70, width: 205, height: 260 },
   medicine_dispensing: { x: 260, y: 345, width: 205, height: 275 },
@@ -662,11 +637,10 @@ export const DOMAIN_PAGES = [
     name: '1. Facilities & User Accounts',
     domainId: 'core',
     title: 'PRDS — Facilities, Profiles & User Management Schema',
-    tables: ['facilities', 'profiles', 'profile_facility_change_requests'],
+    tables: ['facilities', 'profiles'],
     positions: {
-      facilities: { x: 80, y: 150, width: 290, height: 320 },
-      profiles: { x: 440, y: 150, width: 310, height: 420 },
-      profile_facility_change_requests: { x: 810, y: 150, width: 280, height: 340 }
+      facilities: { x: 120, y: 150, width: 340, height: 350 },
+      profiles: { x: 540, y: 150, width: 380, height: 460 }
     }
   },
   {

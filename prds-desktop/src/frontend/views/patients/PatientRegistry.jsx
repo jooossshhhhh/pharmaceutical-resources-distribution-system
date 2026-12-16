@@ -30,12 +30,12 @@ import {
   formatPatientName,
   matchesPatientFilters,
   normalizePatientContactNumber,
+  partitionPatientsForExport,
   PATIENT_ARCHIVE_MODES,
   sanitizePatientName,
   sortPatients,
   validatePatientForm,
 } from "@shared/utils/patientUtils";
-import { exportPatientsExcel } from "@shared/utils/patientExportUtils";
 import { downloadExportFile } from "../../services/downloadManager";
 
 const emptyPatientForm = {
@@ -45,6 +45,8 @@ const emptyPatientForm = {
   suffix: "",
   gender: "",
   date_of_birth: "",
+  patient_category: "REGULAR",
+  patient_category_other: "",
   contact_number: "",
   address: "",
   facility_id: "",
@@ -66,6 +68,7 @@ export default function PatientRegistry({
   const activeProfile = propProfile || currentUser || authProfile;
   const [searchTerm, setSearchTerm] = useState("");
   const [facilityFilter, setFacilityFilter] = useState("");
+  const [categoryFilter, setCategoryFilter] = useState("ALL");
   const [archiveMode, setArchiveMode] = useState(PATIENT_ARCHIVE_MODES.active);
   const [sortMode, setSortMode] = useState("asc");
   const [selectedId, setSelectedId] = useState("");
@@ -90,12 +93,13 @@ export default function PatientRegistry({
   const filteredPatients = useMemo(() => {
     return visiblePatients.filter((patient) =>
       matchesPatientFilters({
+        categoryFilter,
         facilityId: isCho ? facilityFilter || null : null,
         patient,
         query: searchTerm,
       })
     );
-  }, [facilityFilter, isCho, searchTerm, visiblePatients]);
+  }, [categoryFilter, facilityFilter, isCho, searchTerm, visiblePatients]);
 
   const sortedPatients = useMemo(
     () => sortPatients({ patients: filteredPatients, sortMode }),
@@ -142,6 +146,8 @@ export default function PatientRegistry({
       suffix: patient.suffix || "",
       gender: patient.gender || "",
       date_of_birth: patient.date_of_birth || "",
+      patient_category: patient.patient_category || "REGULAR",
+      patient_category_other: patient.patient_category_other || "",
       contact_number: patient.contact_number || "",
       address: patient.address || "",
       facility_id: patient.facility_id || "",
@@ -230,6 +236,11 @@ export default function PatientRegistry({
       suffix: valuesToValidate.suffix || null,
       gender: valuesToValidate.gender,
       date_of_birth: valuesToValidate.date_of_birth,
+      patient_category: valuesToValidate.patient_category || "REGULAR",
+      patient_category_other:
+        valuesToValidate.patient_category === "OTHER"
+          ? valuesToValidate.patient_category_other?.trim() || null
+          : null,
       contact_number: normalizePatientContactNumber(valuesToValidate.contact_number) || null,
       address: valuesToValidate.address?.trim() || null,
       facility_id: valuesToValidate.facility_id,
@@ -339,30 +350,18 @@ export default function PatientRegistry({
 
   const handleExportExcel = async () => {
     try {
-      const activeMatches = (patients || [])
-        .filter((p) => !p.archived_at)
-        .filter((patient) =>
-          matchesPatientFilters({
-            facilityId: isCho ? facilityFilter || null : null,
-            patient,
-            query: searchTerm,
-          })
-        );
-      const sortedActive = sortPatients({ patients: activeMatches, sortMode });
-
-      const archivedMatches = (patients || [])
-        .filter((p) => Boolean(p.archived_at))
-        .filter((patient) =>
-          matchesPatientFilters({
-            facilityId: isCho ? facilityFilter || null : null,
-            patient,
-            query: searchTerm,
-          })
-        );
-      const sortedArchived = sortPatients({ patients: archivedMatches, sortMode });
+      const { activePatients: sortedActive, archivedPatients: sortedArchived } =
+        partitionPatientsForExport({
+          categoryFilter,
+          facilityId: isCho ? facilityFilter || null : null,
+          patients,
+          query: searchTerm,
+          sortMode,
+        });
 
       const currentFacility = !isCho && facilities?.length ? facilities[0]?.facility_name : "";
 
+      const { exportPatientsExcel } = await import("@shared/utils/patientExportUtils");
       await exportPatientsExcel({
         activePatients: sortedActive,
         archivedPatients: sortedArchived,
@@ -477,7 +476,7 @@ export default function PatientRegistry({
 
           <div
             className={`grid items-center gap-3 border-b border-[#CFDDE0] px-5 py-3 ${
-              isCho ? "lg:grid-cols-[1fr_200px_auto]" : "lg:grid-cols-[1fr_auto]"
+              isCho ? "lg:grid-cols-[1fr_170px_170px_auto]" : "lg:grid-cols-[1fr_170px_auto]"
             }`}
           >
             <label className="relative min-w-0">
@@ -488,10 +487,23 @@ export default function PatientRegistry({
                 type="search"
                 value={searchTerm}
                 onChange={(event) => setSearchTerm(event.target.value)}
-                placeholder="Search name, code, address..."
+                placeholder="Search name, code, category, address..."
                 className="pl-9"
               />
             </label>
+            <Select
+              value={categoryFilter}
+              onChange={(event) => setCategoryFilter(event.target.value)}
+              className="h-9 py-0 text-xs font-bold"
+              aria-label="Filter by patient category"
+            >
+              <option value="ALL">Patient Category</option>
+              <option value="REGULAR">None / Regular</option>
+              <option value="PWD">PWD</option>
+              <option value="PREGNANT">Pregnant</option>
+              <option value="SENIOR_CITIZEN">Senior Citizen</option>
+              <option value="OTHER">Other</option>
+            </Select>
             {isCho && (
               <Select
                 value={facilityFilter}

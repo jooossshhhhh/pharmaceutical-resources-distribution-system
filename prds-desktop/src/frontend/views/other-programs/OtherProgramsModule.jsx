@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import {
   Activity,
   AlertTriangle,
@@ -24,12 +24,21 @@ import {
 
 import AdminShell from "../../components/layout/AdminShell";
 import ModalShell from "../../components/ModalShell";
+import ModalContainerContext from "../../context/ModalContainerContext";
 import PaginationControls from "../../components/PaginationControls";
 import { useAuth } from "../../context/useAuth";
+import { useDomainRefresh } from "../../hooks/useDomainRefresh";
+import { PRDS_DOMAINS } from "@shared/utils/dataRefreshBus";
 import { logoutUser } from "@backend/services/auth/authService";
 import { supabase } from "@backend/client/supabase";
 import { getSnapshot, saveSnapshot, STORAGE_KEYS } from "@backend/database/snapshotStore";
 import { isCurrentNetworkOnline } from "@backend/sync/networkStatus";
+import { isChoFacility } from "@shared/utils/facilityUtils";
+import {
+  classifyDuePrograms,
+  getLocalTodayIso,
+  getProgramScheduleState,
+} from "@shared/utils/otherProgramScheduleUtils";
 import { usePaginatedRows } from "../../hooks/usePaginatedRows";
 import {
   fetchOtherPrograms,
@@ -60,31 +69,10 @@ const formatDateTime = (date) =>
     minute: "2-digit",
   }).format(date);
 
-const getTodayIso = () => {
-  const date = new Date();
-  const year = date.getFullYear();
-  const month = String(date.getMonth() + 1).padStart(2, "0");
-  const day = String(date.getDate()).padStart(2, "0");
-  return `${year}-${month}-${day}`;
-};
+const getTodayIso = () => getLocalTodayIso();
 
-const getRelativeDateLabel = (dateStr) => {
-  if (!dateStr) return null;
-  const today = getTodayIso();
-  if (dateStr === today) {
-    return { label: "Today", style: "bg-[#E8F5F1] text-[#2D7A5D] ring-[#4C9F80]/30" };
-  }
-  const tomorrow = new Date();
-  tomorrow.setDate(tomorrow.getDate() + 1);
-  const tomorrowIso = tomorrow.toISOString().slice(0, 10);
-  if (dateStr === tomorrowIso) {
-    return { label: "Tomorrow", style: "bg-[#e6f0f7] text-[#34769B] ring-[#34769B]/30" };
-  }
-  if (dateStr < today) {
-    return { label: "Ready to Start", style: "bg-[#FEF6E7] text-[#9A6700] ring-[#D99B26]/30" };
-  }
-  return null;
-};
+const getRelativeDateLabel = (dateStr) =>
+  getProgramScheduleState(dateStr, getTodayIso()).relativeBadge;
 
 const getProgramStatus = (program) => {
   const normalized = normalizeProgramRecord(program);
@@ -121,27 +109,67 @@ const statusClass = {
 
 const statusLabel = {
   UPCOMING: "Upcoming",
-  ONGOING: "Ongoing",
+  ONGOING: "In Progress",
   COMPLETED: "Completed",
   CANCELLED: "Cancelled",
 };
 
 const getErrorMessage = (error) => error?.message || "Unable to save the program.";
 
-const getInventoryMedicines = (rows = []) => {
-  const today = new Date().toISOString().slice(0, 10);
+const isDispensableInventoryRow = (row, today = getTodayIso()) => {
+  const statusUpper = String(row?.status || "ACTIVE").toUpperCase();
+  if (["EXPIRED", "DISPOSED", "RETURNED", "CANCELLED"].includes(statusUpper)) {
+    return false;
+  }
+  if (Number(row?.quantity || 0) <= 0) {
+    return false;
+  }
+  if (row?.expiration_date && row.expiration_date < today) {
+    return false;
+  }
+  return true;
+};
+
+const formatProgramMedicineDisplay = (medicine) => {
+  if (!medicine) return "";
+  const generic = String(medicine.generic_name || "").trim();
+  const dosage = String(medicine.dosage || "").trim();
+  const brand = String(medicine.brand_name || "").trim();
+  const base = dosage ? `${generic} ${dosage}` : generic;
+  return brand && brand !== "-" ? `${base} • ${brand}` : base;
+};
+
+const getInventoryMedicines = (rows = [], medicinesCatalog = []) => {
+  const today = getTodayIso();
+  const catalogById = new Map(
+    (medicinesCatalog || []).filter((m) => m?.id).map((m) => [m.id, m])
+  );
   const medicinesById = new Map();
 
   rows
-    .filter(
-      (row) =>
-        Number(row.quantity) > 0 &&
-        (!row.expiration_date || row.expiration_date >= today)
-    )
+    .filter((row) => isDispensableInventoryRow(row, today))
     .forEach((row) => {
-      if (row.medicine?.id) {
-        medicinesById.set(row.medicine.id, row.medicine);
-      }
+      const medId = row.medicine_id || row.medicine?.id;
+      if (!medId) return;
+
+      const baseMed = row.medicine || catalogById.get(medId);
+      if (!baseMed) return;
+
+      const existing = medicinesById.get(medId);
+      const brandCandidates = [
+        existing?.brand_name,
+        baseMed.brand_name,
+        row.brand_name,
+      ]
+        .filter((val) => val && String(val).trim() && String(val).trim() !== "-")
+        .map((val) => String(val).trim());
+      const uniqueBrands = Array.from(new Set(brandCandidates));
+
+      medicinesById.set(medId, {
+        ...baseMed,
+        id: medId,
+        brand_name: uniqueBrands.join(", "),
+      });
     });
 
   return [...medicinesById.values()].sort((first, second) =>
@@ -149,8 +177,262 @@ const getInventoryMedicines = (rows = []) => {
   );
 };
 
+/**
+ * Dynamic single-field searchable combobox for selecting a medicine from CHO inventory.
+ * Allows both typing to filter in real time and browsing via dropdown in one control.
+ */
+function ProgramMedicineCombobox({
+  value = "",
+  medicines = [],
+  otherSelectedIds,
+  getAvailableStock,
+  onChange,
+  disabled = false,
+}) {
+  const containerRef = useRef(null);
+  const inputRef = useRef(null);
+  const [isOpen, setIsOpen] = useState(false);
+  const [query, setQuery] = useState("");
+  const [isTyping, setIsTyping] = useState(false);
+  const [highlightedIndex, setHighlightedIndex] = useState(0);
+
+  const selectedMedicine = useMemo(
+    () => medicines.find((med) => String(med.id) === String(value)) || null,
+    [medicines, value]
+  );
+
+  const displayText = isTyping ? query : formatProgramMedicineDisplay(selectedMedicine);
+
+  const filteredMedicines = useMemo(() => {
+    const trimmed = (isTyping ? query : "").trim().toLowerCase();
+    if (!trimmed) return medicines;
+    const tokens = trimmed.split(/\s+/).filter(Boolean);
+    return medicines.filter((med) => {
+      const haystack = [
+        med.generic_name || "",
+        med.dosage || "",
+        med.brand_name || "",
+        med.unit_of_measure || "",
+        Array.isArray(med.categories) ? med.categories.join(" ") : med.categories || "",
+      ]
+        .join(" ")
+        .toLowerCase();
+      return tokens.every((token) => haystack.includes(token));
+    });
+  }, [medicines, isTyping, query]);
+
+  useEffect(() => {
+    const handleClickOutside = (event) => {
+      if (containerRef.current && !containerRef.current.contains(event.target)) {
+        setIsOpen(false);
+        setIsTyping(false);
+        setQuery("");
+      }
+    };
+    document.addEventListener("mousedown", handleClickOutside);
+    return () => document.removeEventListener("mousedown", handleClickOutside);
+  }, []);
+
+  const handleSelect = (medicine) => {
+    const alreadyUsed =
+      otherSelectedIds?.has(medicine.id) && String(value) !== String(medicine.id);
+    if (alreadyUsed) return;
+    onChange(medicine.id);
+    setIsOpen(false);
+    setIsTyping(false);
+    setQuery("");
+  };
+
+  const handleClear = (event) => {
+    event.stopPropagation();
+    onChange("");
+    setQuery("");
+    setIsTyping(true);
+    setHighlightedIndex(0);
+    setIsOpen(true);
+    inputRef.current?.focus();
+  };
+
+  const handleKeyDown = (event) => {
+    if (!isOpen && (event.key === "ArrowDown" || event.key === "Enter")) {
+      event.preventDefault();
+      setIsOpen(true);
+      setHighlightedIndex(0);
+      return;
+    }
+
+    if (!isOpen) return;
+
+    if (event.key === "ArrowDown") {
+      event.preventDefault();
+      setHighlightedIndex((prev) =>
+        filteredMedicines.length === 0 ? 0 : (prev + 1) % filteredMedicines.length
+      );
+    } else if (event.key === "ArrowUp") {
+      event.preventDefault();
+      setHighlightedIndex((prev) =>
+        filteredMedicines.length === 0
+          ? 0
+          : (prev - 1 + filteredMedicines.length) % filteredMedicines.length
+      );
+    } else if (event.key === "Enter") {
+      event.preventDefault();
+      const target = filteredMedicines[highlightedIndex];
+      if (target) {
+        handleSelect(target);
+      }
+    } else if (event.key === "Escape") {
+      event.preventDefault();
+      setIsOpen(false);
+      setIsTyping(false);
+      setQuery("");
+    }
+  };
+
+  return (
+    <div ref={containerRef} className={`relative w-full min-w-0 ${isOpen ? "z-40" : ""}`}>
+      <div className="relative flex items-center">
+        <Search className="pointer-events-none absolute left-3 h-3.5 w-3.5 text-[#5B7077]" />
+        <input
+          ref={inputRef}
+          type="text"
+          value={displayText}
+          title={displayText || undefined}
+          disabled={disabled}
+          onFocus={() => {
+            setIsOpen(true);
+            setHighlightedIndex(0);
+          }}
+          onChange={(event) => {
+            setQuery(event.target.value);
+            setIsTyping(true);
+            setHighlightedIndex(0);
+            if (!isOpen) setIsOpen(true);
+          }}
+          onKeyDown={handleKeyDown}
+          placeholder="Type medicine name or choose from list..."
+          role="combobox"
+          aria-expanded={isOpen}
+          aria-autocomplete="list"
+          className="h-10 w-full rounded-lg border border-[#CFDDE0] bg-white pl-8.5 pr-14 text-xs font-semibold text-[#1B2B30] placeholder:font-normal placeholder:text-[#5B7077]/75 outline-none transition focus:border-[#1F4E5A] focus:ring-2 focus:ring-[#1F4E5A]/20 disabled:bg-slate-50 disabled:cursor-not-allowed"
+        />
+
+        <div className="absolute right-1.5 flex items-center gap-0.5">
+          {(value || displayText) && !disabled && (
+            <button
+              type="button"
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={handleClear}
+              className="flex h-6 w-6 items-center justify-center rounded-md text-[#5B7077] hover:bg-[#E5EFF1] hover:text-[#1B2B30] cursor-pointer"
+              aria-label="Clear selected medicine"
+              title="Clear selection"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          )}
+          <button
+            type="button"
+            disabled={disabled}
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={() => {
+              setIsOpen((prev) => !prev);
+              if (!isOpen) {
+                setHighlightedIndex(0);
+                inputRef.current?.focus();
+              }
+            }}
+            className="flex h-6 w-6 items-center justify-center rounded-md text-[#5B7077] hover:bg-[#E5EFF1] hover:text-[#1B2B30] cursor-pointer disabled:opacity-50"
+            aria-label="Toggle medicine list"
+          >
+            <ChevronDown className={`h-3.5 w-3.5 transition-transform ${isOpen ? "rotate-180" : ""}`} />
+          </button>
+        </div>
+      </div>
+
+      {isOpen && (
+        <div
+          role="listbox"
+          className="prds-modal-scrollbar absolute left-0 right-0 top-full z-50 mt-1.5 max-h-56 overflow-y-auto rounded-xl border border-[#CFDDE0] bg-white p-1.5 shadow-xl shadow-slate-900/15"
+        >
+          {filteredMedicines.length === 0 ? (
+            <div className="px-3 py-4 text-center text-xs text-[#5B7077]">
+              No matching CHO inventory medicines found.
+            </div>
+          ) : (
+            filteredMedicines.map((medicine, idx) => {
+              const isAlreadySelected =
+                otherSelectedIds?.has(medicine.id) &&
+                String(value) !== String(medicine.id);
+              const isCurrent = String(value) === String(medicine.id);
+              const isHighlighted = idx === highlightedIndex;
+              const stockCount = getAvailableStock ? getAvailableStock(medicine.id) : null;
+              const unitLabel = medicine.unit_of_measure?.toLowerCase() || "units";
+
+              return (
+                <button
+                  key={medicine.id}
+                  type="button"
+                  role="option"
+                  aria-selected={isCurrent}
+                  disabled={isAlreadySelected}
+                  onMouseDown={(event) => {
+                    event.preventDefault();
+                    handleSelect(medicine);
+                  }}
+                  onMouseEnter={() => setHighlightedIndex(idx)}
+                  className={`flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-left text-xs transition ${
+                    isAlreadySelected
+                      ? "opacity-45 cursor-not-allowed text-[#5B7077]"
+                      : isCurrent
+                      ? "bg-[#E8F5F1] text-[#1B2B30] font-bold cursor-pointer"
+                      : isHighlighted
+                      ? "bg-[#E5EFF1] text-[#1B2B30] cursor-pointer"
+                      : "text-[#1B2B30] hover:bg-[#F4F8F8] cursor-pointer"
+                  }`}
+                >
+                  <div className="min-w-0 flex-1">
+                    <p className="truncate font-bold text-[#1B2B30]">
+                      {medicine.generic_name}
+                      {medicine.dosage ? ` ${medicine.dosage}` : ""}
+                    </p>
+                    <p className="truncate text-[10.5px] text-[#5B7077]">
+                      {medicine.brand_name && medicine.brand_name !== "-"
+                        ? `${medicine.brand_name} • ${unitLabel}`
+                        : unitLabel}
+                    </p>
+                  </div>
+
+                  {isAlreadySelected ? (
+                    <span className="shrink-0 rounded bg-slate-100 px-1.5 py-0.5 text-[10px] font-bold text-slate-500">
+                      Added
+                    </span>
+                  ) : stockCount !== null ? (
+                    <span
+                      className={`shrink-0 rounded px-1.5 py-0.5 text-[10px] font-bold ${
+                        stockCount > 0
+                          ? "bg-[#E8F5F1] text-[#2D7A5D]"
+                          : "bg-[#FBE9E3] text-[#8F3F2B]"
+                      }`}
+                    >
+                      {stockCount > 0 ? `${stockCount.toLocaleString()} avail.` : "0 avail."}
+                    </span>
+                  ) : null}
+                </button>
+              );
+            })
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
 export default function OtherProgramsModule() {
   const { profile } = useAuth();
+  const modalContainerCtx = useContext(ModalContainerContext);
+  const isViewActive = modalContainerCtx?.isViewActive ?? true;
+  const wasViewActiveRef = useRef(isViewActive);
+
   const [programs, setPrograms] = useState(() =>
     (getSnapshot(STORAGE_KEYS.OTHER_PROGRAMS, []) || [])
       .map((p) => normalizeProgramRecord(p))
@@ -160,8 +442,12 @@ export default function OtherProgramsModule() {
     getSnapshot(STORAGE_KEYS.INVENTORY, [])
   );
   const [medicines, setMedicines] = useState(() =>
-    getInventoryMedicines(getSnapshot(STORAGE_KEYS.INVENTORY, []))
+    getInventoryMedicines(
+      getSnapshot(STORAGE_KEYS.INVENTORY, []),
+      getSnapshot(STORAGE_KEYS.MEDICINES, [])
+    )
   );
+  const [isRefreshingStock, setIsRefreshingStock] = useState(false);
   const [searchTerm, setSearchTerm] = useState("");
   const [statusFilter, setStatusFilter] = useState("ALL");
   const [sortBy, setSortBy] = useState("date-desc");
@@ -181,25 +467,139 @@ export default function OtherProgramsModule() {
   const [form, setForm] = useState(emptyForm);
 
   const today = useMemo(() => formatDateTime(new Date()), []);
-  const todayIso = useMemo(() => getTodayIso(), []);
+  const todayIso = getTodayIso();
+
+  const profileFacilityId = profile?.facility_id || "";
+
+  const resolveChoFacilityIds = useCallback(
+    (facilitiesList = []) => {
+      const ids = (facilitiesList || [])
+        .filter((facility) => isChoFacility(facility))
+        .map((facility) => facility.id)
+        .filter(Boolean);
+      if (ids.length > 0) return Array.from(new Set(ids));
+      if (profileFacilityId) return [profileFacilityId];
+      return ["0b7e2eaa-1072-4fb1-8e14-d6fb46097aad"];
+    },
+    [profileFacilityId]
+  );
+
+  const fetchAllChoInventoryRows = useCallback(async (choFacilityIds = []) => {
+    const PAGE_SIZE = 1000;
+    const allRows = [];
+    let from = 0;
+
+    while (true) {
+      const { data, error: queryError } = await supabase
+        .from("inventory")
+        .select(
+          "id, facility_id, medicine_id, quantity, expiration_date, status, brand_name, batch_number, medicine:medicines(id, generic_name, dosage, unit_of_measure, categories)"
+        )
+        .in("facility_id", choFacilityIds)
+        .gt("quantity", 0)
+        .order("id", { ascending: true })
+        .range(from, from + PAGE_SIZE - 1);
+
+      if (queryError) {
+        return { data: null, error: queryError };
+      }
+
+      const chunk = Array.isArray(data) ? data : [];
+      allRows.push(...chunk);
+      if (chunk.length < PAGE_SIZE) {
+        break;
+      }
+      from += PAGE_SIZE;
+    }
+
+    return { data: allRows, error: null };
+  }, []);
+
+  const refreshChoInventory = useCallback(
+    async ({ facilitiesOverride = null, medicinesCatalogOverride = null } = {}) => {
+      const cachedFacilities = facilitiesOverride || getSnapshot(STORAGE_KEYS.FACILITIES, []);
+      const cachedMedicines = medicinesCatalogOverride || getSnapshot(STORAGE_KEYS.MEDICINES, []);
+
+      if (!isCurrentNetworkOnline()) {
+        const choIds = resolveChoFacilityIds(cachedFacilities);
+        const choIdSet = new Set(choIds);
+        const cachedInventory = getSnapshot(STORAGE_KEYS.INVENTORY, []);
+        const choInventory = cachedInventory.filter(
+          (row) => choIdSet.has(row.facility_id) || !row.facility_id
+        );
+        const activeRows = choInventory.length > 0 ? choInventory : cachedInventory;
+        setInventory(activeRows);
+        setMedicines(getInventoryMedicines(activeRows, cachedMedicines));
+        return activeRows;
+      }
+
+      setIsRefreshingStock(true);
+      try {
+        let activeFacilities = cachedFacilities;
+        if (!Array.isArray(activeFacilities) || activeFacilities.length === 0) {
+          const { data: facData } = await supabase
+            .from("facilities")
+            .select("id, facility_name, facility_code, facility_type, status");
+          if (Array.isArray(facData) && facData.length > 0) {
+            activeFacilities = facData;
+            saveSnapshot(STORAGE_KEYS.FACILITIES, facData);
+          }
+        }
+
+        let catalogMedicines = cachedMedicines;
+        if (!Array.isArray(catalogMedicines) || catalogMedicines.length === 0) {
+          const { data: medData } = await supabase
+            .from("medicines")
+            .select("id, generic_name, dosage, unit_of_measure, categories")
+            .order("generic_name", { ascending: true });
+          if (Array.isArray(medData) && medData.length > 0) {
+            catalogMedicines = medData;
+            saveSnapshot(STORAGE_KEYS.MEDICINES, medData);
+          }
+        }
+
+        const choIds = resolveChoFacilityIds(activeFacilities);
+        const { data: choRows, error: invError } = await fetchAllChoInventoryRows(choIds);
+
+        if (!invError && Array.isArray(choRows)) {
+          setInventory(choRows);
+          setMedicines(getInventoryMedicines(choRows, catalogMedicines));
+
+          // Preserve non-CHO facility entries and rich batch fields (po_number, unit_cost, supplier_*, etc.)
+          // in the shared INVENTORY snapshot while refreshing CHO rows.
+          const choIdSet = new Set(choIds);
+          const existingCache = getSnapshot(STORAGE_KEYS.INVENTORY, []);
+          const existingById = new Map(
+            (existingCache || []).filter((row) => row?.id).map((row) => [String(row.id), row])
+          );
+          const mergedChoRows = choRows.map((row) => {
+            const prev = row?.id ? existingById.get(String(row.id)) : null;
+            return prev ? { ...prev, ...row } : row;
+          });
+          const refreshedChoIds = new Set(mergedChoRows.filter((r) => r?.id).map((r) => String(r.id)));
+          const preservedExistingRows = (existingCache || []).filter((row) => {
+            if (!row?.facility_id) return false;
+            if (!choIdSet.has(row.facility_id)) return true;
+            // Preserve zero-qty or disposed CHO batches that .gt("quantity", 0) excluded
+            return row.id && !refreshedChoIds.has(String(row.id)) && Number(row.quantity || 0) <= 0;
+          });
+          saveSnapshot(STORAGE_KEYS.INVENTORY, [...mergedChoRows, ...preservedExistingRows]);
+          return choRows;
+        }
+      } finally {
+        setIsRefreshingStock(false);
+      }
+
+      return null;
+    },
+    [fetchAllChoInventoryRows, resolveChoFacilityIds]
+  );
 
   const loadPrograms = useCallback(async () => {
-    const cachedFacilities = getSnapshot(STORAGE_KEYS.FACILITIES, []);
-    const choFacility = cachedFacilities.find(
-      (f) => f.facility_type === "CHO" || f.facility_code === "CHO-NAGA"
-    );
-    const resolvedChoFacilityId =
-      choFacility?.id || profile?.facility_id || "0b7e2eaa-1072-4fb1-8e14-d6fb46097aad";
-
     if (!isCurrentNetworkOnline()) {
       const localPrograms = await fetchOtherPrograms(profile);
       setPrograms(localPrograms);
-      const cachedInventory = getSnapshot(STORAGE_KEYS.INVENTORY, []);
-      const choInventory = cachedInventory.filter(
-        (row) => row.facility_id === resolvedChoFacilityId || !row.facility_id
-      );
-      setInventory(choInventory.length > 0 ? choInventory : cachedInventory);
-      setMedicines(getInventoryMedicines(choInventory.length > 0 ? choInventory : cachedInventory));
+      await refreshChoInventory();
       setIsLoading(false);
       return;
     }
@@ -207,45 +607,52 @@ export default function OtherProgramsModule() {
     setIsLoading(true);
     setError("");
 
-    const [fetchedPrograms, inventoryResult, facilitiesResult] = await Promise.all([
+    const [fetchedPrograms] = await Promise.all([
       fetchOtherPrograms(profile),
-      supabase
-        .from("inventory")
-        .select(
-          "id, facility_id, medicine_id, quantity, expiration_date, medicine:medicines(id, generic_name, dosage, unit_of_measure)"
-        )
-        .eq("facility_id", resolvedChoFacilityId)
-        .gt("quantity", 0),
-      cachedFacilities.length === 0
-        ? supabase.from("facilities").select("id, facility_name, facility_code, facility_type, status")
-        : Promise.resolve({ data: cachedFacilities, error: null }),
+      refreshChoInventory(),
     ]);
 
-    if (facilitiesResult?.data?.length) {
-      saveSnapshot(STORAGE_KEYS.FACILITIES, facilitiesResult.data);
-    }
-
     setPrograms(Array.isArray(fetchedPrograms) ? fetchedPrograms : []);
-
-    if (!inventoryResult.error && Array.isArray(inventoryResult.data)) {
-      setInventory(inventoryResult.data);
-      setMedicines(getInventoryMedicines(inventoryResult.data));
-      saveSnapshot(STORAGE_KEYS.INVENTORY, inventoryResult.data);
-    }
     setIsLoading(false);
-  }, [profile]);
+  }, [profile, refreshChoInventory]);
 
   useEffect(() => {
-    loadPrograms();
+    const timer = setTimeout(() => {
+      loadPrograms();
+    }, 0);
+    return () => clearTimeout(timer);
   }, [loadPrograms]);
+
+  // Automatically fetch latest CHO inventory whenever returning to Other Programs under KeepAliveWorkspaceLayout
+  useEffect(() => {
+    const prevActive = wasViewActiveRef.current;
+    wasViewActiveRef.current = isViewActive;
+    if (isViewActive && !prevActive) {
+      refreshChoInventory();
+    }
+  }, [isViewActive, refreshChoInventory]);
+
+  useDomainRefresh(
+    [
+      PRDS_DOMAINS.MEDICINES,
+      PRDS_DOMAINS.FACILITIES,
+      PRDS_DOMAINS.INVENTORY,
+      PRDS_DOMAINS.OTHER_PROGRAMS,
+    ],
+    loadPrograms
+  );
 
   // Keep viewingProgram synchronized when programs list updates
   useEffect(() => {
-    if (!viewingProgram) return;
+    if (!viewingProgram) return undefined;
     const updated = programs.find((p) => String(p.id) === String(viewingProgram.id));
-    if (updated) {
-      setViewingProgram(updated);
+    if (updated && updated !== viewingProgram) {
+      const timer = setTimeout(() => {
+        setViewingProgram(updated);
+      }, 0);
+      return () => clearTimeout(timer);
     }
+    return undefined;
   }, [programs, viewingProgram]);
 
   // Derived KPI counts
@@ -285,14 +692,15 @@ export default function OtherProgramsModule() {
     };
   }, [programs]);
 
-  // Programs whose scheduled date has arrived (Today or earlier) and are ready to be marked as ONGOING
-  const dueToStartPrograms = useMemo(
+  // Separate UPCOMING programs scheduled today from those whose scheduled date has already passed
+  const { scheduledTodayPrograms, overduePrograms } = useMemo(
     () =>
-      programs.filter(
-        (program) =>
-          getProgramStatus(program) === "UPCOMING" &&
-          program.program_date &&
-          program.program_date <= todayIso
+      classifyDuePrograms(
+        programs.map((program) => ({
+          ...program,
+          status: getProgramStatus(program),
+        })),
+        todayIso
       ),
     [programs, todayIso]
   );
@@ -372,6 +780,7 @@ export default function OtherProgramsModule() {
     setForm({ ...emptyForm, program_date: getTodayIso() });
     setError("");
     setIsModalOpen(true);
+    void refreshChoInventory();
   };
 
   const openEdit = (program, overrideDate = null) => {
@@ -387,6 +796,7 @@ export default function OtherProgramsModule() {
     });
     setError("");
     setIsModalOpen(true);
+    void refreshChoInventory();
   };
 
   const openView = (program) => setViewingProgram(program);
@@ -443,17 +853,16 @@ export default function OtherProgramsModule() {
 
   const getAvailableStock = useCallback(
     (medicineId) => {
-      const todayValue = new Date().toISOString().slice(0, 10);
+      const todayValue = getTodayIso();
       const physical = inventory
         .filter(
           (row) =>
             row.medicine_id === medicineId &&
-            Number(row.quantity) > 0 &&
-            (!row.expiration_date || row.expiration_date >= todayValue)
+            isDispensableInventoryRow(row, todayValue)
         )
         .reduce((sum, row) => sum + Number(row.quantity || 0), 0);
 
-      const reserved = programs
+      const reservedByPrograms = programs
         .filter((program) => {
           const status = getProgramStatus(program);
           return (
@@ -465,7 +874,23 @@ export default function OtherProgramsModule() {
         .filter((line) => line.medicine_id === medicineId)
         .reduce((sum, line) => sum + getLineAllocated(line), 0);
 
-      return Math.max(0, physical - reserved);
+      // Match PostgreSQL save_other_program: also subtract unfulfilled PENDING BHW supply request items.
+      const cachedRequests = getSnapshot(STORAGE_KEYS.REQUESTS, []);
+      const reservedByRequests = (Array.isArray(cachedRequests) ? cachedRequests : [])
+        .filter((req) => req && String(req.status || "").toUpperCase() === "PENDING")
+        .reduce((sum, req) => {
+          const fulfilledItemIds = new Set(
+            (Array.isArray(req.fulfillments) ? req.fulfillments : [])
+              .map((f) => f?.request_item_id)
+              .filter(Boolean)
+          );
+          const itemSum = (Array.isArray(req.items) ? req.items : [])
+            .filter((item) => item?.medicine_id === medicineId && (!item.id || !fulfilledItemIds.has(item.id)))
+            .reduce((acc, item) => acc + Math.max(0, Number(item.quantity || 0)), 0);
+          return sum + itemSum;
+        }, 0);
+
+      return Math.max(0, physical - reservedByPrograms - reservedByRequests);
     },
     [inventory, programs, editingProgram?.id]
   );
@@ -579,7 +1004,7 @@ export default function OtherProgramsModule() {
     setIsActionSaving(true);
     setError("");
     try {
-      if (rescheduleToTodayFirst && program.program_date > getTodayIso()) {
+      if (rescheduleToTodayFirst && program.program_date !== getTodayIso()) {
         const rescheduleRes = await saveOtherProgram({
           programId: program.id,
           programName: program.program_name,
@@ -611,7 +1036,7 @@ export default function OtherProgramsModule() {
 
       const nowIso = result.startedAt || new Date().toISOString();
       const updatedDate =
-        rescheduleToTodayFirst && program.program_date > getTodayIso()
+        rescheduleToTodayFirst && program.program_date !== getTodayIso()
           ? getTodayIso()
           : program.program_date;
 
@@ -630,10 +1055,10 @@ export default function OtherProgramsModule() {
       );
 
       setSuccessModal({
-        title: "Program Marked as Ongoing",
+        title: "Program Marked as In Progress",
         message: result.isOfflineQueued
-          ? `"${program.program_name}" is now Ongoing (queued offline). Reserved stock remains protected until final completion.`
-          : `"${program.program_name}" is now Ongoing. Reserved stock remains held until you Complete & Reconcile Stock.`,
+          ? `"${program.program_name}" is now In Progress (queued offline). Reserved stock remains protected until final completion.`
+          : `"${program.program_name}" is now In Progress. Reserved stock remains held until you Complete & Reconcile Stock.`,
       });
 
       if (!result.isOfflineQueued) {
@@ -831,8 +1256,8 @@ export default function OtherProgramsModule() {
             </div>
           )}
 
-          {/* Scheduled Date Detection Notification Banner */}
-          {dueToStartPrograms.length > 0 && (
+          {/* Scheduled Date Detection Notification Banners */}
+          {scheduledTodayPrograms.length > 0 && (
             <div className="mx-6 mt-5 rounded-xl border border-amber-300/80 bg-amber-50/90 px-4 py-3.5 shadow-2xs">
               <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
                 <div className="flex items-start gap-3">
@@ -842,20 +1267,22 @@ export default function OtherProgramsModule() {
                   <div>
                     <div className="flex items-center gap-2 flex-wrap">
                       <p className="text-xs font-black uppercase tracking-wider text-amber-900">
-                        Scheduled Program Today
+                        {scheduledTodayPrograms.length === 1
+                          ? "Scheduled Program Today"
+                          : "Scheduled Programs Today"}
                       </p>
                     </div>
                     <p className="mt-0.5 text-xs font-medium text-amber-800">
-                      {dueToStartPrograms.length === 1 ? (
+                      {scheduledTodayPrograms.length === 1 ? (
                         <>
-                          <strong>{dueToStartPrograms[0].program_name}</strong> is scheduled for{" "}
-                          <strong>{formatDate(dueToStartPrograms[0].program_date)}</strong>. Mark it
-                          as <strong>Ongoing</strong> when the outreach begins.
+                          <strong>{scheduledTodayPrograms[0].program_name}</strong> is scheduled for
+                          today (<strong>{formatDate(scheduledTodayPrograms[0].program_date)}</strong>).
+                          Mark it as <strong>In Progress</strong> when the outreach begins.
                         </>
                       ) : (
                         <>
-                          {dueToStartPrograms.map((p) => p.program_name).join(", ")} are scheduled and
-                          ready to transition to <strong>Ongoing</strong>.
+                          {scheduledTodayPrograms.map((p) => p.program_name).join(", ")} are
+                          scheduled for today and ready to transition to <strong>In Progress</strong>.
                         </>
                       )}
                     </p>
@@ -863,11 +1290,11 @@ export default function OtherProgramsModule() {
                 </div>
 
                 <div className="flex shrink-0 items-center gap-2">
-                  {dueToStartPrograms.length === 1 ? (
+                  {scheduledTodayPrograms.length === 1 ? (
                     <>
                       <button
                         type="button"
-                        onClick={() => openView(dueToStartPrograms[0])}
+                        onClick={() => openView(scheduledTodayPrograms[0])}
                         className="h-8 rounded-lg border border-amber-300 bg-white px-3 text-xs font-bold text-amber-900 hover:bg-amber-100/60 transition cursor-pointer"
                       >
                         View Program
@@ -875,11 +1302,11 @@ export default function OtherProgramsModule() {
                       <button
                         type="button"
                         disabled={isActionSaving}
-                        onClick={() => handleStartProgram(dueToStartPrograms[0], false)}
+                        onClick={() => handleStartProgram(scheduledTodayPrograms[0], false)}
                         className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-amber-600 px-3.5 text-xs font-bold text-white shadow-2xs hover:bg-amber-700 transition cursor-pointer disabled:opacity-50"
                       >
                         <Play className="h-3.5 w-3.5" />
-                        Mark as Ongoing
+                        Mark as In Progress
                       </button>
                     </>
                   ) : (
@@ -888,7 +1315,91 @@ export default function OtherProgramsModule() {
                       onClick={() => setStatusFilter("UPCOMING")}
                       className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-amber-600 px-3.5 text-xs font-bold text-white shadow-2xs hover:bg-amber-700 transition cursor-pointer"
                     >
-                      Review Upcoming ({dueToStartPrograms.length})
+                      Review Upcoming ({scheduledTodayPrograms.length})
+                    </button>
+                  )}
+                </div>
+              </div>
+            </div>
+          )}
+
+          {overduePrograms.length > 0 && (
+            <div className="mx-6 mt-4 rounded-xl border border-[#D9826B]/50 bg-[#FBE9E3]/80 px-4 py-3.5 shadow-2xs">
+              <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+                <div className="flex items-start gap-3">
+                  <span className="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-[#D9826B]/20 text-[#8F3F2B]">
+                    <AlertTriangle className="h-4 w-4" />
+                  </span>
+                  <div>
+                    <p className="text-xs font-black uppercase tracking-wider text-[#8F3F2B]">
+                      {overduePrograms.length === 1
+                        ? "Overdue Program Schedule"
+                        : "Overdue Program Schedules"}
+                    </p>
+                    <p className="mt-0.5 text-xs font-medium text-[#8F3F2B]/90">
+                      {overduePrograms.length === 1 ? (
+                        (() => {
+                          const prog = overduePrograms[0];
+                          const { overdueDays } = getProgramScheduleState(
+                            prog.program_date,
+                            todayIso
+                          );
+                          const overdueAgo =
+                            overdueDays === 1 ? "1 day ago" : `${overdueDays} days ago`;
+                          return (
+                            <>
+                              <strong>{prog.program_name}</strong> was scheduled for{" "}
+                              <strong>{formatDate(prog.program_date)}</strong> ({overdueAgo}) and is
+                              still marked <strong>Upcoming</strong>. Reschedule it or mark it as{" "}
+                              <strong>In Progress</strong>.
+                            </>
+                          );
+                        })()
+                      ) : (
+                        <>
+                          {overduePrograms.map((p) => p.program_name).join(", ")} are past their
+                          scheduled dates and are still marked <strong>Upcoming</strong>.
+                        </>
+                      )}
+                    </p>
+                  </div>
+                </div>
+
+                <div className="flex flex-wrap shrink-0 items-center gap-2">
+                  {overduePrograms.length === 1 ? (
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => openView(overduePrograms[0])}
+                        className="h-8 rounded-lg border border-[#D9826B]/40 bg-white px-3 text-xs font-bold text-[#8F3F2B] hover:bg-[#FBE9E3] transition cursor-pointer"
+                      >
+                        View Program
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => openEdit(overduePrograms[0])}
+                        className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-[#1F4E5A]/30 bg-white px-3 text-xs font-bold text-[#1F4E5A] hover:bg-[#E5EFF1] transition cursor-pointer"
+                      >
+                        <Edit3 className="h-3.5 w-3.5" />
+                        Reschedule
+                      </button>
+                      <button
+                        type="button"
+                        disabled={isActionSaving}
+                        onClick={() => handleStartProgram(overduePrograms[0], false)}
+                        className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-[#D9826B] px-3.5 text-xs font-bold text-white shadow-2xs hover:bg-[#8F3F2B] transition cursor-pointer disabled:opacity-50"
+                      >
+                        <Play className="h-3.5 w-3.5" />
+                        Mark as In Progress
+                      </button>
+                    </>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => setStatusFilter("UPCOMING")}
+                      className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-[#D9826B] px-3.5 text-xs font-bold text-white shadow-2xs hover:bg-[#8F3F2B] transition cursor-pointer"
+                    >
+                      Review Overdue ({overduePrograms.length})
                     </button>
                   )}
                 </div>
@@ -927,12 +1438,12 @@ export default function OtherProgramsModule() {
                   {counts.all}
                 </p>
                 <p className="mt-1 text-xs text-[#5B7077]">
-                  All recorded outreach missions
+                  All recorded outreach programs
                 </p>
               </div>
             </button>
 
-            {/* Card 2: Upcoming Missions */}
+            {/* Card 2: Upcoming Programs */}
             <button
               type="button"
               onClick={() =>
@@ -946,7 +1457,7 @@ export default function OtherProgramsModule() {
             >
               <div className="flex items-start justify-between">
                 <span className="text-xs font-black uppercase tracking-wider text-[#5B7077]">
-                  Upcoming Missions
+                  Upcoming Programs
                 </span>
                 <span
                   className={`rounded-lg p-2 transition-colors duration-150 ${
@@ -968,7 +1479,7 @@ export default function OtherProgramsModule() {
               </div>
             </button>
 
-            {/* Card 3: Ongoing Missions */}
+            {/* Card 3: In Progress Programs */}
             <button
               type="button"
               onClick={() =>
@@ -982,7 +1493,7 @@ export default function OtherProgramsModule() {
             >
               <div className="flex items-start justify-between">
                 <span className="text-xs font-black uppercase tracking-wider text-[#5B7077]">
-                  Ongoing Missions
+                  In Progress Programs
                 </span>
                 <span
                   className={`rounded-lg p-2 transition-colors duration-150 ${
@@ -1004,7 +1515,7 @@ export default function OtherProgramsModule() {
               </div>
             </button>
 
-            {/* Card 4: Completed Missions */}
+            {/* Card 4: Completed Programs */}
             <button
               type="button"
               onClick={() =>
@@ -1018,7 +1529,7 @@ export default function OtherProgramsModule() {
             >
               <div className="flex items-start justify-between">
                 <span className="text-xs font-black uppercase tracking-wider text-[#5B7077]">
-                  Completed Missions
+                  Completed Programs
                 </span>
                 <span
                   className={`rounded-lg p-2 transition-colors duration-150 ${
@@ -1055,7 +1566,7 @@ export default function OtherProgramsModule() {
                   {counts.totalReservedUnits.toLocaleString()}
                 </p>
                 <p className="mt-1 text-xs text-[#5B7077]">
-                  Held for upcoming & ongoing drives
+                  Held for upcoming &amp; in-progress drives
                 </p>
               </div>
             </div>
@@ -1310,19 +1821,19 @@ export default function OtherProgramsModule() {
                         {searchTerm
                           ? "No matching programs found"
                           : statusFilter === "UPCOMING"
-                          ? "No upcoming missions scheduled"
+                          ? "No upcoming programs scheduled"
                           : statusFilter === "ONGOING"
-                          ? "No ongoing missions right now"
+                          ? "No in-progress programs right now"
                           : statusFilter === "COMPLETED"
-                          ? "No completed missions recorded"
+                          ? "No completed programs recorded"
                           : "No programs recorded yet"}
                       </p>
                       <p className="mt-1 text-sm text-[#5B7077]">
                         {searchTerm
                           ? "Try searching for a different program name, description, or medicine."
                           : statusFilter !== "ALL"
-                          ? "There are currently no outreach missions matching this status filter."
-                          : "Add an outreach mission or program to allocate and reserve medicines."}
+                          ? "There are currently no outreach programs matching this status filter."
+                          : "Add an outreach program to allocate and reserve medicines."}
                       </p>
                       <div className="mt-4 flex items-center justify-center gap-2">
                         {(searchTerm || statusFilter !== "ALL" || sortBy !== "date-desc") && (
@@ -1372,7 +1883,7 @@ export default function OtherProgramsModule() {
         <ModalShell
           labelledBy="program-modal-title"
           onClose={closeModal}
-          panelClassName="max-w-3xl"
+          panelClassName="max-w-4xl"
         >
           <form
             onSubmit={saveProgram}
@@ -1403,7 +1914,7 @@ export default function OtherProgramsModule() {
               </p>
             </header>
 
-            <div className="max-h-[72vh] space-y-6 overflow-y-auto px-6 py-5">
+            <div className="max-h-[72vh] space-y-6 overflow-y-auto px-6 pt-5 pb-12">
               {error && (
                 <div className="flex items-center gap-2 rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm font-semibold text-red-700">
                   <AlertTriangle className="h-4 w-4 shrink-0" />
@@ -1497,16 +2008,22 @@ export default function OtherProgramsModule() {
 
               {/* Section 2: Medicine Allocation Table */}
               <div className="rounded-xl border border-[#CFDDE0] bg-white">
-                <div className="flex items-center justify-between border-b border-[#CFDDE0] bg-[#F4F8F8] px-4 py-3 rounded-t-xl">
+                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#CFDDE0] bg-[#F4F8F8] px-4 py-3 rounded-t-xl">
                   <div>
                     <div className="flex items-center gap-2">
                       <Pill className="h-4 w-4 text-[#1F4E5A]" />
                       <h3 className="text-xs font-black uppercase tracking-wider text-[#1B2B30]">
                         2. Medicine Allocation (Reserved Stock)
                       </h3>
+                      {isRefreshingStock && (
+                        <span className="inline-flex items-center gap-1 rounded-full bg-[#E3EEF5] px-2 py-0.5 text-[10px] font-bold text-[#1F4A66]">
+                          <RefreshCw className="h-2.5 w-2.5 animate-spin" />
+                          Syncing CHO stock...
+                        </span>
+                      )}
                     </div>
                     <p className="mt-0.5 text-xs text-[#5B7077]">
-                      Select medicines and planned quantities to reserve from CHO dispensable stock.
+                      Type a medicine name or select from the list to reserve CHO dispensable stock ({medicines.length} available).
                     </p>
                   </div>
                   <button
@@ -1519,7 +2036,7 @@ export default function OtherProgramsModule() {
                 </div>
 
                 {form.medicines.length > 0 && (
-                  <div className="hidden border-b border-[#CFDDE0] bg-[#F4F8F8] px-4 py-2 text-[11px] font-black uppercase tracking-wider text-[#5B7077] sm:grid sm:grid-cols-[1fr_140px_140px_40px] gap-3">
+                  <div className="hidden border-b border-[#CFDDE0] bg-[#F4F8F8] px-4 py-2 text-[11px] font-black uppercase tracking-wider text-[#5B7077] sm:grid sm:grid-cols-[minmax(0,1fr)_125px_125px_36px] gap-3">
                     <span>Medicine</span>
                     <span>Dispensable Stock</span>
                     <span>Reserved Qty</span>
@@ -1550,42 +2067,22 @@ export default function OtherProgramsModule() {
                     return (
                       <div
                         key={`${index}-${line.medicine_id}`}
-                        className="flex flex-col gap-2 p-3 sm:grid sm:grid-cols-[1fr_140px_140px_40px] sm:items-center sm:gap-3 sm:px-4 sm:py-3 transition hover:bg-[#F4F8F8]"
+                        className="flex flex-col gap-2 p-3 sm:grid sm:grid-cols-[minmax(0,1fr)_125px_125px_36px] sm:items-center sm:gap-3 sm:px-4 sm:py-3 transition hover:bg-[#F4F8F8]"
                       >
-                        <div>
+                        <div className="min-w-0">
                           <label className="text-[10px] font-bold uppercase text-[#5B7077] sm:hidden block mb-1">
                             Medicine
                           </label>
-                          <select
+                          <ProgramMedicineCombobox
                             value={line.medicine_id}
-                            onChange={(event) =>
-                              updateMedicineLine(index, "medicine_id", event.target.value)
+                            medicines={medicines}
+                            otherSelectedIds={otherSelectedIds}
+                            getAvailableStock={getAvailableStock}
+                            onChange={(medId) =>
+                              updateMedicineLine(index, "medicine_id", medId)
                             }
-                            className="h-10 w-full rounded-lg border border-[#CFDDE0] bg-white px-3 text-xs font-semibold text-[#1B2B30] outline-none transition focus:border-[#1F4E5A] focus:ring-1 focus:ring-[#1F4E5A] truncate"
                             disabled={isSaving}
-                            required
-                          >
-                            <option value="">Select a medicine...</option>
-                            {medicines.map((medicine) => {
-                              const isAlreadySelected =
-                                otherSelectedIds.has(medicine.id) &&
-                                line.medicine_id !== medicine.id;
-                              return (
-                                <option
-                                  key={medicine.id}
-                                  value={medicine.id}
-                                  disabled={isAlreadySelected}
-                                >
-                                  {medicine.generic_name}
-                                  {medicine.dosage ? ` ${medicine.dosage}` : ""}
-                                  {medicine.brand_name && medicine.brand_name !== "-"
-                                    ? ` • ${medicine.brand_name}`
-                                    : ""}
-                                  {isAlreadySelected ? " — (Already Added)" : ""}
-                                </option>
-                              );
-                            })}
-                          </select>
+                          />
                         </div>
 
                         <div className="flex items-center">
@@ -1594,11 +2091,11 @@ export default function OtherProgramsModule() {
                           </label>
                           {line.medicine_id ? (
                             availableStock > 0 ? (
-                              <span className="inline-flex items-center rounded-md bg-[#E8F5F1] px-2 py-1 text-xs font-bold text-[#2D7A5D]">
+                              <span className="inline-flex items-center whitespace-nowrap rounded-md bg-[#E8F5F1] px-2 py-1 text-xs font-bold text-[#2D7A5D]">
                                 {availableStock.toLocaleString()} {unitLabel}
                               </span>
                             ) : (
-                              <span className="inline-flex items-center rounded-md bg-[#faedf0] px-2 py-1 text-xs font-bold text-[#D9826B]">
+                              <span className="inline-flex items-center whitespace-nowrap rounded-md bg-[#faedf0] px-2 py-1 text-xs font-bold text-[#D9826B]">
                                 Out of Stock
                               </span>
                             )
@@ -1749,8 +2246,8 @@ export default function OtherProgramsModule() {
         >
           {(() => {
             const viewStatus = getProgramStatus(viewingProgram);
-            const isDueTodayOrEarlier =
-              viewingProgram.program_date && viewingProgram.program_date <= todayIso;
+            const scheduleState = getProgramScheduleState(viewingProgram.program_date, todayIso);
+            const isDueTodayOrEarlier = scheduleState.isToday || scheduleState.isOverdue;
             const totalAllocated = (viewingProgram.medicines || []).reduce(
               (sum, item) => sum + getLineAllocated(item),
               0
@@ -1786,9 +2283,14 @@ export default function OtherProgramsModule() {
                       <span className="text-xs font-semibold text-[#69717d]">
                         Scheduled: {formatDate(viewingProgram.program_date)}
                       </span>
-                      {viewStatus === "UPCOMING" && isDueTodayOrEarlier && (
+                      {viewStatus === "UPCOMING" && scheduleState.isToday && (
                         <span className="rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-black uppercase text-amber-800">
                           Scheduled Today · Ready to Start
+                        </span>
+                      )}
+                      {viewStatus === "UPCOMING" && scheduleState.isOverdue && (
+                        <span className="rounded-full border border-[#D9826B]/30 bg-[#FBE9E3] px-2 py-0.5 text-[10px] font-black uppercase text-[#8F3F2B]">
+                          Overdue · {scheduleState.overdueDays === 1 ? "1 Day Past" : `${scheduleState.overdueDays} Days Past`}
                         </span>
                       )}
                     </div>
@@ -1822,12 +2324,19 @@ export default function OtherProgramsModule() {
                           <span className="font-bold">Active Stock Reservation: </span>
                           <strong>{totalAllocated.toLocaleString()} units</strong> are currently
                           held on RESERVED status. Physical CHO stock will only be deducted once the
-                          program is marked <strong>Ongoing</strong> and finalized via{" "}
+                          program is marked <strong>In Progress</strong> and finalized via{" "}
                           <strong>Complete &amp; Reconcile Stock</strong>.
+                          {scheduleState.isOverdue && (
+                            <p className="mt-1 text-[11px] font-semibold text-[#8F3F2B]">
+                              Scheduled date ({formatDate(viewingProgram.program_date)}) has passed. Click{" "}
+                              <strong>Edit / Reschedule</strong> above to align the date, or{" "}
+                              <strong>Mark as In Progress</strong> if the outreach already began.
+                            </p>
+                          )}
                           {!isDueTodayOrEarlier && (
                             <p className="mt-1 text-[11px] font-semibold text-[#285E7D]">
                               Need to hold this program today instead of {formatDate(viewingProgram.program_date)}? Use{" "}
-                              <strong>Reschedule to Today &amp; Start</strong> below.
+                              <strong>Reschedule to Today &amp; Mark In Progress</strong> below.
                             </p>
                           )}
                         </div>
@@ -1839,7 +2348,7 @@ export default function OtherProgramsModule() {
                     <div className="flex items-start gap-2.5 rounded-lg border border-[#D99B26]/40 bg-[#FEF6E7] p-3.5 text-xs text-[#9A6700]">
                       <Activity className="h-4 w-4 shrink-0 text-[#D99B26] mt-0.5 animate-pulse" />
                       <div>
-                        <span className="font-bold">Program Currently Ongoing: </span>
+                        <span className="font-bold">Program Currently In Progress: </span>
                         <strong>{totalAllocated.toLocaleString()} units</strong> are deployed for
                         this outreach. You can still click <strong>Edit Allocation</strong> if
                         adjustments are needed, or click <strong>Complete &amp; Reconcile Stock</strong>{" "}
@@ -2050,7 +2559,7 @@ export default function OtherProgramsModule() {
                             onClick={() => openActionConfirmation("start", viewingProgram)}
                             className="inline-flex h-10 items-center gap-1.5 rounded-lg bg-[#D99B26] px-5 text-xs font-bold text-white shadow-xs hover:bg-[#b8821d] transition cursor-pointer disabled:opacity-50"
                           >
-                            <Play className="h-3.5 w-3.5" /> Mark as Ongoing
+                            <Play className="h-3.5 w-3.5" /> Mark as In Progress
                           </button>
                         ) : (
                           <button
@@ -2060,9 +2569,9 @@ export default function OtherProgramsModule() {
                               openActionConfirmation("reschedule-start", viewingProgram)
                             }
                             className="inline-flex h-10 items-center gap-1.5 rounded-lg bg-[#1F4E5A] px-4 text-xs font-bold text-white shadow-xs hover:bg-[#163a43] transition cursor-pointer disabled:opacity-50"
-                            title="Reschedule this program's date to today and mark it as Ongoing"
+                            title="Reschedule this program's date to today and mark it as In Progress"
                           >
-                            <CalendarDays className="h-3.5 w-3.5" /> Reschedule to Today &amp; Mark Ongoing
+                            <CalendarDays className="h-3.5 w-3.5" /> Reschedule to Today &amp; Mark In Progress
                           </button>
                         )}
                       </div>
@@ -2343,8 +2852,8 @@ export default function OtherProgramsModule() {
                   {pendingAction.action === "cancel"
                     ? `Cancel ${pendingAction.program.program_name}?`
                     : pendingAction.action === "reschedule-start"
-                    ? `Reschedule to Today & Mark ${pendingAction.program.program_name} as Ongoing?`
-                    : `Mark ${pendingAction.program.program_name} as Ongoing?`}
+                    ? `Reschedule to Today & Mark ${pendingAction.program.program_name} as In Progress?`
+                    : `Mark ${pendingAction.program.program_name} as In Progress?`}
                 </h2>
               </div>
             </header>
@@ -2353,8 +2862,8 @@ export default function OtherProgramsModule() {
                 {pendingAction.action === "cancel"
                   ? "This will release the reserved medicine allocation back into CHO dispensable stock and mark the program as Cancelled."
                   : pendingAction.action === "reschedule-start"
-                  ? `This will update the scheduled date from ${formatDate(pendingAction.program.program_date)} to Today (${formatDate(todayIso)}) and transition the program status to Ongoing while keeping its allocated stock reserved.`
-                  : "This will transition the program status from Upcoming to Ongoing. Allocated medicines will remain protected under Reserved Stock until you Complete & Reconcile Stock."}
+                  ? `This will update the scheduled date from ${formatDate(pendingAction.program.program_date)} to Today (${formatDate(todayIso)}) and transition the program status to In Progress while keeping its allocated stock reserved.`
+                  : "This will transition the program status from Upcoming to In Progress. Allocated medicines will remain protected under Reserved Stock until you Complete & Reconcile Stock."}
               </p>
             </div>
             <footer className="flex justify-end gap-2 border-t border-[#e5e7eb] px-6 py-4 bg-slate-50/50">
@@ -2381,8 +2890,8 @@ export default function OtherProgramsModule() {
                   : pendingAction.action === "cancel"
                   ? "Confirm Cancellation"
                   : pendingAction.action === "reschedule-start"
-                  ? "Reschedule & Mark Ongoing"
-                  : "Mark as Ongoing"}
+                  ? "Reschedule & Mark In Progress"
+                  : "Mark as In Progress"}
               </button>
             </footer>
           </div>

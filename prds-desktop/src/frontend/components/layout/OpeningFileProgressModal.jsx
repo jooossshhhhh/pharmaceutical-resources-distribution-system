@@ -214,6 +214,13 @@ function FormatBadge({ format }) {
       </span>
     );
   }
+  if (format === "PDF") {
+    return (
+      <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-rose-100 text-[10px] font-black text-rose-800">
+        PDF
+      </span>
+    );
+  }
   if (format === "CSV") {
     return (
       <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-sky-100 text-[10px] font-black text-sky-800">

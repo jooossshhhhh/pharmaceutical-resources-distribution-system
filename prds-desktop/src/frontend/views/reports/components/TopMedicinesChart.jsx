@@ -50,9 +50,11 @@ export default function TopMedicinesChart({
         <h3 className="text-sm font-bold text-[#1B2B30]">
           {title}
         </h3>
-        <span className="text-[11px] font-medium text-[#5B7077]">
-          {subtitle}
-        </span>
+        {subtitle ? (
+          <span className="text-[11px] font-medium text-[#5B7077]">
+            {subtitle}
+          </span>
+        ) : null}
       </div>
 
       <div className="h-[210px] w-full">

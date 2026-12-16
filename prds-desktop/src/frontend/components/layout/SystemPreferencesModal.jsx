@@ -1,4 +1,6 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
+import { useNavigate } from "react-router-dom";
+import { HelpCircle } from "lucide-react";
 import {
   getDownloadPreferences,
   saveDownloadPreferences,
@@ -15,24 +17,26 @@ import { getAppVersion } from "../../../backend/services/updaterService";
 import AppUpdateModal from "../common/AppUpdateModal";
 
 export default function SystemPreferencesModal({ isOpen, onClose }) {
+  const navigate = useNavigate();
   const [downloadPath, setDownloadPath] = useState("");
-  const [defaultFormat, setDefaultFormat] = useState("xlsx");
   const [notifyOnExport, setNotifyOnExport] = useState(true);
   const [isSaved, setIsSaved] = useState(false);
   const [isPickingFolder, setIsPickingFolder] = useState(false);
   const [showFolderModal, setShowFolderModal] = useState(false);
   const [showUpdateModal, setShowUpdateModal] = useState(false);
-  const [appVersion, setAppVersion] = useState("1.0.0");
+  const [appVersion, setAppVersion] = useState("1.0.4");
 
   const [initialScale, setInitialScale] = useState("medium");
   const [uiScale, setUiScale] = useState("medium");
   const [recommendedScale, setRecommendedScale] = useState("medium");
 
   useEffect(() => {
-    if (isOpen) {
+    if (!isOpen) return undefined;
+    let cancelled = false;
+    const timer = setTimeout(() => {
+      if (cancelled) return;
       const prefs = getDownloadPreferences();
       setDownloadPath(prefs.downloadPath || "Downloads\\PRDS_Exports");
-      setDefaultFormat(prefs.defaultFormat || "xlsx");
       setNotifyOnExport(prefs.notifyOnExport ?? true);
 
       const currentScale = getSavedUiScale();
@@ -43,9 +47,43 @@ export default function SystemPreferencesModal({ isOpen, onClose }) {
       setIsSaved(false);
       setIsPickingFolder(false);
       setShowFolderModal(false);
-      getAppVersion().then(setAppVersion).catch(() => {});
-    }
+      getAppVersion()
+        .then((version) => {
+          if (!cancelled) setAppVersion(version);
+        })
+        .catch(() => {});
+    }, 0);
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
   }, [isOpen]);
+
+  const handleCancel = useCallback(() => {
+    applyUiScale(initialScale);
+    onClose();
+  }, [initialScale, onClose]);
+
+  useEffect(() => {
+    if (!isOpen) return undefined;
+    const handleKeyDown = (event) => {
+      if (event.key !== "Escape") return;
+      if (showFolderModal) {
+        event.preventDefault();
+        setShowFolderModal(false);
+        return;
+      }
+      if (showUpdateModal) {
+        event.preventDefault();
+        setShowUpdateModal(false);
+        return;
+      }
+      event.preventDefault();
+      handleCancel();
+    };
+    window.addEventListener("keydown", handleKeyDown);
+    return () => window.removeEventListener("keydown", handleKeyDown);
+  }, [isOpen, showFolderModal, showUpdateModal, handleCancel]);
 
   if (!isOpen) return null;
 
@@ -86,11 +124,6 @@ export default function SystemPreferencesModal({ isOpen, onClose }) {
     applyUiScale("medium");
   };
 
-  const handleCancel = () => {
-    applyUiScale(initialScale);
-    onClose();
-  };
-
   const handleSave = (e) => {
     e?.preventDefault();
     const cleanPath = downloadPath.trim() || "Downloads\\PRDS_Exports";
@@ -113,44 +146,49 @@ export default function SystemPreferencesModal({ isOpen, onClose }) {
     setDownloadPath("Downloads\\PRDS_Exports");
   };
 
+  const handleOpenFaqModule = () => {
+    onClose?.();
+    navigate("/faq");
+  };
+
   return (
     <>
       <div
         role="dialog"
         aria-modal="true"
         aria-labelledby="system-preferences-title"
-        className="fixed inset-0 z-[9990] flex items-center justify-center bg-black/45 px-4 pt-14 pb-6 backdrop-blur-xs transition-opacity"
+        className="prds-modal-root fixed inset-0 z-[9990] flex items-center justify-center bg-[radial-gradient(ellipse_at_center,_rgba(51,65,85,0.20)_0%,_rgba(30,41,59,0.32)_100%)] px-4 pt-14 pb-6 backdrop-blur-[1.5px] backdrop-saturate-[70%] transition-opacity"
       >
-        <div className="relative flex max-h-[calc(100vh-5rem)] w-full max-w-[540px] flex-col rounded-2xl border border-[#d8dadc] bg-white shadow-2xl shadow-neutral-900/20 animate-in fade-in zoom-in-95 duration-200">
-          {/* Header (Close icon removed per user preference) */}
-          <div className="flex shrink-0 items-center justify-between border-b border-[#e2e4e8] px-6 py-4">
+        <div className="prds-modal-panel-enter relative flex max-h-[calc(100vh-5rem)] w-full max-w-[560px] flex-col overflow-hidden rounded-2xl border border-[#CFDDE0] bg-[#F9FBFB] shadow-[0_20px_25px_-5px_rgba(15,23,42,0.16),0_8px_10px_-6px_rgba(15,23,42,0.1),0_0_0_1px_rgba(15,23,42,0.08)]">
+          {/* Header */}
+          <div className="flex shrink-0 items-center justify-between border-b border-[#CFDDE0] bg-[#E5EFF1]/45 px-6 py-4">
             <div className="flex items-center gap-3">
-              <span className="flex h-9 w-9 items-center justify-center rounded-xl bg-[#eff4ff] text-[#003b7a]">
+              <span className="flex h-9 w-9 items-center justify-center rounded-xl border border-[#CFDDE0] bg-[#E3EEF5] text-[#1F4A66] shadow-2xs">
                 <SettingsGearIcon />
               </span>
               <div>
-                <h2 id="system-preferences-title" className="text-base font-black text-[#0d1117]">
+                <h2 id="system-preferences-title" className="text-base font-bold text-[#1B2B30]">
                   System Preferences
                 </h2>
-                <p className="text-xs font-medium text-[#5f6673]">
-                  Desktop download path & UI scale configuration
+                <p className="text-xs font-medium text-[#5B7077]">
+                  Desktop download path &amp; UI scale configuration
                 </p>
               </div>
             </div>
           </div>
 
           {/* Form Body */}
-          <form onSubmit={handleSave} className="flex-1 overflow-y-auto p-6 space-y-5">
+          <form onSubmit={handleSave} className="prds-modal-scrollbar flex-1 space-y-5 overflow-y-auto p-6">
             {/* Download Path Section */}
             <div className="space-y-2">
               <div className="flex items-center justify-between">
-                <label htmlFor="pref-download-path" className="text-xs font-black uppercase tracking-wider text-[#0d1117]">
+                <label htmlFor="pref-download-path" className="text-xs font-bold uppercase tracking-wider text-[#1B2B30]">
                   Default Download Path
                 </label>
                 <button
                   type="button"
                   onClick={handleResetDefault}
-                  className="text-xs font-bold text-[#007f5f] hover:underline cursor-pointer"
+                  className="text-xs font-bold text-[#34769B] hover:text-[#1F4A66] hover:underline cursor-pointer"
                 >
                   Reset to Default
                 </button>
@@ -158,7 +196,7 @@ export default function SystemPreferencesModal({ isOpen, onClose }) {
 
               {/* Editable Input + Browse Button */}
               <div className="relative flex items-center">
-                <div className="pointer-events-none absolute inset-y-0 left-0 flex items-center pl-3.5 text-[#5f6673]">
+                <div className="pointer-events-none absolute inset-y-0 left-0 flex items-center pl-3.5 text-[#5B7077]">
                   <FolderIcon />
                 </div>
                 <input
@@ -167,13 +205,13 @@ export default function SystemPreferencesModal({ isOpen, onClose }) {
                   value={downloadPath}
                   onChange={(e) => setDownloadPath(e.target.value)}
                   placeholder="Downloads\PRDS_Exports"
-                  className="h-11 w-full rounded-xl border border-[#d8dadc] bg-white pl-10 pr-24 text-xs font-bold text-[#0d1117] outline-none transition focus:border-[#007f5f] focus:ring-1 focus:ring-[#007f5f]/30"
+                  className="h-11 w-full rounded-xl border border-[#CFDDE0] bg-white pl-10 pr-24 text-xs font-bold text-[#1B2B30] outline-none transition focus:border-[#34769B] focus:ring-2 focus:ring-[#34769B]/20"
                 />
                 <button
                   type="button"
                   onClick={handleBrowseFolder}
                   disabled={isPickingFolder}
-                  className="absolute inset-y-1.5 right-1.5 flex items-center gap-1.5 rounded-lg border border-[#c2e7da] bg-[#f0fdf9] px-3 text-xs font-bold text-[#007f5f] shadow-2xs hover:bg-[#e8fff7] hover:border-[#007f5f] transition cursor-pointer disabled:opacity-50"
+                  className="btn-secondary absolute inset-y-1.5 right-1.5 flex items-center gap-1.5 rounded-lg px-3 text-xs font-bold text-[#1F4A66] shadow-2xs hover:border-[#34769B]/50 hover:bg-[#E3EEF5]/60 transition cursor-pointer disabled:opacity-50"
                 >
                   <FolderOpenMiniIcon />
                   {isPickingFolder ? "Opening..." : "Browse"}
@@ -182,7 +220,7 @@ export default function SystemPreferencesModal({ isOpen, onClose }) {
 
               {/* Quick Presets */}
               <div className="flex flex-wrap items-center gap-1.5 pt-1">
-                <span className="text-[10px] font-bold text-[#5f6673] uppercase tracking-wider">Presets:</span>
+                <span className="text-[10px] font-bold text-[#5B7077] uppercase tracking-wider">Presets:</span>
                 {[
                   { label: "Downloads\\PRDS_Exports", badge: "Default" },
                   { label: "Documents\\PRDS_Exports", badge: null },
@@ -192,15 +230,15 @@ export default function SystemPreferencesModal({ isOpen, onClose }) {
                     key={item.label}
                     type="button"
                     onClick={() => setDownloadPath(item.label)}
-                    className={`inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-[11px] font-medium transition cursor-pointer ${
+                    className={`inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-[11px] transition cursor-pointer ${
                       downloadPath === item.label
-                        ? "border-[#007f5f] bg-[#e8fff7] text-[#007f5f] font-bold"
-                        : "border-[#e2e4e8] bg-[#f8f9fc] text-[#42474e] hover:bg-[#f1f3f5]"
+                        ? "border-[#34769B] bg-[#E3EEF5] text-[#1F4A66] font-bold"
+                        : "border-[#CFDDE0] bg-white text-[#5B7077] font-medium hover:bg-[#E5EFF1]/60 hover:text-[#1B2B30]"
                     }`}
                   >
                     <span>{item.label}</span>
                     {item.badge && (
-                      <span className="rounded bg-[#007f5f]/15 px-1 text-[9px] font-black text-[#007f5f]">
+                      <span className="rounded bg-[#34769B]/15 px-1 text-[9px] font-bold text-[#1F4A66]">
                         {item.badge}
                       </span>
                     )}
@@ -208,12 +246,12 @@ export default function SystemPreferencesModal({ isOpen, onClose }) {
                 ))}
               </div>
 
-              <div className="flex items-center justify-between text-[11px] font-medium text-[#5f6673]">
-                <span>Type any path or click <strong className="text-[#007f5f]">Browse</strong> to select a folder.</span>
+              <div className="flex items-center justify-between text-[11px] font-medium text-[#5B7077]">
+                <span>Type any path or click <strong className="text-[#1F4A66]">Browse</strong> to select a folder.</span>
                 <button
                   type="button"
                   onClick={() => setShowFolderModal(true)}
-                  className="text-[#007f5f] hover:underline cursor-pointer font-bold inline-flex items-center gap-1"
+                  className="text-[#34769B] hover:text-[#1F4A66] hover:underline cursor-pointer font-bold inline-flex items-center gap-1"
                 >
                   <InfoIcon />
                   Folder Guide
@@ -222,15 +260,15 @@ export default function SystemPreferencesModal({ isOpen, onClose }) {
             </div>
 
             {/* Display & Interface Scale Section */}
-            <div className="space-y-2.5 pt-2 border-t border-[#f0f2f5]">
+            <div className="space-y-2.5 pt-3 border-t border-[#CFDDE0]/80">
               <div className="flex items-center justify-between">
                 <div className="flex items-center gap-2">
-                  <label className="text-xs font-black uppercase tracking-wider text-[#0d1117]">
-                    Display & Interface Scale
+                  <label className="text-xs font-bold uppercase tracking-wider text-[#1B2B30]">
+                    Display &amp; Interface Scale
                   </label>
                   {recommendedScale && (
-                    <span className="inline-flex items-center gap-1 rounded-full bg-[#eff4ff] px-2 py-0.5 text-[10px] font-bold text-[#003b7a]">
-                      <span className="h-1.5 w-1.5 rounded-full bg-[#3b82f6]"></span>
+                    <span className="inline-flex items-center gap-1 rounded-full border border-[#34769B]/20 bg-[#E3EEF5] px-2 py-0.5 text-[10px] font-bold text-[#1F4A66]">
+                      <span className="h-1.5 w-1.5 rounded-full bg-[#34769B]"></span>
                       Recommended: {UI_SCALE_PRESETS.find((p) => p.id === recommendedScale)?.label}
                     </span>
                   )}
@@ -239,7 +277,7 @@ export default function SystemPreferencesModal({ isOpen, onClose }) {
                   <button
                     type="button"
                     onClick={handleResetScale}
-                    className="text-xs font-bold text-[#007f5f] hover:underline cursor-pointer"
+                    className="text-xs font-bold text-[#34769B] hover:text-[#1F4A66] hover:underline cursor-pointer"
                   >
                     Reset to Standard
                   </button>
@@ -257,26 +295,26 @@ export default function SystemPreferencesModal({ isOpen, onClose }) {
                       onClick={() => handleScaleChange(preset.id)}
                       className={`group relative flex flex-col items-center justify-between rounded-xl border p-2.5 text-center transition cursor-pointer ${
                         isSelected
-                          ? "border-[#007f5f] bg-[#e8fff7] ring-2 ring-[#007f5f]/30 shadow-xs"
-                          : "border-[#e2e4e8] bg-[#f8f9fc] hover:border-[#b0b8c1] hover:bg-white text-[#42474e]"
+                          ? "border-[#34769B] bg-[#E3EEF5]/70 ring-2 ring-[#34769B]/20 shadow-xs"
+                          : "border-[#CFDDE0] bg-white hover:border-[#34769B]/50 hover:bg-[#F9FBFB] text-[#5B7077]"
                       }`}
                     >
                       <div className="flex h-6 w-full items-center justify-center">
                         <span
-                          className={`rounded-md px-1.5 py-0.5 text-[10px] font-black transition ${
+                          className={`rounded-md px-1.5 py-0.5 text-[10px] font-bold transition ${
                             isSelected
-                              ? "bg-[#007f5f] text-white"
-                              : "bg-[#e2e4e8] text-[#5f6673] group-hover:bg-[#d0d7de]"
+                              ? "bg-[#34769B] text-white"
+                              : "bg-[#E5EFF1] text-[#5B7077] group-hover:bg-[#CFDDE0]/70"
                           }`}
                         >
                           {preset.percent}
                         </span>
                       </div>
                       <div className="mt-1 space-y-0.5">
-                        <p className={`text-xs font-black ${isSelected ? "text-[#007f5f]" : "text-[#0d1117]"}`}>
+                        <p className={`text-xs font-bold ${isSelected ? "text-[#1F4A66]" : "text-[#1B2B30]"}`}>
                           {preset.label}
                         </p>
-                        <p className="text-[10px] font-medium text-[#5f6673]">
+                        <p className="text-[10px] font-medium text-[#5B7077]">
                           {preset.sublabel}
                         </p>
                       </div>
@@ -285,22 +323,22 @@ export default function SystemPreferencesModal({ isOpen, onClose }) {
                 })}
               </div>
 
-              <div className="flex items-center justify-between text-[11px] font-medium text-[#5f6673]">
+              <div className="flex items-center justify-between text-[11px] font-medium text-[#5B7077]">
                 <span>
                   {UI_SCALE_PRESETS.find((p) => p.id === uiScale)?.description || "Adapts overall interface sizing"}
                 </span>
-                <span className="text-[10px] font-bold text-[#007f5f] uppercase tracking-wider">
+                <span className="rounded-full bg-[#E2F3EC] px-2 py-0.5 text-[10px] font-bold text-[#226048] uppercase tracking-wider">
                   Live Preview
                 </span>
               </div>
             </div>
 
             {/* Export Notifications */}
-            <div className="pt-2 border-t border-[#f0f2f5]">
-              <label className="flex cursor-pointer items-center justify-between rounded-xl p-2 hover:bg-[#f8f9fc] transition">
+            <div className="pt-2 border-t border-[#CFDDE0]/80">
+              <label className="flex cursor-pointer items-center justify-between rounded-xl p-2 hover:bg-[#E5EFF1]/50 transition">
                 <div className="space-y-0.5">
-                  <p className="text-xs font-bold text-[#0d1117]">Notification on Export</p>
-                  <p className="text-[11px] font-medium text-[#5f6673]">
+                  <p className="text-xs font-bold text-[#1B2B30]">Notification on Export</p>
+                  <p className="text-[11px] font-medium text-[#5B7077]">
                     Show the Downloads indicator and alert when a file finishes exporting
                   </p>
                 </div>
@@ -308,26 +346,53 @@ export default function SystemPreferencesModal({ isOpen, onClose }) {
                   type="checkbox"
                   checked={notifyOnExport}
                   onChange={(e) => setNotifyOnExport(e.target.checked)}
-                  className="h-4 w-4 rounded border-[#d8dadc] text-[#007f5f] focus:ring-[#007f5f]"
+                  className="h-4 w-4 rounded border-[#CFDDE0] accent-[#34769B] cursor-pointer focus:ring-[#34769B]"
                 />
               </label>
             </div>
 
+            {/* Help Center & System FAQ Section */}
+            <div className="pt-2 border-t border-[#CFDDE0]/80">
+              <div className="flex items-center justify-between gap-3 rounded-2xl border border-[#CFDDE0] bg-white p-3.5">
+                <div className="flex items-center gap-3 min-w-0">
+                  <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-[#34769B]/20 bg-[#E3EEF5] text-[#1F4A66] shadow-2xs">
+                    <HelpCircle className="h-4.5 w-4.5" />
+                  </span>
+                  <div className="min-w-0">
+                    <p className="text-xs font-bold text-[#1B2B30]">
+                      Help Center, Tutorials &amp; FAQ
+                    </p>
+                    <p className="text-[11px] font-medium text-[#5B7077]">
+                      Detailed guides for every module, rules &amp; keyword search
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={handleOpenFaqModule}
+                  className="flex h-8.5 shrink-0 items-center gap-1.5 rounded-xl border border-[#34769B]/30 bg-[#E3EEF5] px-3 text-xs font-bold text-[#1F4A66] shadow-2xs hover:bg-[#34769B] hover:text-white hover:border-[#34769B] transition cursor-pointer"
+                >
+                  <HelpCircle className="h-3.5 w-3.5" />
+                  Open FAQ
+                </button>
+              </div>
+            </div>
+
             {/* Software Updates Section */}
-            <div className="pt-2 border-t border-[#f0f2f5]">
-              <div className="flex items-center justify-between rounded-2xl border border-[#e2e4e8] bg-[#f8f9fc] p-3.5">
+            <div className="pt-2 border-t border-[#CFDDE0]/80">
+              <div className="flex items-center justify-between rounded-2xl border border-[#CFDDE0] bg-white p-3.5">
                 <div className="flex items-center gap-3">
-                  <span className="flex h-9 w-9 items-center justify-center rounded-xl bg-white border border-[#d8dadc] text-[#007f5f] shadow-2xs">
+                  <span className="flex h-9 w-9 items-center justify-center rounded-xl border border-[#4C9F80]/25 bg-[#E2F3EC] text-[#226048] shadow-2xs">
                     <PackageIcon />
                   </span>
                   <div>
                     <div className="flex items-center gap-1.5">
-                      <p className="text-xs font-black text-[#0d1117]">PRDS Naga Desktop</p>
-                      <span className="rounded-md bg-emerald-100 px-1.5 py-0.5 text-[9px] font-black text-emerald-800">
+                      <p className="text-xs font-bold text-[#1B2B30]">PRDS Naga Desktop</p>
+                      <span className="rounded-md bg-[#E2F3EC] px-1.5 py-0.5 text-[9px] font-bold text-[#226048]">
                         v{appVersion}
                       </span>
                     </div>
-                    <p className="text-[11px] font-medium text-[#5f6673]">
+                    <p className="text-[11px] font-medium text-[#5B7077]">
                       Official release channel
                     </p>
                   </div>
@@ -335,7 +400,7 @@ export default function SystemPreferencesModal({ isOpen, onClose }) {
                 <button
                   type="button"
                   onClick={() => setShowUpdateModal(true)}
-                  className="flex h-8.5 items-center gap-1.5 rounded-xl border border-[#c2e7da] bg-[#f0fdf9] px-3 text-xs font-bold text-[#007f5f] shadow-2xs hover:bg-[#e8fff7] hover:border-[#007f5f] transition cursor-pointer"
+                  className="btn-secondary flex h-8.5 items-center gap-1.5 rounded-xl px-3 text-xs font-bold text-[#1F4A66] shadow-2xs hover:bg-[#E3EEF5]/60 hover:border-[#34769B]/50 transition cursor-pointer"
                 >
                   <RefreshIcon />
                   Check for Updates
@@ -344,17 +409,21 @@ export default function SystemPreferencesModal({ isOpen, onClose }) {
             </div>
 
             {/* Footer Actions */}
-            <div className="flex shrink-0 items-center justify-end gap-3 pt-3 border-t border-[#e2e4e8]">
+            <div className="flex shrink-0 items-center justify-end gap-3 pt-3 border-t border-[#CFDDE0]">
               <button
                 type="button"
                 onClick={handleCancel}
-                className="h-9 rounded-xl border border-[#d8dadc] bg-white px-4 text-xs font-bold text-[#42474e] hover:bg-[#f8f9fc] transition cursor-pointer"
+                className="btn-secondary h-9 rounded-xl px-4 text-xs font-bold transition cursor-pointer"
               >
                 Close
               </button>
               <button
                 type="submit"
-                className="flex h-9 items-center gap-2 rounded-xl bg-[#007f5f] px-5 text-xs font-black text-white hover:bg-[#00694e] shadow-sm transition cursor-pointer"
+                className={`flex h-9 items-center gap-2 rounded-xl px-5 text-xs font-bold text-white shadow-sm transition cursor-pointer ${
+                  isSaved
+                    ? "border border-[#226048] bg-[#4C9F80]"
+                    : "btn-primary"
+                }`}
               >
                 {isSaved ? (
                   <>
@@ -404,51 +473,43 @@ function FolderRestrictedSystemModal({ currentPath, onSelectPath, onClose }) {
       role="alertdialog"
       aria-modal="true"
       aria-labelledby="folder-notice-title"
-      className="fixed inset-0 z-[9995] flex items-center justify-center bg-black/60 px-4 pt-14 pb-6 backdrop-blur-xs transition-opacity animate-in fade-in duration-150"
+      className="fixed inset-0 z-[9995] flex items-center justify-center bg-[radial-gradient(ellipse_at_center,_rgba(51,65,85,0.20)_0%,_rgba(30,41,59,0.32)_100%)] px-4 pt-14 pb-6 backdrop-blur-[1.5px] backdrop-saturate-[70%] transition-opacity"
     >
-      <div className="relative w-full max-w-[500px] max-h-[calc(100vh-5rem)] overflow-y-auto rounded-2xl border border-[#e2e4e8] bg-white p-6 shadow-2xl animate-in zoom-in-95 duration-150 space-y-4">
+      <div className="prds-modal-panel-enter prds-modal-scrollbar relative w-full max-w-[500px] max-h-[calc(100vh-5rem)] overflow-y-auto rounded-2xl border border-[#CFDDE0] bg-[#F9FBFB] p-6 shadow-2xl space-y-4">
         {/* Header Badge */}
         <div className="flex items-start justify-between">
           <div className="flex items-center gap-3">
-            <span className="flex h-10 w-10 items-center justify-center rounded-xl bg-amber-50 text-amber-600 border border-amber-200">
+            <span className="flex h-10 w-10 items-center justify-center rounded-xl border border-[#D9826B]/30 bg-[#FBE9E3] text-[#8F3F2B]">
               <ShieldAlertIcon />
             </span>
             <div>
-              <h3 id="folder-notice-title" className="text-base font-black text-[#0d1117]">
-                Can't open this folder directly
+              <h3 id="folder-notice-title" className="text-base font-bold text-[#1B2B30]">
+                Can&apos;t open this folder directly
               </h3>
-              <p className="text-xs font-medium text-[#5f6673]">
-                Windows & Web Security Restriction
+              <p className="text-xs font-medium text-[#5B7077]">
+                Windows &amp; Web Security Restriction
               </p>
             </div>
           </div>
-          <button
-            type="button"
-            onClick={onClose}
-            className="flex h-8 w-8 items-center justify-center rounded-lg text-[#5f6673] hover:bg-[#f1f3f5] hover:text-[#0d1117] transition cursor-pointer"
-            aria-label="Close"
-          >
-            <CloseIcon />
-          </button>
         </div>
 
         {/* Message Box mirroring the exact error */}
-        <div className="rounded-xl border border-amber-200 bg-amber-50/70 p-3.5 text-xs text-amber-900 space-y-2">
-          <p className="font-bold text-[#b45309] flex items-center gap-1.5">
+        <div className="rounded-xl border border-[#D9826B]/30 bg-[#FBE9E3]/70 p-3.5 text-xs text-[#8F3F2B] space-y-2">
+          <p className="font-bold flex items-center gap-1.5">
             <InfoIcon />
             <span>Root Downloads folder contains protected system files</span>
           </p>
-          <p className="text-[11px] leading-relaxed text-amber-800">
+          <p className="text-[11px] leading-relaxed text-[#8F3F2B]/90">
             Windows and web runtime security restrict direct selection of the root <strong>Downloads</strong> directory. To ensure safe file exports without OS permission errors, PRDS saves files inside an organized subfolder.
           </p>
-          <p className="text-[11px] leading-relaxed text-amber-800 font-medium">
+          <p className="text-[11px] leading-relaxed text-[#8F3F2B] font-medium">
             <strong>Choose a designated subfolder below</strong> or type your desired folder path:
           </p>
         </div>
 
         {/* Recommended 1-Click Subfolders */}
         <div className="space-y-2">
-          <label className="text-[11px] font-black uppercase tracking-wider text-[#0d1117]">
+          <label className="text-[11px] font-bold uppercase tracking-wider text-[#1B2B30]">
             Select Recommended Folder:
           </label>
           <div className="space-y-1.5">
@@ -478,25 +539,25 @@ function FolderRestrictedSystemModal({ currentPath, onSelectPath, onClose }) {
                 onClick={() => setCustomPath(option.path)}
                 className={`w-full flex items-center justify-between rounded-xl border p-2.5 text-left transition cursor-pointer ${
                   customPath === option.path
-                    ? "border-[#007f5f] bg-[#e8fff7] text-[#007f5f] ring-1 ring-[#007f5f]/30"
-                    : "border-[#d8dadc] bg-white hover:bg-[#f8f9fc] hover:border-[#007f5f]"
+                    ? "border-[#34769B] bg-[#E3EEF5]/70 text-[#1F4A66] ring-1 ring-[#34769B]/25"
+                    : "border-[#CFDDE0] bg-white hover:bg-[#E5EFF1]/50 hover:border-[#34769B]/50"
                 }`}
               >
                 <div className="flex items-center gap-2.5">
                   <FolderIcon />
                   <div>
                     <div className="flex items-center gap-1.5">
-                      <span className="text-xs font-bold text-[#0d1117]">{option.title}</span>
+                      <span className="text-xs font-bold text-[#1B2B30]">{option.title}</span>
                       {option.recommended && (
-                        <span className="rounded bg-[#007f5f] px-1.5 py-0.2 text-[9px] font-black text-white">
+                        <span className="rounded bg-[#E2F3EC] px-1.5 py-0.2 text-[9px] font-bold text-[#226048]">
                           Recommended
                         </span>
                       )}
                     </div>
-                    <p className="text-[10px] text-[#5f6673]">{option.desc}</p>
+                    <p className="text-[10px] text-[#5B7077]">{option.desc}</p>
                   </div>
                 </div>
-                <span className={`text-xs font-bold ${customPath === option.path ? "text-[#007f5f]" : "text-[#5f6673]"}`}>
+                <span className={`text-xs font-bold ${customPath === option.path ? "text-[#1F4A66]" : "text-[#5B7077]"}`}>
                   {customPath === option.path ? "Selected" : "Select"}
                 </span>
               </button>
@@ -506,7 +567,7 @@ function FolderRestrictedSystemModal({ currentPath, onSelectPath, onClose }) {
 
         {/* Or Type Custom Path */}
         <div className="space-y-1.5 pt-1">
-          <label htmlFor="custom-folder-input" className="text-[11px] font-black uppercase tracking-wider text-[#0d1117]">
+          <label htmlFor="custom-folder-input" className="text-[11px] font-bold uppercase tracking-wider text-[#1B2B30]">
             Or enter custom folder path:
           </label>
           <div className="flex items-center gap-2">
@@ -516,17 +577,17 @@ function FolderRestrictedSystemModal({ currentPath, onSelectPath, onClose }) {
               value={customPath}
               onChange={(e) => setCustomPath(e.target.value)}
               placeholder="e.g. D:\PRDS_Exports"
-              className="h-9 flex-1 rounded-lg border border-[#d8dadc] bg-white px-3 text-xs font-bold text-[#0d1117] outline-none focus:border-[#007f5f]"
+              className="h-9 flex-1 rounded-lg border border-[#CFDDE0] bg-white px-3 text-xs font-bold text-[#1B2B30] outline-none focus:border-[#34769B] focus:ring-2 focus:ring-[#34769B]/20"
             />
           </div>
         </div>
 
         {/* Footer Actions */}
-        <div className="flex items-center justify-between pt-3 border-t border-[#e2e4e8]">
+        <div className="flex items-center justify-between pt-3 border-t border-[#CFDDE0]">
           <button
             type="button"
             onClick={onClose}
-            className="h-9 rounded-xl border border-[#d8dadc] bg-white px-4 text-xs font-bold text-[#42474e] hover:bg-[#f1f3f5] transition cursor-pointer"
+            className="btn-secondary h-9 rounded-xl px-4 text-xs font-bold transition cursor-pointer"
           >
             Close
           </button>
@@ -534,14 +595,14 @@ function FolderRestrictedSystemModal({ currentPath, onSelectPath, onClose }) {
             <button
               type="button"
               onClick={() => onSelectPath("Downloads\\PRDS_Exports")}
-              className="h-9 rounded-xl border border-[#007f5f] bg-[#e8fff7] px-3.5 text-xs font-bold text-[#007f5f] hover:bg-[#d1fae5] transition cursor-pointer"
+              className="h-9 rounded-xl border border-[#34769B]/30 bg-[#E3EEF5] px-3.5 text-xs font-bold text-[#1F4A66] hover:bg-[#34769B] hover:text-white transition cursor-pointer"
             >
               Use Default
             </button>
             <button
               type="button"
               onClick={() => onSelectPath(customPath)}
-              className="h-9 rounded-xl bg-[#007f5f] px-4 text-xs font-bold text-white hover:bg-[#00694e] shadow-sm transition cursor-pointer"
+              className="btn-primary h-9 rounded-xl px-4 text-xs font-bold text-white shadow-sm transition cursor-pointer"
             >
               Apply Folder
             </button>
@@ -565,14 +626,6 @@ function FolderIcon() {
   return (
     <svg className="h-4 w-4" fill="none" stroke="currentColor" strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" viewBox="0 0 24 24">
       <path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 8 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z" />
-    </svg>
-  );
-}
-
-function CloseIcon() {
-  return (
-    <svg className="h-4 w-4" fill="none" stroke="currentColor" strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" viewBox="0 0 24 24">
-      <path d="M18 6 6 18M6 6l12 12" />
     </svg>
   );
 }

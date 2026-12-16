@@ -276,3 +276,310 @@ export const isChoFacility = (facility) => {
     name.includes("cho naga")
   );
 };
+
+export const isPaperBasedFacility = (facility) => {
+  if (!facility || isChoFacility(facility)) return false;
+  return (
+    facility.connectivity_mode === "PAPER_BASED" ||
+    facility.connectivityMode === "PAPER_BASED" ||
+    facility.is_offline === true
+  );
+};
+
+export const formatFacilityConnectivity = (facility) => {
+  const isPaper = isPaperBasedFacility(facility);
+  return {
+    isPaper,
+    mode: isPaper ? "PAPER_BASED" : "ONLINE_SYSTEM",
+    label: isPaper ? "Paper-Based (Offline)" : "System-Connected",
+    fullLabel: isPaper
+      ? "Paper-Based / Offline (No PC / Internet)"
+      : "System-Connected (PC & Internet)",
+    shortLabel: isPaper ? "Paper-Based" : "System-Connected",
+    badgeClass: isPaper
+      ? "bg-amber-50 text-amber-800 border border-amber-200/80"
+      : "bg-emerald-50 text-emerald-800 border border-emerald-200/80",
+    iconClass: isPaper ? "text-amber-600" : "text-emerald-600",
+    description: isPaper
+      ? "Lacks dedicated PC / internet connection. Maintains physical logbooks and paper RIS; supplies and patient dispensing are reconciled monthly with CHO."
+      : "Full online access with PC & internet. Directly encodes real-time requisitions and walk-in patient dispensing in PRDS.",
+  };
+};
+
+export const getMonthlyReconciliationKey = (facilityId, year, month) => {
+  if (!facilityId) return null;
+  const y = Number(year) || new Date().getFullYear();
+  const m = String(Number(month) || new Date().getMonth() + 1).padStart(2, "0");
+  return `${facilityId}:${y}-${m}`;
+};
+
+export const getMonthlyReconciliationMap = () => {
+  if (typeof localStorage === "undefined") return {};
+  try {
+    const raw = localStorage.getItem("prds_snapshot_stock_reconciliations");
+    if (raw) return JSON.parse(raw);
+  } catch {
+    // Storage unavailable or corrupt JSON — return empty map.
+  }
+  return {};
+};
+
+export const recordMonthlyReconciliation = ({
+  facilityId,
+  facilityName,
+  year,
+  month,
+  itemCount = 0,
+}) => {
+  if (!facilityId || typeof localStorage === "undefined") return;
+  try {
+    const map = getMonthlyReconciliationMap();
+    const key = getMonthlyReconciliationKey(facilityId, year, month);
+    map[key] = {
+      facilityId,
+      facilityName,
+      year: Number(year) || new Date().getFullYear(),
+      month: Number(month) || new Date().getMonth() + 1,
+      reconciledAt: new Date().toISOString(),
+      itemCount,
+    };
+    localStorage.setItem("prds_snapshot_stock_reconciliations", JSON.stringify(map));
+    if (typeof window !== "undefined") {
+      window.dispatchEvent(
+        new CustomEvent("prds:reconciliation-changed", { detail: { key, facilityId } })
+      );
+    }
+  } catch (err) {
+    console.warn("Failed to record monthly reconciliation:", err);
+  }
+};
+
+export const isFacilityReconciledForMonth = (facilityId, year, month, recMap = null) => {
+  if (!facilityId) return false;
+  const map = recMap || getMonthlyReconciliationMap();
+  const key = getMonthlyReconciliationKey(facilityId, year, month);
+  return Boolean(map[key]);
+};
+
+export const getFacilityNetworkStats = (
+  facilities = [],
+  year = new Date().getFullYear(),
+  month = new Date().getMonth() + 1,
+  recMap = null
+) => {
+  const list = Array.isArray(facilities) ? facilities : [];
+  const map = recMap || getMonthlyReconciliationMap();
+
+  let mappedCount = 0;
+  let choHubCount = 0;
+  let onlineCount = 0;
+  let paperCount = 0;
+  let reconciledPaperCount = 0;
+  let pendingPaperCount = 0;
+
+  list.forEach((fac) => {
+    const lat = Number(fac.latitude);
+    const lng = Number(fac.longitude);
+    if (!Number.isFinite(lat) || !Number.isFinite(lng)) return;
+
+    mappedCount += 1;
+    if (isChoFacility(fac)) {
+      choHubCount += 1;
+      return;
+    }
+
+    if (isPaperBasedFacility(fac)) {
+      paperCount += 1;
+      if (isFacilityReconciledForMonth(fac.id, year, month, map)) {
+        reconciledPaperCount += 1;
+      } else {
+        pendingPaperCount += 1;
+      }
+    } else {
+      onlineCount += 1;
+    }
+  });
+
+  const barangayStationsTotal = onlineCount + paperCount;
+  const adoptionPercent =
+    barangayStationsTotal > 0
+      ? Math.round((onlineCount / barangayStationsTotal) * 100)
+      : 0;
+
+  return {
+    mappedCount,
+    choHubCount,
+    barangayStationsTotal,
+    onlineCount,
+    paperCount,
+    reconciledPaperCount,
+    pendingPaperCount,
+    adoptionPercent,
+    rolloutLabel: `${onlineCount} of ${barangayStationsTotal} (${adoptionPercent}%) System-Connected`,
+  };
+};
+
+export const normalizeFacilityText = (value) => {
+  return String(value || "")
+    .trim()
+    .replace(/\s+/g, " ")
+    .toLowerCase();
+};
+
+export const normalizeFacilityCode = (value) => {
+  return String(value || "")
+    .trim()
+    .replace(/\s+/g, "")
+    .toUpperCase();
+};
+
+export const hasMatchingFacilityCoordinates = (first, second, tolerance = 0.0001) => {
+  if (!first || !second) return false;
+  const hasFirstCoords =
+    first.latitude !== null &&
+    first.latitude !== undefined &&
+    first.latitude !== "" &&
+    first.longitude !== null &&
+    first.longitude !== undefined &&
+    first.longitude !== "";
+  const hasSecondCoords =
+    second.latitude !== null &&
+    second.latitude !== undefined &&
+    second.latitude !== "" &&
+    second.longitude !== null &&
+    second.longitude !== undefined &&
+    second.longitude !== "";
+
+  if (!hasFirstCoords || !hasSecondCoords) return false;
+
+  const lat1 = Number(first.latitude);
+  const lng1 = Number(first.longitude);
+  const lat2 = Number(second.latitude);
+  const lng2 = Number(second.longitude);
+
+  if (
+    !Number.isFinite(lat1) ||
+    !Number.isFinite(lng1) ||
+    !Number.isFinite(lat2) ||
+    !Number.isFinite(lng2)
+  ) {
+    return false;
+  }
+
+  return (
+    Math.abs(lat1 - lat2) <= tolerance &&
+    Math.abs(lng1 - lng2) <= tolerance
+  );
+};
+
+const formatHumanList = (items = []) => {
+  if (items.length <= 1) return items[0] || "";
+  if (items.length === 2) return `${items[0]} and ${items[1]}`;
+  return `${items.slice(0, -1).join(", ")}, and ${items[items.length - 1]}`;
+};
+
+export const findDuplicateFacilities = ({
+  facilities = [],
+  formValues = {},
+  excludeId = null,
+} = {}) => {
+  const targetName = normalizeFacilityText(formValues.facility_name);
+  const targetCode = normalizeFacilityCode(formValues.facility_code);
+  const targetAddress = normalizeFacilityText(formValues.address);
+
+  const matchedByField = {
+    facility_name: null,
+    facility_code: null,
+    address: null,
+    coordinates: null,
+  };
+  const matches = [];
+
+  (Array.isArray(facilities) ? facilities : []).forEach((facility) => {
+    if (!facility || (excludeId && facility.id === excludeId)) {
+      return;
+    }
+
+    const fieldLabels = [];
+    const matchedFields = [];
+
+    if (targetName && normalizeFacilityText(facility.facility_name) === targetName) {
+      matchedFields.push("facility_name");
+      fieldLabels.push("facility name");
+      if (!matchedByField.facility_name) {
+        matchedByField.facility_name = facility;
+      }
+    }
+
+    if (targetCode && normalizeFacilityCode(facility.facility_code) === targetCode) {
+      matchedFields.push("facility_code");
+      fieldLabels.push("facility code");
+      if (!matchedByField.facility_code) {
+        matchedByField.facility_code = facility;
+      }
+    }
+
+    if (targetAddress && normalizeFacilityText(facility.address) === targetAddress) {
+      matchedFields.push("address");
+      fieldLabels.push("address / location");
+      if (!matchedByField.address) {
+        matchedByField.address = facility;
+      }
+    }
+
+    if (hasMatchingFacilityCoordinates(formValues, facility)) {
+      matchedFields.push("coordinates");
+      fieldLabels.push("map pin location");
+      if (!matchedByField.coordinates) {
+        matchedByField.coordinates = facility;
+      }
+    }
+
+    if (matchedFields.length > 0) {
+      matches.push({
+        facility,
+        matchedFields,
+        fieldLabels,
+      });
+    }
+  });
+
+  let duplicateMessage = "";
+  if (matches.length === 1) {
+    const { facility, fieldLabels } = matches[0];
+    const codePart = facility.facility_code ? ` (${facility.facility_code})` : "";
+    duplicateMessage = `This facility already exists: "${facility.facility_name || "Existing Facility"}"${codePart} already uses this ${formatHumanList(fieldLabels)}. You cannot create a duplicate facility.`;
+  } else if (matches.length > 1) {
+    const details = matches
+      .slice(0, 3)
+      .map(({ facility, fieldLabels }) => {
+        const codePart = facility.facility_code ? ` (${facility.facility_code})` : "";
+        return `"${facility.facility_name || "Existing Facility"}"${codePart} [${formatHumanList(fieldLabels)}]`;
+      });
+    duplicateMessage = `This facility already exists (${details.join("; ")}). Enter a unique facility name, facility code, and location before saving.`;
+  }
+
+  return {
+    hasDuplicate: matches.length > 0,
+    matches,
+    matchedByField,
+    duplicateMessage,
+  };
+};
+
+export const formatFacilitySaveError = (error) => {
+  const code = String(error?.code || "").trim();
+  const message = String(error?.message || "").trim();
+  const combined = `${code} ${message}`.toLowerCase();
+
+  if (
+    code === "23505" ||
+    combined.includes("duplicate key") ||
+    combined.includes("facilities_facility_code_key") ||
+    combined.includes("already exists")
+  ) {
+    return "This facility already exists (a facility with that name, code, or location is already registered).";
+  }
+
+  return message || "Could not save this facility.";
+};

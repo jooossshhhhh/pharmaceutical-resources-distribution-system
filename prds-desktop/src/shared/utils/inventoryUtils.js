@@ -519,14 +519,6 @@ const isValidDateValue = (dateString) => {
   return !Number.isNaN(new Date(dateString).getTime());
 };
 
-const maxDate = (items, key) => {
-  return items
-    .map((item) => item[key])
-    .filter(isValidDateValue)
-    .sort()
-    .at(-1) || "";
-};
-
 export const computeProgramReservations = (programs = []) => {
   const reservedByMedicine = new Map();
   const reservationsByMedicine = new Map();
@@ -589,50 +581,213 @@ export const computeProgramReservations = (programs = []) => {
   return { reservedByMedicine, reservationsByMedicine };
 };
 
+export const computeConfirmedReturnedLotsByMedicine = (
+  stockReturns = [],
+  { facilities = [], medicines = [], choFacilityId = null } = {}
+) => {
+  const facById = new Map();
+  for (let i = 0; i < (facilities || []).length; i++) {
+    const f = facilities[i];
+    if (f?.id) facById.set(String(f.id), f);
+  }
+
+  const medById = new Map();
+  const medByName = new Map();
+  for (let i = 0; i < (medicines || []).length; i++) {
+    const m = medicines[i];
+    if (!m) continue;
+    if (m.id) medById.set(String(m.id), m);
+    const gName = String(m.generic_name || "").trim().toLowerCase();
+    if (gName && !medByName.has(gName)) {
+      medByName.set(gName, m);
+    }
+  }
+
+  const returnedLotsByMedicine = new Map();
+
+  for (let i = 0; i < (stockReturns || []).length; i++) {
+    const row = stockReturns[i];
+    if (!row) continue;
+
+    const statusUpper = String(row.status || "").toUpperCase();
+    if (statusUpper !== "CONFIRMED" && statusUpper !== "VERIFIED") continue;
+    if (Number(row.quantity || 0) <= 0) continue;
+
+    let resolvedMed = row.medicine_id ? (medById.get(String(row.medicine_id)) || null) : null;
+    if (!resolvedMed && row.medicine_name) {
+      const nameLower = String(row.medicine_name).trim().toLowerCase();
+      resolvedMed = medByName.get(nameLower) || null;
+      if (!resolvedMed && nameLower) {
+        for (const [gName, med] of medByName.entries()) {
+          if (gName.startsWith(nameLower) || nameLower.startsWith(gName)) {
+            resolvedMed = med;
+            break;
+          }
+        }
+      }
+    }
+
+    const medicineId = row.medicine_id || resolvedMed?.id || null;
+    if (!medicineId) continue;
+
+    const originId = row.facility_id || row.source_facility_id || null;
+    const originFacility =
+      row.facility ||
+      row.source_facility ||
+      (originId ? facById.get(String(originId)) || null : null);
+
+    const normalizedLot = {
+      id: `ret_lot_${row.id}`,
+      stock_return_id: row.id,
+      facility_id: choFacilityId,
+      origin_facility_id: originId,
+      origin_facility: originFacility,
+      medicine_id: medicineId,
+      medicine: resolvedMed || row.medicine || null,
+      brand_name: row.brand_name || resolvedMed?.brand_name || null,
+      batch_number: row.lot_no || row.batch_number || "—",
+      po_number: formatReturnId(row.return_id || row.return_slip_no || "RETURN"),
+      quantity: Number(row.quantity || 0),
+      unit_cost: Number(row.unit_cost ?? resolvedMed?.unit_cost ?? 0),
+      date_received: String(row.confirmed_at || row.submitted_at || row.return_date || row.created_at || "").slice(0, 10),
+      expiration_date: row.expiration_date || "",
+      intake_type: "RETURN",
+      return_reason: row.reason || row.return_reason || "EXCESS_STOCK",
+      remarks: row.remarks || null,
+      status: isLotExpired({ expiration_date: row.expiration_date }) ? "EXPIRED" : "ACTIVE",
+    };
+
+    const existing = returnedLotsByMedicine.get(medicineId);
+    if (existing) {
+      existing.push(normalizedLot);
+    } else {
+      returnedLotsByMedicine.set(medicineId, [normalizedLot]);
+    }
+  }
+
+  return returnedLotsByMedicine;
+};
+
+const baseCaseCollator = new Intl.Collator(undefined, { sensitivity: "base" });
+
+export function buildInventoryRowSearchText(item) {
+  const parts = new Set();
+  const add = (val) => {
+    if (val) {
+      const s = String(val).trim().toLowerCase();
+      if (s) parts.add(s);
+    }
+  };
+  add(item.medicine?.generic_name);
+  add(item.brand_name);
+  add(item.medicine?.brand_name);
+  add(item.supplier_name);
+  add(item.medicine?.dosage);
+  add(item.medicine?.unit_of_measure);
+  add(item.facility?.facility_name);
+  add(item.batch_number);
+  add(item.po_number);
+  const lots = item.lots;
+  if (Array.isArray(lots)) {
+    for (let i = 0; i < lots.length; i++) {
+      const lot = lots[i];
+      add(lot.brand_name);
+      add(lot.supplier_name || lot.supplier?.supplier_name);
+      add(lot.batch_number);
+      add(lot.po_number);
+    }
+  }
+  return Array.from(parts).join(" ");
+}
+
 export const buildInventoryMedicineRows = (items = [], options = {}) => {
   const {
     reservedByMedicine = new Map(),
     reservationsByMedicine = new Map(),
+    returnedLotsByMedicine = new Map(),
   } = options instanceof Map ? { reservedByMedicine: options } : options;
 
   const groups = new Map();
 
-  items
-    .filter((item) => !isDisposedLot(item))
-    .forEach((item) => {
-      const key = `${item.facility_id || "no-facility"}:${item.medicine_id || "no-medicine"}`;
-      const group = groups.get(key) || [];
-      group.push(item);
+  for (let i = 0; i < items.length; i++) {
+    const item = items[i];
+    if (isDisposedLot(item)) continue;
+    const key = `${item.facility_id || "no-facility"}:${item.medicine_id || "no-medicine"}`;
+    let group = groups.get(key);
+    if (!group) {
+      group = [];
       groups.set(key, group);
-    });
+    }
+    group.push(item);
+  }
 
-  return Array.from(groups.entries()).map(([key, lots]) => {
-    const sortedLots = [...lots].sort((first, second) => {
-      const firstDate = first.expiration_date || "9999-12-31";
-      const secondDate = second.expiration_date || "9999-12-31";
-      return firstDate.localeCompare(secondDate);
-    });
-    const nearestLot =
-      sortedLots.find((lot) => Number(lot.quantity || 0) > 0 && isValidDateValue(lot.expiration_date)) ||
-      sortedLots.find((lot) => isValidDateValue(lot.expiration_date)) ||
-      sortedLots[0] ||
-      {};
+  const rows = [];
+  for (const [key, lots] of groups.entries()) {
+    const sortedLots = lots.length > 1
+      ? [...lots].sort((first, second) => {
+          const firstDate = first.expiration_date || "9999-12-31";
+          const secondDate = second.expiration_date || "9999-12-31";
+          return firstDate < secondDate ? -1 : firstDate > secondDate ? 1 : 0;
+        })
+      : [...lots];
 
-    const distinctBrands = Array.from(
-      new Set(
-        lots
-          .map((lot) => (lot.brand_name || lot.medicine?.brand_name || "").trim())
-          .filter((b) => b && b !== "-" && b !== "—")
-      )
-    );
+    let nearestWithStock = null;
+    let nearestWithDate = null;
+    let maxThreshold = 0;
+    let maxUpdatedAt = "";
+    let grossQuantity = 0;
+    const brandSet = new Set();
+    const searchParts = new Set();
+
+    const addSearch = (val) => {
+      if (val) {
+        const s = String(val).trim().toLowerCase();
+        if (s) searchParts.add(s);
+      }
+    };
+
+    for (let i = 0; i < sortedLots.length; i++) {
+      const lot = sortedLots[i];
+      const qty = Number(lot.quantity || 0);
+      grossQuantity += qty;
+      const th = Number(lot.threshold || 0);
+      if (th > maxThreshold) maxThreshold = th;
+      if (lot.updated_at && lot.updated_at > maxUpdatedAt) {
+        maxUpdatedAt = lot.updated_at;
+      }
+
+      const validDate = isValidDateValue(lot.expiration_date);
+      if (!nearestWithDate && validDate) nearestWithDate = lot;
+      if (!nearestWithStock && qty > 0 && validDate) nearestWithStock = lot;
+
+      const rawBrand = (lot.brand_name || lot.medicine?.brand_name || "").trim();
+      if (rawBrand && rawBrand !== "-" && rawBrand !== "—") {
+        brandSet.add(rawBrand);
+      }
+      addSearch(lot.brand_name);
+      addSearch(lot.supplier_name || lot.supplier?.supplier_name);
+      addSearch(lot.batch_number);
+      addSearch(lot.po_number);
+    }
+
+    const nearestLot = nearestWithStock || nearestWithDate || sortedLots[0] || {};
     const resolvedBrandName =
-      distinctBrands.join(", ") ||
+      Array.from(brandSet).join(", ") ||
       nearestLot.brand_name ||
       nearestLot.medicine?.brand_name ||
       "";
 
+    addSearch(nearestLot.medicine?.generic_name);
+    addSearch(resolvedBrandName);
+    addSearch(nearestLot.medicine?.brand_name);
+    addSearch(nearestLot.supplier_name);
+    addSearch(nearestLot.medicine?.dosage);
+    addSearch(nearestLot.medicine?.unit_of_measure);
+    addSearch(nearestLot.facility?.facility_name);
+    addSearch(nearestLot.batch_number);
+    addSearch(nearestLot.po_number);
+
     const medicineId = nearestLot.medicine_id || lots[0]?.medicine_id;
-    const grossQuantity = lots.reduce((sum, lot) => sum + Number(lot.quantity || 0), 0);
     const reservedQuantity = Number(
       reservedByMedicine?.get?.(medicineId) ??
       reservedByMedicine?.[medicineId] ??
@@ -642,9 +797,14 @@ export const buildInventoryMedicineRows = (items = [], options = {}) => {
       reservationsByMedicine?.get?.(medicineId) ??
       reservationsByMedicine?.[medicineId] ??
       [];
+    const returnedLots =
+      returnedLotsByMedicine?.get?.(medicineId) ??
+      returnedLotsByMedicine?.[medicineId] ??
+      [];
+    const returnedQuantity = returnedLots.reduce((sum, l) => sum + Number(l.quantity || 0), 0);
     const netDispensableQuantity = Math.max(0, grossQuantity - reservedQuantity);
 
-    return {
+    const rowObj = {
       ...nearestLot,
       id: key,
       isGrouped: true,
@@ -658,12 +818,19 @@ export const buildInventoryMedicineRows = (items = [], options = {}) => {
       gross_quantity: grossQuantity,
       reserved_quantity: reservedQuantity,
       reservations,
+      returned_lots: returnedLots,
+      returned_quantity: returnedQuantity,
       quantity: netDispensableQuantity,
-      threshold: Math.max(...lots.map((lot) => Number(lot.threshold || 0)), 0),
+      threshold: maxThreshold,
       expiration_date: nearestLot.expiration_date || "",
-      updated_at: maxDate(lots, "updated_at"),
+      updated_at: maxUpdatedAt,
+      _searchText: Array.from(searchParts).join(" "),
     };
-  });
+    rowObj._sortName = getMedicineName(rowObj).toLowerCase();
+    rows.push(rowObj);
+  }
+
+  return rows;
 };
 
 export const sortInventoryRows = (rows = [], sort = { key: "medicine", direction: "ASC" }) => {
@@ -676,25 +843,46 @@ export const sortInventoryRows = (rows = [], sort = { key: "medicine", direction
     }
 
     if (key === "expiration_date" || key === "updated_at") {
-      return String(first[key] || "").localeCompare(String(second[key] || "")) * factor;
+      const a = String(first[key] || "");
+      const b = String(second[key] || "");
+      return (a < b ? -1 : a > b ? 1 : 0) * factor;
     }
 
-    return getMedicineName(first).localeCompare(getMedicineName(second), undefined, {
-      sensitivity: "base",
-    }) * factor;
+    const aName = first._sortName ?? getMedicineName(first);
+    const bName = second._sortName ?? getMedicineName(second);
+    return baseCaseCollator.compare(aName, bName) * factor;
   });
 };
 
 export const daysUntilExpiry = (dateString) => {
-  const expiry = new Date(dateString);
+  if (!dateString) return null;
 
-  if (!dateString || Number.isNaN(expiry.getTime())) {
+  let expiry;
+  const ymdMatch =
+    typeof dateString === "string" && dateString.trim().match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (ymdMatch) {
+    const y = Number(ymdMatch[1]);
+    const m = Number(ymdMatch[2]);
+    const d = Number(ymdMatch[3]);
+    expiry = new Date(y, m - 1, d);
+    if (expiry.getFullYear() !== y || expiry.getMonth() !== m - 1 || expiry.getDate() !== d) {
+      return null;
+    }
+  } else {
+    expiry = new Date(dateString);
+  }
+
+  if (Number.isNaN(expiry.getTime())) {
     return null;
   }
 
+  // Compare local calendar dates so a YYYY-MM-DD expiration date is evaluated against
+  // local midnight (e.g. Asia/Manila) instead of UTC midnight (08:00 AM PHT).
   const now = new Date();
+  const todayLocalMidnight = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+  const expiryLocalMidnight = new Date(expiry.getFullYear(), expiry.getMonth(), expiry.getDate());
 
-  return Math.ceil((expiry - now) / 86400000);
+  return Math.round((expiryLocalMidnight - todayLocalMidnight) / 86400000);
 };
 
 export const getExpiryStatus = (item) => {
@@ -886,4 +1074,69 @@ export const getThresholdCalculationDetails = ({
     shortLabel: `Default (${defaultMinimum})`,
   };
 };
+
+const hasRemoteField = (obj, key) =>
+  Boolean(obj && Object.prototype.hasOwnProperty.call(obj, key) && obj[key] !== undefined);
+
+const pickRemoteOrLocalField = (remoteItem, localRow, key, fallback = null) =>
+  hasRemoteField(remoteItem, key) ? remoteItem[key] : (localRow?.[key] ?? fallback);
+
+/**
+ * Returns true when an inventory batch represents commercial procurement stock
+ * (excluding field-returned BHS rows).
+ */
+export const isCommercialInventoryRow = (row) =>
+  !String(row?.id || "").startsWith("inv_ret_") &&
+  row?.intake_type !== "RETURN" &&
+  !row?.origin_facility_id &&
+  !(typeof row?.po_number === "string" && row.po_number.startsWith("RET-"));
+
+/**
+ * Merges remote Supabase inventory metadata with a local SQLite row.
+ * Remote columns take precedence—including explicit nulls—so stale local
+ * SQLite metadata (such as cleared origin_facility_id) never overrides cloud state.
+ * Falls back to localRow only when the remote query omitted that column.
+ */
+export const mergeRemoteInventoryMetadata = (
+  remoteItem,
+  localRow = null,
+  {
+    unitCostDefault = 0,
+    medicineBrandName = null,
+    supplierName = null,
+    supplierAddress = null,
+    supplierContact = null,
+  } = {}
+) => {
+  const poNumber = pickRemoteOrLocalField(remoteItem, localRow, "po_number", null);
+  const unitCostRaw = pickRemoteOrLocalField(remoteItem, localRow, "unit_cost", unitCostDefault);
+  const originFacilityId = pickRemoteOrLocalField(remoteItem, localRow, "origin_facility_id", null);
+  const rawIntakeType = pickRemoteOrLocalField(remoteItem, localRow, "intake_type", null);
+  const intakeType =
+    rawIntakeType ||
+    (poNumber && String(poNumber).startsWith("RET-") ? "RETURN" : "PROCUREMENT");
+
+  const brandFromField = pickRemoteOrLocalField(remoteItem, localRow, "brand_name", null);
+  const supplierNameFromField = pickRemoteOrLocalField(remoteItem, localRow, "supplier_name", null);
+  const supplierAddressFromField = pickRemoteOrLocalField(remoteItem, localRow, "supplier_address", null);
+  const supplierContactFromField = pickRemoteOrLocalField(remoteItem, localRow, "supplier_contact", null);
+
+  return {
+    po_number: poNumber,
+    brand_name: brandFromField || medicineBrandName || remoteItem?.medicine?.brand_name || null,
+    supplier_name: supplierNameFromField || supplierName || remoteItem?.supplier?.supplier_name || null,
+    supplier_address: supplierAddressFromField || supplierAddress || remoteItem?.supplier?.address || null,
+    supplier_contact: supplierContactFromField || supplierContact || remoteItem?.supplier?.contact_number || null,
+    unit_cost: unitCostRaw ?? unitCostDefault,
+    origin_facility_id: originFacilityId,
+    intake_type: intakeType,
+    return_reason: pickRemoteOrLocalField(remoteItem, localRow, "return_reason", null),
+    status: pickRemoteOrLocalField(remoteItem, localRow, "status", "ACTIVE") || "ACTIVE",
+    disposed_at: pickRemoteOrLocalField(remoteItem, localRow, "disposed_at", null),
+    disposal_method: pickRemoteOrLocalField(remoteItem, localRow, "disposal_method", null),
+    disposed_by: pickRemoteOrLocalField(remoteItem, localRow, "disposed_by", null),
+    disposed_quantity: pickRemoteOrLocalField(remoteItem, localRow, "disposed_quantity", 0) ?? 0,
+  };
+};
+
 

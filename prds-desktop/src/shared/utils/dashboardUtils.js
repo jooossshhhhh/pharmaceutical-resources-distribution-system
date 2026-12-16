@@ -1,4 +1,10 @@
 import { formatFacilityName } from "./facilityFormat.js";
+import { buildForecastAnalytics } from "./forecastingUtils.js";
+import {
+  isCommercialInventoryRow,
+  isDisposedLot,
+  isLotExpired,
+} from "./inventoryUtils.js";
 
 export const emptyStats = {
   stockedBatches: 0,
@@ -56,7 +62,7 @@ export const getDashboardRoleConfig = ({ role, facilityName = "", facilityCode =
 export const getDashboardStatCards = ({ config, inventoryPath, stats }) => {
   const facilityLabel = config?.role === "BHW" ? "at your facility" : "across facilities";
   return [
-    { key: "stockedBatches", label: "Stocked Batches", description: `Inventory batches with stock ${facilityLabel}.`, tone: "blue", to: inventoryPath, value: stats.stockedBatches },
+    { key: "stockedBatches", label: "Stocked Batches", description: "Active non-expired batches at your facility.", tone: "blue", to: inventoryPath, value: stats.stockedBatches },
     { key: "dispensedThisMonth", label: "Dispensed This Month", description: `Valid dispensing quantity this month ${facilityLabel}.`, tone: "teal", to: "/dispensing", value: stats.dispensedThisMonth },
     { key: "activePatients", label: "Active Patients", description: `Patients not archived ${facilityLabel}.`, tone: "emerald", to: "/patients", value: stats.activePatients },
     { key: "pendingRequests", label: config?.role === "BHW" ? "My Pending Requests" : "Pending Requests", description: "Requests waiting for review or action.", tone: "orange", to: "/requests?status=pending", value: stats.pendingRequests },
@@ -133,13 +139,21 @@ export const getStockStatus = (item) => {
   return "HEALTHY";
 };
 
-export const getDashboardInventoryMetrics = (inventoryRows = []) => {
+export const getDashboardInventoryMetrics = (inventoryRows = [], options = {}) => {
+  const { facilityId = null } = options || {};
   const metrics = { stockedBatches: 0, criticalStock: 0, lowStock: 0 };
   const medicineTotals = new Map();
   let hasFacilityMedicineKeys = false;
 
   for (const row of inventoryRows) {
     const quantity = Number(row.quantity || 0);
+    const matchesFacility = !facilityId || row.facility_id === facilityId;
+    if (!matchesFacility) continue;
+    const isActiveCommercial =
+      !isDisposedLot(row) &&
+      !isLotExpired(row) &&
+      isCommercialInventoryRow(row);
+    if (!isActiveCommercial) continue;
     if (quantity > 0) metrics.stockedBatches += 1;
 
     if (row.facility_id && row.medicine_id) {
@@ -173,6 +187,9 @@ export const getDashboardStockAlertRows = (inventoryData = []) => {
   const medMap = new Map();
 
   for (const row of inventoryData || []) {
+    if (!row || isDisposedLot(row) || isLotExpired(row) || !isCommercialInventoryRow(row)) {
+      continue;
+    }
     const key = `${row.facility_id || "global"}:${row.medicine_id || row.id}`;
     const existing = medMap.get(key);
     const rowQty = Number(row.quantity || 0);
@@ -281,6 +298,9 @@ export const buildFacilityStockStatus = (inventoryRows) => {
   let hasFacilityMedicineKeys = false;
 
   for (const row of inventoryRows || []) {
+    if (!row || isDisposedLot(row) || isLotExpired(row) || !isCommercialInventoryRow(row)) {
+      continue;
+    }
     const facilityId = row.facility_id;
     if (!facilityId) continue;
     if (row.medicine_id) {
@@ -379,12 +399,173 @@ export const groupDispensingByMonth = (rows = []) => {
   }, {});
 };
 
+export const buildMonthlyDispensingChartRows = ({
+  dispensingSummaryRows = [],
+  rawDispensing = [],
+  facilityId = null,
+  isBhw = false,
+} = {}) => {
+  const scopedSummary = isBhw && facilityId
+    ? (dispensingSummaryRows || []).filter((row) => !row?.facility_id || row.facility_id === facilityId)
+    : (dispensingSummaryRows || []);
+
+  const chartMonthRows = new Map();
+
+  if (scopedSummary.length > 0) {
+    for (const row of scopedSummary) {
+      if (!row?.month) continue;
+      const month = `${String(row.month).slice(0, 7)}-01`;
+      chartMonthRows.set(month, (chartMonthRows.get(month) || 0) + Number(row.total_dispensed || 0));
+    }
+  } else {
+    for (const row of rawDispensing || []) {
+      if (!row?.dispense_date || row.voided_at || row.record_type === "HISTORY_ONLY") continue;
+      if (isBhw && facilityId && row.facility_id && row.facility_id !== facilityId) continue;
+      const date = new Date(row.dispense_date);
+      if (Number.isNaN(date.getTime())) continue;
+      const month = `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-01`;
+      chartMonthRows.set(month, (chartMonthRows.get(month) || 0) + Number(row.quantity || 0));
+    }
+  }
+
+  return [...chartMonthRows.entries()]
+    .sort(([a], [b]) => a.localeCompare(b))
+    .map(([month, total_dispensed]) => ({ month, total_dispensed }));
+};
+
+export const buildDashboardForecastPreview = ({
+  dispensingSummaryRows = [],
+  rawDispensing = [],
+  requestRows = [],
+  forecastRows = [],
+  inventoryRows = [],
+  thresholdRows = [],
+  medicines = [],
+  facilities = [],
+  facilityId = null,
+  isBhw = false,
+  referenceDate = new Date(),
+} = {}) => {
+  const summaryMap = new Map();
+  const medicinesMap = new Map();
+
+  (medicines || []).forEach((med) => {
+    if (med?.id) {
+      medicinesMap.set(med.id, med);
+    }
+  });
+
+  const scopedSummary = isBhw && facilityId
+    ? (dispensingSummaryRows || []).filter((row) => !row?.facility_id || row.facility_id === facilityId)
+    : (dispensingSummaryRows || []);
+
+  if (scopedSummary.length > 0) {
+    scopedSummary.forEach((row) => {
+      if (!row?.medicine_id || !row?.month) return;
+      if (row.medicine?.generic_name && !medicinesMap.has(row.medicine_id)) {
+        medicinesMap.set(row.medicine_id, row.medicine);
+      }
+      const monthKey = `${String(row.month).slice(0, 7)}-01`;
+      const key = `${row.medicine_id}:${monthKey}`;
+      const cur = summaryMap.get(key) || {
+        facility_id: row.facility_id || facilityId || null,
+        medicine_id: row.medicine_id,
+        month: monthKey,
+        total_dispensed: 0,
+        medicine: row.medicine || medicinesMap.get(row.medicine_id) || null,
+      };
+      if (!cur.medicine && row.medicine) {
+        cur.medicine = row.medicine;
+      }
+      cur.total_dispensed += Number(row.total_dispensed || 0);
+      summaryMap.set(key, cur);
+    });
+  } else {
+    (rawDispensing || []).forEach((row) => {
+      if (row.voided_at || row.record_type === "HISTORY_ONLY" || !row.medicine_id) return;
+      if (isBhw && facilityId && row.facility_id && row.facility_id !== facilityId) return;
+      if (row.medicine?.generic_name && !medicinesMap.has(row.medicine_id)) {
+        medicinesMap.set(row.medicine_id, row.medicine);
+      }
+      const dateStr = row.dispense_date || row.created_at;
+      if (!dateStr) return;
+      const monthKey = `${String(dateStr).slice(0, 7)}-01`;
+      const key = `${row.medicine_id}:${monthKey}`;
+      const cur = summaryMap.get(key) || {
+        facility_id: row.facility_id || facilityId || null,
+        medicine_id: row.medicine_id,
+        month: monthKey,
+        total_dispensed: 0,
+        medicine: row.medicine || medicinesMap.get(row.medicine_id) || null,
+      };
+      if (!cur.medicine && row.medicine) {
+        cur.medicine = row.medicine;
+      }
+      cur.total_dispensed += Number(row.quantity || 0);
+      summaryMap.set(key, cur);
+    });
+
+    (requestRows || []).forEach((req) => {
+      if (req.status !== "COMPLETED" && req.status !== "DISPENSED") return;
+      if (isBhw && facilityId && req.facility_id && req.facility_id !== facilityId) return;
+      const dateStr = req.approved_at || req.request_date;
+      if (!dateStr) return;
+      const monthKey = `${String(dateStr).slice(0, 7)}-01`;
+      (req.items || []).forEach((item) => {
+        if (!item.medicine_id) return;
+        if (item.medicine?.generic_name && !medicinesMap.has(item.medicine_id)) {
+          medicinesMap.set(item.medicine_id, item.medicine);
+        }
+        const key = `${item.medicine_id}:${monthKey}`;
+        const cur = summaryMap.get(key) || {
+          facility_id: req.facility_id || facilityId || null,
+          medicine_id: item.medicine_id,
+          month: monthKey,
+          total_dispensed: 0,
+          medicine: item.medicine || medicinesMap.get(item.medicine_id) || null,
+        };
+        if (!cur.medicine && item.medicine) {
+          cur.medicine = item.medicine;
+        }
+        cur.total_dispensed += Number(item.quantity || 0);
+        summaryMap.set(key, cur);
+      });
+    });
+  }
+
+  const pendingRequestRows = (requestRows || [])
+    .filter((req) => req && ["PENDING", "APPROVED"].includes(String(req.status || "").toUpperCase()))
+    .flatMap((req) =>
+      (req.items || []).map((item) => ({
+        facility_id: req.facility_id,
+        medicine_id: item.medicine_id,
+        quantity: Number(item.quantity || 0),
+      }))
+    )
+    .filter((item) => item.medicine_id && item.quantity > 0);
+
+  return buildForecastAnalytics({
+    dispensingRows: Array.from(summaryMap.values()),
+    forecastRows,
+    inventoryRows,
+    thresholdRows,
+    pendingRequestRows,
+    medicines: Array.from(medicinesMap.values()),
+    facilities,
+    monthWindow: 1,
+    isCho: !isBhw,
+    referenceDate,
+  });
+};
+
 export const compileDashboardSnapshot = ({
   inventory = [],
   facilities = [],
   patients = [],
   requests = [],
   dispensing = [],
+  dispensingSummary = [],
+  thresholds = [],
   forecasting = [],
   users = [],
   facilityId = null,
@@ -403,11 +584,21 @@ export const compileDashboardSnapshot = ({
     ? facilities.filter((f) => f.id === facilityId)
     : facilities;
 
-  const inventoryData = isBhw && facilityId
+  const thresholdByKey = new Map(
+    (Array.isArray(thresholds) ? thresholds : [])
+      .filter((t) => t?.facility_id && t?.medicine_id)
+      .map((t) => [`${t.facility_id}:${t.medicine_id}`, Number(t.threshold || 0)])
+  );
+  const rawScopedInventory = isBhw && facilityId
     ? inventory.filter((item) => item.facility_id === facilityId)
     : inventory;
+  const inventoryData = rawScopedInventory.map((item) => {
+    if (item?.threshold !== undefined && item?.threshold !== null) return item;
+    const mappedThreshold = thresholdByKey.get(`${item?.facility_id}:${item?.medicine_id}`);
+    return mappedThreshold !== undefined ? { ...item, threshold: mappedThreshold } : item;
+  });
 
-  const inventoryMetrics = getDashboardInventoryMetrics(inventoryData);
+  const inventoryMetrics = getDashboardInventoryMetrics(inventoryData, { facilityId });
   const stockedRows = inventoryData.filter((row) => Number(row.quantity || 0) > 0);
   const expiringCutoff = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 90);
   const todayDate = formatLocalDate(now);
@@ -459,15 +650,20 @@ export const compileDashboardSnapshot = ({
 
   const validDispensing = scopedDispensing.filter((d) => !d.voided_at && d.record_type !== "HISTORY_ONLY");
 
-  const chartMonthRows = new Map();
-  for (const row of validDispensing) {
-    if (!row.dispense_date) continue;
-    const date = new Date(row.dispense_date);
-    if (Number.isNaN(date.getTime())) continue;
-    const month = `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-01`;
-    chartMonthRows.set(month, (chartMonthRows.get(month) || 0) + Number(row.quantity || 0));
-  }
-  const dispensingRows = [...chartMonthRows].map(([month, total_dispensed]) => ({ month, total_dispensed }));
+  const scopedSummary = isBhw && facilityId
+    ? dispensingSummary.filter((row) => !row?.facility_id || row.facility_id === facilityId)
+    : dispensingSummary;
+
+  const scopedThresholds = isBhw && facilityId
+    ? thresholds.filter((t) => !t?.facility_id || t.facility_id === facilityId)
+    : thresholds;
+
+  const dispensingRows = buildMonthlyDispensingChartRows({
+    dispensingSummaryRows: scopedSummary,
+    rawDispensing: validDispensing,
+    facilityId,
+    isBhw,
+  });
 
   const scopedPatients = isBhw && facilityId
     ? patients.filter((p) => p.facility_id === facilityId && !p.archived_at)
@@ -478,7 +674,8 @@ export const compileDashboardSnapshot = ({
 
   const compiledStats = {
     ...inventoryMetrics,
-    dispensedThisMonth: getMonthlyDispensedQuantity(validDispensing, scopedRequests, now),
+    // For BHW scope, completed requests are incoming deliveries from CHO, not patient dispensing.
+    dispensedThisMonth: getMonthlyDispensedQuantity(validDispensing, isBhw ? [] : scopedRequests, now),
     activePatients: scopedPatients.length,
     pendingRequests: pendingRequestsCount,
     pendingApprovals: pendingApprovalsCount,
@@ -495,6 +692,8 @@ export const compileDashboardSnapshot = ({
     stockAlertRows,
     expiringRows,
     dispensingRows,
+    dispensingSummaryRows: scopedSummary,
+    thresholdRows: scopedThresholds,
     rawDispensing: validDispensing,
     allRequests: scopedRequests,
     requestStatus: statusSummary,

@@ -2,8 +2,20 @@ import { lazy, Suspense, useEffect } from "react";
 import { BrowserRouter, Routes, Route, Navigate, useLocation, useNavigate } from "react-router-dom";
 
 import ProtectedRoutes from "./ProtectedRoutes";
-import KeepAliveWorkspaceLayout, { RouteLoadingFallback } from "./KeepAliveWorkspaceLayout";
 import GoogleOAuthCallbackHandler from "./GoogleOAuthCallbackHandler";
+
+const KeepAliveWorkspaceLayout = lazy(() => import("./KeepAliveWorkspaceLayout"));
+
+function RouteLoadingFallback() {
+  return (
+    <div className="flex h-full w-full items-center justify-center bg-[#f8fafc]">
+      <div className="flex flex-col items-center gap-3">
+        <div className="h-8 w-8 animate-spin rounded-full border-3 border-emerald-500 border-t-transparent" />
+        <span className="text-xs font-medium text-slate-500">Loading module...</span>
+      </div>
+    </div>
+  );
+}
 
 function AuthRecoveryRedirectHandler() {
   const navigate = useNavigate();

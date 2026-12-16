@@ -228,13 +228,22 @@ export const getPriorityTone = (priority) => {
 };
 
 export const getStockMap = (inventoryRows = []) => {
+  const todayIso = new Date().toISOString().slice(0, 10);
   return inventoryRows.reduce((stockMap, row) => {
+    if (!row) return stockMap;
+    const status = String(row.status || "ACTIVE").toUpperCase();
+    const intakeType = String(row.intake_type || "PROCUREMENT").toUpperCase();
+    if (status === "DISPOSED" || row.disposed_at || intakeType === "RETURN") {
+      return stockMap;
+    }
+    const isExpired = Boolean(row.expiration_date && String(row.expiration_date).slice(0, 10) < todayIso);
     const key = `${row.facility_id}:${row.medicine_id}`;
     const currentQuantity = stockMap.get(key)?.quantity || 0;
     const currentThreshold = stockMap.get(key)?.threshold || 0;
+    const usableQty = isExpired ? 0 : Math.max(0, Number(row.quantity || 0));
 
     stockMap.set(key, {
-      quantity: currentQuantity + Number(row.quantity || 0),
+      quantity: currentQuantity + usableQty,
       threshold: Math.max(currentThreshold, Number(row.threshold || 0)),
     });
 
@@ -303,7 +312,10 @@ export const buildFefoBatchAllocations = (requestItems = [], batches = []) => {
         break;
       }
 
-      const allocatedQuantity = Math.min(remainingQuantity, Number(batch.quantity || 0));
+      // Respect recommended_quantity (capped by unreserved CHO stock in get_request_release_batches)
+      // when present so auto-FEFO never allocates program-reserved stock.
+      const batchAvailable = Number(batch.recommended_quantity ?? batch.quantity ?? 0);
+      const allocatedQuantity = Math.min(remainingQuantity, batchAvailable);
 
       if (allocatedQuantity > 0) {
         allocations.push({
@@ -351,8 +363,16 @@ export const getAllocationValidationError = (
   }
 
   for (const batch of batches) {
-    if ((allocatedByBatch.get(batch.id) || 0) > Number(batch.quantity || 0)) {
+    const allocatedForBatch = allocatedByBatch.get(batch.id) || 0;
+    if (allocatedForBatch > Number(batch.quantity || 0)) {
       return "Batch allocation exceeds the selected CHO stock quantity.";
+    }
+    if (
+      batch.recommended_quantity !== undefined &&
+      batch.recommended_quantity !== null &&
+      allocatedForBatch > Number(batch.recommended_quantity)
+    ) {
+      return "Batch allocation exceeds unreserved CHO stock (some units are reserved for scheduled programs).";
     }
   }
 
@@ -704,4 +724,105 @@ export const sortRequests = (requests = [], sortMode = "newest", stockMap = null
 
     return new Date(second.request_date).getTime() - new Date(first.request_date).getTime();
   });
+};
+
+export const validateSupplyRequestSubmission = ({
+  profileId,
+  facilityId,
+  requestItems = [],
+  medicines = [],
+  choAvailabilityMap = new Map(),
+}) => {
+  const validItems = (requestItems || []).filter(
+    (item) => item?.medicine_id && Number(item.quantity) > 0
+  );
+
+  if (!profileId || !facilityId) {
+    return {
+      valid: false,
+      error: "Your account is not assigned to a facility.",
+      validItems: [],
+    };
+  }
+
+  if (validItems.length === 0) {
+    return {
+      valid: false,
+      error: "Please add at least one medicine and quantity.",
+      validItems: [],
+    };
+  }
+
+  const duplicateMedicineIds = getDuplicateRequestMedicineIds(validItems);
+  if (duplicateMedicineIds.length > 0) {
+    const duplicateNames = duplicateMedicineIds.map((medicineId) => {
+      const duplicateMedicine = (medicines || []).find(
+        (medicine) => medicine.id === medicineId
+      );
+      return duplicateMedicine
+        ? `${duplicateMedicine.brand_name || duplicateMedicine.generic_name} ${duplicateMedicine.dosage || ""}`.trim()
+        : "selected medicine";
+    });
+
+    return {
+      valid: false,
+      error: `Each medicine can appear only once per request. Update the quantity for ${duplicateNames.join(", ")} instead.`,
+      validItems: [],
+    };
+  }
+
+  const availabilityError = validateChoRequestAvailability(validItems, choAvailabilityMap);
+  if (availabilityError) {
+    return {
+      valid: false,
+      error: availabilityError,
+      validItems: [],
+    };
+  }
+
+  return {
+    valid: true,
+    error: "",
+    validItems,
+  };
+};
+
+export const buildSupplyRequestConfirmSummary = ({
+  facilityName = "",
+  requestItems = [],
+  medicines = [],
+  choAvailabilityMap = new Map(),
+  remarks = "",
+}) => {
+  const validItems = (requestItems || []).filter(
+    (item) => item?.medicine_id && Number(item.quantity) > 0
+  );
+  const medLookup = new Map((medicines || []).map((med) => [med.id, med]));
+
+  let totalUnits = 0;
+  const lineItems = validItems.map((item, idx) => {
+    const med = medLookup.get(item.medicine_id) || {};
+    const quantity = Number(item.quantity || 0);
+    const choAvail = choAvailabilityMap?.get?.(item.medicine_id)?.availableQuantity ?? 0;
+    totalUnits += quantity;
+
+    return {
+      id: `${item.medicine_id}-${idx}`,
+      medicineId: item.medicine_id,
+      genericName: med.generic_name || "Unknown Medicine",
+      brandName: med.brand_name || "",
+      dosage: med.dosage || "",
+      unitOfMeasure: med.unit_of_measure || med.packaging_unit || "units",
+      quantity,
+      choAvailable: choAvail,
+    };
+  });
+
+  return {
+    facilityName: facilityName || "Your Barangay Health Center",
+    remarks: remarks?.trim() || "",
+    itemCount: lineItems.length,
+    totalUnits,
+    lineItems,
+  };
 };

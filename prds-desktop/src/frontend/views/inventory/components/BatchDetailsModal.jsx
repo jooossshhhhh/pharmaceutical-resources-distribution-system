@@ -1,4 +1,3 @@
-import { useEffect } from "react";
 import {
   Building2,
   Calendar,
@@ -23,7 +22,6 @@ import {
   getExpiredDays,
   getExpiryStatus,
   getMedicineName,
-  getStockStatus,
   isLotExpired,
   normalizeLotNumber,
   normalizePoNumber,
@@ -66,7 +64,7 @@ export default function BatchDetailsModal({
   const returnReason = lot.return_reason || lot.reason || "Reallocation / Recall";
 
   const formatReasonText = (reason) => {
-    if (!reason) return "Station Return";
+    if (!reason) return "Center Return";
     if (reason === "REALLOCATION" || String(reason).toLowerCase().includes("realloc")) return "Reallocation / Recall";
     if (reason === "EXCESS_STOCK" || String(reason).toLowerCase().includes("excess")) return "Excess Stock";
     if (reason === "NEAR_EXPIRY" || String(reason).toLowerCase().includes("near")) return "Near Expiration";
@@ -314,7 +312,7 @@ export default function BatchDetailsModal({
                 <>
                   <div>
                     <span className="text-[10px] font-black uppercase tracking-wider text-neutral-400">
-                      Returning Station
+                      Returning Center
                     </span>
                     <p className="font-bold text-[#0d1117] text-sm mt-0.5 truncate">
                       {returningStation}

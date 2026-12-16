@@ -5,22 +5,25 @@
  * SQLite sync_metadata, or localStorage.
  */
 
-import { supabaseAuth } from "../../client/supabase.js";
+import { registerSessionRestorer, supabaseAuth } from "../../client/supabase.js";
 import {
   getCachedUserSession,
   getTerminalPasscodeAccount,
-  getTerminalPasscodeAccounts,
   saveTerminalPasscodeAccount,
 } from "../../database/snapshotStore.js";
-import { getSqliteDb, isTauriEnvironment } from "../../database/sqliteClient.js";
+import {
+  getUnlockedPasscodeRuntime,
+  reencryptSessionWithDek,
+  sealSessionForTerminalEnvelope,
+  setUnlockedPasscodeRuntime,
+} from "../../../shared/utils/passcodeUtils.js";
 import { isCurrentNetworkOnline } from "../../sync/networkStatus.js";
 
 let inFlightRestorePromise = null;
-let isRestoringSession = false;
 let lastRestoredSession = null;
 let lastRestoredUserId = null;
 
-function withAuthTimeout(promise, ms = 2000) {
+function withAuthTimeout(promise, ms = 4000) {
   let timer = null;
   const timeoutPromise = new Promise((_, reject) => {
     timer = setTimeout(() => reject(new Error("Auth session operation timed out")), ms);
@@ -30,13 +33,49 @@ function withAuthTimeout(promise, ms = 2000) {
   });
 }
 
+function isMatchingUserSession(sessionUserId, cachedUserId) {
+  if (!cachedUserId) return true;
+  if (lastRestoredUserId && lastRestoredUserId !== cachedUserId) return false;
+  if (sessionUserId && sessionUserId !== cachedUserId) return false;
+  return Boolean(lastRestoredUserId === cachedUserId || sessionUserId === cachedUserId);
+}
+
+export function seedRestoredSession(session) {
+  if (!session?.access_token) return;
+  lastRestoredSession = session;
+  lastRestoredUserId = session.user?.id || getCachedUserSession()?.user?.id || null;
+}
+
+export function clearRestoredSession() {
+  lastRestoredSession = null;
+  lastRestoredUserId = null;
+  inFlightRestorePromise = null;
+}
+
+function decodeJwtExpiryMs(accessToken) {
+  try {
+    const payloadSegment = String(accessToken || "").split(".")[1];
+    if (!payloadSegment) return 0;
+    const base64 = payloadSegment.replace(/-/g, "+").replace(/_/g, "/");
+    const padded = base64 + "=".repeat((4 - (base64.length % 4)) % 4);
+    const json = atob(padded);
+    const exp = Number(JSON.parse(json)?.exp || 0);
+    return exp > 0 ? exp * 1000 : 0;
+  } catch {
+    return 0;
+  }
+}
+
 function isSessionTokenFresh(session, minValidityMs = 60000) {
   if (!session?.access_token) return false;
-  const expiresAtMs = session.expires_at ? Number(session.expires_at) * 1000 : 0;
+  const expiresAtMs = session.expires_at
+    ? Number(session.expires_at) * 1000
+    : decodeJwtExpiryMs(session.access_token);
   if (expiresAtMs > 0) {
     return expiresAtMs - Date.now() > minValidityMs;
   }
-  return true;
+  // Unknown expiry: treat as not fresh so callers re-verify via Supabase instead of trusting it.
+  return false;
 }
 
 async function performSessionRestore() {
@@ -52,61 +91,21 @@ async function performSessionRestore() {
     // Fast path: if we already have a verified fresh session in memory for this user, return it immediately
     if (
       lastRestoredSession?.access_token &&
-      (!cachedUserId || !lastRestoredUserId || lastRestoredUserId === cachedUserId) &&
+      isMatchingUserSession(lastRestoredSession?.user?.id, cachedUserId) &&
       isSessionTokenFresh(lastRestoredSession)
     ) {
       return lastRestoredSession;
     }
 
-    // 2. Gather candidate session tokens from local caches (synchronous/SQLite, no auth lock)
+    // 2. Gather candidate session tokens from in-memory unlocked passcode runtime or Supabase storage
     let candidateSession = null;
     let candidateAccount = null;
 
     if (cachedUserId) {
       candidateAccount = getTerminalPasscodeAccount(cachedUserId);
-      if (candidateAccount?.session?.refresh_token || candidateAccount?.session?.access_token) {
-        candidateSession = candidateAccount.session;
-      }
-    }
-
-    if (!candidateSession?.refresh_token) {
-      const allAccounts = getTerminalPasscodeAccounts();
-      const matching = allAccounts.find(
-        (acc) =>
-          (cachedUserId && acc.userId === cachedUserId && acc.session?.refresh_token) ||
-          (cached?.profile?.email &&
-            acc.email?.toLowerCase() === cached.profile.email.toLowerCase() &&
-            acc.session?.refresh_token)
-      );
-      if (matching?.session?.refresh_token) {
-        candidateAccount = matching;
-        candidateSession = matching.session;
-      } else {
-        const fallbackAccount = allAccounts.find((acc) => acc.session?.refresh_token);
-        if (fallbackAccount && (!cachedUserId || fallbackAccount.userId === cachedUserId)) {
-          candidateAccount = fallbackAccount;
-          candidateSession = fallbackAccount.session;
-        }
-      }
-    }
-
-    // Check SQLite sync_metadata for passcode account if in Tauri
-    if (!candidateSession?.refresh_token && isTauriEnvironment() && cachedUserId) {
-      try {
-        const db = await getSqliteDb();
-        const rows = await db.select(
-          "SELECT value FROM sync_metadata WHERE key = ?",
-          [`passcode_${cachedUserId}`]
-        );
-        if (rows?.[0]?.value) {
-          const parsed = JSON.parse(rows[0].value);
-          if (parsed?.session?.refresh_token || parsed?.session?.access_token) {
-            candidateAccount = parsed;
-            candidateSession = parsed.session;
-          }
-        }
-      } catch (e) {
-        console.warn("SQLite passcode session recovery warning:", e);
+      const runtime = getUnlockedPasscodeRuntime(cachedUserId);
+      if (runtime?.session?.refresh_token || runtime?.session?.access_token) {
+        candidateSession = runtime.session;
       }
     }
 
@@ -141,7 +140,7 @@ async function performSessionRestore() {
 
     // 3. Check if Supabase client already has an active valid session for the current user
     try {
-      const { data: existingData } = await withAuthTimeout(supabaseAuth.auth.getSession(), 2000);
+      const { data: existingData } = await withAuthTimeout(supabaseAuth.auth.getSession(), 4000);
       const activeSession = existingData?.session;
       const activeUserId = activeSession?.user?.id || null;
       const isMatchingUser = !cachedUserId || !activeUserId || activeUserId === cachedUserId;
@@ -155,20 +154,24 @@ async function performSessionRestore() {
         if (activeSession.refresh_token) {
           const { data: refreshed, error: refErr } = await withAuthTimeout(
             supabaseAuth.auth.refreshSession(),
-            2500
+            6000
           );
           if (!refErr && refreshed?.session) {
             lastRestoredSession = refreshed.session;
             lastRestoredUserId = refreshed.session.user?.id || cachedUserId;
             return refreshed.session;
           }
+          if (isSessionTokenFresh(activeSession, 5000)) {
+            lastRestoredSession = activeSession;
+            lastRestoredUserId = activeUserId || cachedUserId;
+            return activeSession;
+          }
         }
       }
     } catch (err) {
       console.warn("Supabase active session check warning:", err?.message || err);
+      // Return the unverified candidate for this call only; never cache it as a verified session.
       if (isSessionTokenFresh(candidateSession)) {
-        lastRestoredSession = candidateSession;
-        lastRestoredUserId = cachedUserId;
         return candidateSession;
       }
     }
@@ -181,7 +184,7 @@ async function performSessionRestore() {
             access_token: candidateSession.access_token || "",
             refresh_token: candidateSession.refresh_token,
           }),
-          2500
+          6000
         );
 
         if (!restoreError && restoredData?.session) {
@@ -190,14 +193,39 @@ async function performSessionRestore() {
           lastRestoredSession = restoredData.session;
           lastRestoredUserId = targetUserId || null;
           if (targetUserId) {
+            const runtime = getUnlockedPasscodeRuntime(targetUserId);
             const existingAcc = getTerminalPasscodeAccount(targetUserId) || candidateAccount;
-            if (existingAcc) {
-              saveTerminalPasscodeAccount({
-                user: existingAcc.user || restoredData.session.user,
-                profile: existingAcc.profile,
-                passcodeHash: existingAcc.passcodeHash,
+            if (runtime?.dekKey || runtime?.session) {
+              setUnlockedPasscodeRuntime(targetUserId, {
+                dekKey: runtime?.dekKey || null,
                 session: restoredData.session,
               });
+            }
+            if (existingAcc && restoredData.session?.refresh_token) {
+              let rotatedEnvelope = null;
+              if (runtime?.dekKey && existingAcc.encryptedSession?.wrappedDek) {
+                rotatedEnvelope = await reencryptSessionWithDek(
+                  runtime.dekKey,
+                  existingAcc.encryptedSession,
+                  restoredData.session
+                ).catch(() => null);
+              } else if (existingAcc.passcodeHash) {
+                rotatedEnvelope = await sealSessionForTerminalEnvelope({
+                  userId: targetUserId,
+                  passcodeHash: existingAcc.passcodeHash,
+                  dekKey: runtime?.dekKey || null,
+                  existingEnvelope: existingAcc.encryptedSession || null,
+                  session: restoredData.session,
+                }).catch(() => null);
+              }
+              if (rotatedEnvelope) {
+                saveTerminalPasscodeAccount({
+                  user: existingAcc.user || restoredData.session.user,
+                  profile: existingAcc.profile,
+                  passcodeHash: existingAcc.passcodeHash,
+                  encryptedSession: rotatedEnvelope,
+                });
+              }
             }
           }
           return restoredData.session;
@@ -209,9 +237,9 @@ async function performSessionRestore() {
       }
     }
 
+    // setSession failed or was unavailable: hand back the unverified token for this call
+    // only, without caching it in the verified fast path.
     if (isSessionTokenFresh(candidateSession)) {
-      lastRestoredSession = candidateSession;
-      lastRestoredUserId = cachedUserId;
       return candidateSession;
     }
 
@@ -223,31 +251,19 @@ async function performSessionRestore() {
 }
 
 export const restoreSupabaseSessionIfAvailable = async () => {
-  // Re-entrancy guard: if called from inside onAuthStateChange while setSession/refreshSession is active
-  if (isRestoringSession) {
-    if (lastRestoredSession?.access_token) {
-      return lastRestoredSession;
-    }
-    const cached = getCachedUserSession();
-    const cachedUserId = cached?.user?.id || null;
-    if (cachedUserId) {
-      const acc = getTerminalPasscodeAccount(cachedUserId);
-      if (acc?.session?.access_token) {
-        return acc.session;
-      }
-    }
-    return null;
-  }
-
+  // Share one in-flight restore across concurrent requests (e.g. Dashboard Promise.all on boot/login)
   if (inFlightRestorePromise) {
     return inFlightRestorePromise;
   }
 
-  isRestoringSession = true;
-  inFlightRestorePromise = performSessionRestore().finally(() => {
-    isRestoringSession = false;
-    inFlightRestorePromise = null;
+  const restorePromise = performSessionRestore().finally(() => {
+    if (inFlightRestorePromise === restorePromise) {
+      inFlightRestorePromise = null;
+    }
   });
+  inFlightRestorePromise = restorePromise;
 
-  return inFlightRestorePromise;
+  return restorePromise;
 };
+
+registerSessionRestorer(restoreSupabaseSessionIfAvailable);

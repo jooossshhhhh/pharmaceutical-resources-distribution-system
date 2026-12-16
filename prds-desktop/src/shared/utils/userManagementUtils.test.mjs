@@ -10,7 +10,10 @@ import {
   getDisplayPhone,
   getFullName,
   getRoleLabel,
+  getStatusChangeConfirmationMeta,
   getStatusLabel,
+  hasUserStatusChanged,
+  validateUserApprovalFields,
 } from "./userManagementUtils.js";
 
 const navItems = [
@@ -145,4 +148,94 @@ test("filters users by facility", () => {
     ["1", "2", "3"]
   );
 });
+
+test("hasUserStatusChanged detects status transitions cleanly", () => {
+  assert.equal(hasUserStatusChanged("PENDING", "ACTIVE"), true);
+  assert.equal(hasUserStatusChanged("ACTIVE", "DEACTIVATED"), true);
+  assert.equal(hasUserStatusChanged("DEACTIVATED", "PENDING"), true);
+  assert.equal(hasUserStatusChanged("ACTIVE", "ACTIVE"), false);
+  assert.equal(hasUserStatusChanged("pending", "PENDING"), false);
+});
+
+test("getStatusChangeConfirmationMeta builds tailored confirmation copy for Active, Deactivated, and Pending", () => {
+  const activateMeta = getStatusChangeConfirmationMeta("ACTIVE");
+  assert.equal(activateMeta.title, "Activate User Account");
+  assert.equal(activateMeta.confirmLabel, "Activate Account");
+  assert.equal(activateMeta.tone, "emerald");
+
+  const deactivateMeta = getStatusChangeConfirmationMeta("DEACTIVATED");
+  assert.equal(deactivateMeta.title, "Deactivate User Account");
+  assert.equal(deactivateMeta.confirmLabel, "Deactivate Account");
+  assert.equal(deactivateMeta.tone, "danger");
+
+  const pendingMeta = getStatusChangeConfirmationMeta("PENDING");
+  assert.equal(pendingMeta.title, "Mark Account as Pending");
+  assert.equal(pendingMeta.confirmLabel, "Mark as Pending");
+  assert.equal(pendingMeta.tone, "amber");
+});
+
+test("validateUserApprovalFields requires assigned facility and full details before activating an account", () => {
+  const missingFacility = validateUserApprovalFields(
+    {
+      first_name: "Ludemae",
+      last_name: "Flores",
+      email: "ludemaeflores@gmail.com",
+      role: "BHW",
+      facility_id: null,
+      status: "PENDING",
+    },
+    { status: "ACTIVE", facility_id: "" }
+  );
+  assert.equal(missingFacility.valid, false);
+  assert.deepEqual(missingFacility.missingFields, ["Assigned Facility"]);
+  assert.match(missingFacility.error, /assign a facility/i);
+
+  const missingMultiple = validateUserApprovalFields(
+    {
+      first_name: "   ",
+      last_name: "Flores",
+      email: "",
+      phone_number: "",
+      role: "",
+      facility_id: null,
+      status: "PENDING",
+    },
+    { status: "ACTIVE" }
+  );
+  assert.equal(missingMultiple.valid, false);
+  assert.deepEqual(missingMultiple.missingFields, [
+    "First Name",
+    "Email or Phone Number",
+    "Role",
+    "Assigned Facility",
+  ]);
+
+  const validApproval = validateUserApprovalFields(
+    {
+      first_name: "Ludemae",
+      last_name: "Flores",
+      email: "ludemaeflores@gmail.com",
+      role: "BHW",
+      facility_id: null,
+      status: "PENDING",
+    },
+    { status: "ACTIVE", facility_id: "fac-1", role: "BHW" }
+  );
+  assert.equal(validApproval.valid, true);
+  assert.equal(validApproval.error, "");
+
+  const deactivationWithoutFacility = validateUserApprovalFields(
+    {
+      first_name: "Ludemae",
+      last_name: "Flores",
+      email: "ludemaeflores@gmail.com",
+      role: "BHW",
+      facility_id: null,
+      status: "PENDING",
+    },
+    { status: "DEACTIVATED" }
+  );
+  assert.equal(deactivationWithoutFacility.valid, true);
+});
+
 

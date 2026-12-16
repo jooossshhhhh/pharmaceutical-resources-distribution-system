@@ -5,6 +5,8 @@ import { useAuth } from "@frontend/context/useAuth";
 import { supabase } from "@backend/client/supabase";
 import { logoutUser } from "@backend/services/auth/authService";
 import { getProfileById } from "@backend/services/auth/profileService";
+import citySeal from "@frontend/assets/city-of-naga-seal.png";
+import nagaGarbo from "@frontend/assets/naga-atong-garbo.png";
 
 export default function PendingApproval() {
   const navigate = useNavigate();
@@ -166,7 +168,7 @@ export default function PendingApproval() {
 
           <div className="w-10 h-10 filter grayscale opacity-60 hover:grayscale-0 hover:opacity-100 transition-all duration-200">
             <img
-              src="./src/assets/city-of-naga-seal.png"
+              src={citySeal}
               alt="City of Naga Seal"
               className="w-full h-full object-contain"
             />
@@ -174,7 +176,7 @@ export default function PendingApproval() {
 
           <div className="w-10 h-10 filter grayscale opacity-60 hover:grayscale-0 hover:opacity-100 transition-all duration-200">
             <img
-              src="./src/assets/naga-atong-garbo.png"
+              src={nagaGarbo}
               alt="Naga Atong Garbo"
               className="w-full h-full object-contain"
             />

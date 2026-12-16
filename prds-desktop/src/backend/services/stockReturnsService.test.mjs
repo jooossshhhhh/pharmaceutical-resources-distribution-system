@@ -2,6 +2,8 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {
   buildStockReturnPayload,
+  fetchLiveReturnableInventory,
+  filterReturnableInventoryRows,
   flattenStockReturnRows,
   calculateStockReturnKpis,
   generateReturnId,
@@ -10,7 +12,7 @@ import {
   getReturnReasonTone,
   getReturnStatusBadge,
   formatBrandName,
-  reconcileConfirmedReturnsIntoInventory,
+  mergeFacilityInventorySnapshot,
   resolveStockReturnMedicineInfo,
   RETURN_REASON_OPTIONS,
   RETURN_STATUS_OPTIONS,
@@ -325,83 +327,116 @@ test("resolveStockReturnMedicineInfo resolves full medicine details including do
   assert.equal(regexResolved.itemQty, 10);
 });
 
-test("reconcileConfirmedReturnsIntoInventory correctly generates returned lots and attaches them to CHO inventory", async () => {
-  const choFacility = {
-    id: "cho-id",
-    facility_name: "City Health Office - City of Naga",
-    facility_code: "CHO-NAGA",
-  };
-  const bCenter = {
-    id: "inayagan-id",
-    facility_name: "Inayagan Barangay Health Center",
-    facility_code: "HC-INAYAGAN",
-  };
+test("confirmStockReturn preserves segregated returned stock ledger without injecting synthetic inv_ret lots", async () => {
+  const { confirmStockReturn } = await import("./stockReturnsService.js");
+  const { saveSnapshot, saveUserSession, getSnapshot, STORAGE_KEYS } = await import("../database/snapshotStore.js");
+  const originalStorage = globalThis.localStorage;
+  const stored = new Map();
 
-  const facilities = [choFacility, bCenter];
-  const medicines = [
-    {
-      id: "med-ascorbic",
-      generic_name: "Ascorbic",
-      dosage: "100 mg/mL, 15 mL oral drops",
-      unit_of_measure: "bottle",
-      unit_cost: 45,
-    },
-  ];
+  try {
+    globalThis.localStorage = {
+      getItem: (key) => stored.get(key) || null,
+      setItem: (key, value) => stored.set(key, String(value)),
+      removeItem: (key) => stored.delete(key),
+      get length() { return stored.size; },
+      key: (index) => [...stored.keys()][index] || null,
+    };
 
-  const currentInventory = [
-    {
-      id: "proc-1",
-      facility_id: "cho-id",
-      medicine_id: "med-ascorbic",
-      batch_number: "0827023",
-      po_number: "PO-2026-001",
-      intake_type: "PROCUREMENT",
-      quantity: 140,
-      unit_cost: 45,
-      expiration_date: "2027-01-27",
-    },
-  ];
+    saveUserSession({ id: "user-test" }, { id: "user-test", role: "PHARMA_II" });
+    saveSnapshot(STORAGE_KEYS.INVENTORY, [
+      { id: "proc-1", facility_id: "cho-id", medicine_id: "med-ascorbic", quantity: 140, intake_type: "PROCUREMENT" },
+    ]);
+    saveSnapshot(STORAGE_KEYS.STOCK_RETURNS, [
+      { id: "ret-1", return_id: "RET-HCINAYAGAN-20261029-HGKO", facility_id: "inayagan-id", medicine_id: "med-ascorbic", lot_no: "0827023", quantity: 20, status: "PENDING" },
+    ]);
 
-  // Save confirmed return into snapshot
-  const { saveSnapshot, saveUserSession, STORAGE_KEYS } = await import("../database/snapshotStore.js");
-  saveUserSession({ id: "user-test" }, { id: "user-test", role: "CHO_PHARMACIST" });
+    const ok = await confirmStockReturn("ret-1", "user-test");
+    assert.equal(ok, true);
 
-  const testReturn = {
-    id: "ret-user-test-1",
-    return_id: "RET-HCINAYAGAN-20261029-HGKO",
-    facility_id: "inayagan-id",
-    medicine_id: "med-ascorbic",
-    medicine_name: "Ascorbic",
-    brand_name: "Ritemed",
-    lot_no: "0827023",
-    quantity: 20,
-    unit_cost: 0,
-    expiration_date: "2027-01-27",
-    reason: "REALLOCATION",
-    status: "CONFIRMED",
-  };
-  saveSnapshot(STORAGE_KEYS.STOCK_RETURNS, [testReturn]);
+    const updatedReturns = getSnapshot(STORAGE_KEYS.STOCK_RETURNS, []);
+    assert.equal(updatedReturns[0].status, "CONFIRMED");
 
-  const reconciled = await reconcileConfirmedReturnsIntoInventory(currentInventory, {
-    facilities,
-    medicines,
-    stockReturns: [testReturn],
-  });
-
-  // Reconciled inventory should now contain both procurement and returned lots
-  assert.equal(reconciled.length, 2);
-
-  const returnLot = reconciled.find((it) => it.id === "inv_ret_ret-user-test-1");
-  assert.ok(returnLot, "Returned lot must be present in reconciled inventory");
-  assert.equal(returnLot.facility_id, "cho-id");
-  assert.equal(returnLot.medicine_id, "med-ascorbic");
-  assert.equal(returnLot.batch_number, "0827023");
-  assert.equal(returnLot.po_number, "RET-HGKO1029");
-  assert.equal(returnLot.quantity, 20);
-  assert.equal(returnLot.unit_cost, 45, "Unit cost should resolve from existing batch when 0");
-  assert.equal(returnLot.intake_type, "RETURN");
-  assert.equal(returnLot.status, "ACTIVE");
-  assert.equal(returnLot.supplier_name, "Returned from Inayagan Barangay Health Center");
+    const updatedInventory = getSnapshot(STORAGE_KEYS.INVENTORY, []);
+    assert.equal(updatedInventory.length, 1);
+    assert.equal(updatedInventory.some((it) => String(it.id).startsWith("inv_ret_")), false);
+  } finally {
+    globalThis.localStorage = originalStorage;
+  }
 });
+
+test("filterReturnableInventoryRows scopes to facility and excludes disposed, zero-qty, and return lots", () => {
+  const rows = filterReturnableInventoryRows(
+    [
+      { id: "c1", facility_id: "cogon", quantity: 50, status: "ACTIVE", intake_type: "PROCUREMENT" },
+      { id: "c2", facility_id: "cogon", quantity: 0, status: "ACTIVE", intake_type: "PROCUREMENT" },
+      { id: "c3", facility_id: "cogon", quantity: 20, status: "DISPOSED", disposed_at: "2026-11-01" },
+      { id: "c4", facility_id: "cogon", quantity: 10, intake_type: "RETURN" },
+      { id: "a1", facility_id: "alpaco", quantity: 30, status: "ACTIVE", intake_type: "PROCUREMENT" },
+    ],
+    "cogon"
+  );
+
+  assert.deepEqual(
+    rows.map((r) => r.id),
+    ["c1"]
+  );
+});
+
+test("fetchLiveReturnableInventory fetches remote facility stock live even when cached rows exist for other facilities", async () => {
+  let cached = [
+    { id: "cho-1", facility_id: "cho", quantity: 100, intake_type: "PROCUREMENT" },
+  ];
+  const remoteRows = [
+    { id: "cogon-1", facility_id: "cogon", medicine_id: "m-1", quantity: 250, status: "ACTIVE", intake_type: "PROCUREMENT" },
+    { id: "cogon-disposed", facility_id: "cogon", medicine_id: "m-2", quantity: 10, status: "DISPOSED", intake_type: "PROCUREMENT" },
+  ];
+
+  const eqCalls = [];
+  const fakeSupabase = {
+    from: () => ({
+      select: () => ({
+        gt: () => ({
+          order: () => ({
+            eq: (col, val) => {
+              eqCalls.push([col, val]);
+              return Promise.resolve({ data: remoteRows, error: null });
+            },
+          }),
+        }),
+      }),
+    }),
+  };
+
+  const res = await fetchLiveReturnableInventory(
+    { facilityId: "cogon" },
+    {
+      isOnline: () => true,
+      isTauriEnvironment: () => false,
+      supabase: fakeSupabase,
+      getSnapshot: () => cached,
+      saveSnapshot: (_key, next) => {
+        cached = next;
+      },
+    }
+  );
+
+  assert.deepEqual(eqCalls, [["facility_id", "cogon"]]);
+  assert.equal(res.source, "remote");
+  assert.deepEqual(
+    res.rows.map((r) => r.id),
+    ["cogon-1"]
+  );
+  assert.deepEqual(
+    cached.map((r) => r.id),
+    ["cho-1", "cogon-1"]
+  );
+
+  const replaced = mergeFacilityInventorySnapshot(cached, [], "cogon");
+  assert.deepEqual(
+    replaced.map((r) => r.id),
+    ["cho-1"]
+  );
+});
+
 
 

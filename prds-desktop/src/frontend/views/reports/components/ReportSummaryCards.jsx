@@ -10,11 +10,6 @@ export default function ReportSummaryCards({ kpis, isBhw = false }) {
     stockHealth = { hasData: false, totalItems: 0, lowStockCount: 0, lowStockNames: [] },
   } = kpis || {};
 
-  const hasStockData =
-    stockHealth?.hasData !== undefined
-      ? Boolean(stockHealth.hasData)
-      : (stockHealth?.totalItems ?? 0) > 0 || (stockHealth?.lowStockCount ?? 0) > 0;
-
   return (
     <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5 flex-1">
       {/* Card 1: Medicines Dispensed Today (Throughput / Volume) */}
@@ -48,7 +43,7 @@ export default function ReportSummaryCards({ kpis, isBhw = false }) {
             </div>
           </div>
           <p className="text-[11.5px] text-[#5B7077] mt-3 pt-2.5 border-t border-[#CFDDE0]/60">
-            Active medicines available at station
+            Active medicines available at center
           </p>
         </div>
       ) : (
@@ -135,7 +130,7 @@ export default function ReportSummaryCards({ kpis, isBhw = false }) {
           <div>
             <div className="flex items-center justify-between">
               <span className="text-[11px] font-bold tracking-wider text-[#5B7077] uppercase">
-                Stations Served Today
+                Centers Served Today
               </span>
               <span
                 className={`px-2 py-0.5 rounded-full text-[10.5px] font-bold tracking-wide uppercase border ${
@@ -152,7 +147,7 @@ export default function ReportSummaryCards({ kpis, isBhw = false }) {
             <div className="text-2xl sm:text-[28px] font-black text-[#1B2B30] tracking-tight leading-none mt-2">
               {stationsServedToday.count.toLocaleString()}{" "}
               <span className="text-xs font-bold text-[#5B7077] tracking-normal">
-                {stationsServedToday.count === 1 ? "Station" : "Stations"}
+                {stationsServedToday.count === 1 ? "Center" : "Centers"}
               </span>
             </div>
           </div>

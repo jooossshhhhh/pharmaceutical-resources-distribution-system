@@ -11,6 +11,19 @@ import {
   RIS_TEMPLATE_BASE64,
   INVENTORY_FORM_TEMPLATE_BASE64,
 } from "../../frontend/assets/templates-excel/reportTemplateBase64.js";
+import {
+  consolidateInventoryRows,
+  formatPoHeader,
+  groupReportItemsByPo,
+  processMonthlyInventoryData,
+} from "./reportInventoryMath.js";
+
+export {
+  consolidateInventoryRows,
+  formatPoHeader,
+  groupReportItemsByPo,
+  processMonthlyInventoryData,
+};
 
 /**
  * Escapes characters for XML text nodes
@@ -37,7 +50,7 @@ export function decodeXmlContent(content) {
       ? content
       : Array.isArray(content)
       ? new Uint8Array(content)
-      : typeof Buffer !== "undefined" && Buffer.isBuffer(content)
+      : typeof globalThis.Buffer !== "undefined" && globalThis.Buffer.isBuffer(content)
       ? new Uint8Array(content.buffer, content.byteOffset, content.byteLength)
       : new Uint8Array(content);
   return new TextDecoder("utf-8").decode(bytes);
@@ -103,12 +116,47 @@ function buildSheet1Xml(originalXml, items = [], dateStr = "", risNo = "") {
   const numGridRows = Math.max(10, itemCount);
   const offset = numGridRows - 10;
 
+  // Calculate dynamic column widths to prevent text clipping
+  let maxDescLen = 0;
+  let maxBrandLen = 0;
+  let maxUnitLen = 0;
+  let maxAreaLen = 0;
+
+  items.forEach((item) => {
+    if (!item) return;
+    if ((item.description || "").length > maxDescLen) maxDescLen = item.description.length;
+    if ((item.brand || "").length > maxBrandLen) maxBrandLen = item.brand.length;
+    if ((item.unit || "").length > maxUnitLen) maxUnitLen = item.unit.length;
+    if ((item.area || "").length > maxAreaLen) maxAreaLen = item.area.length;
+  });
+
+  const widthColE = Math.max(38, Math.min(75, maxDescLen + 6));
+  const widthColF = Math.max(15, Math.min(30, maxBrandLen + 4));
+  const widthColG = Math.max(14, Math.min(22, maxUnitLen + 4));
+  const widthColI = Math.max(32, Math.min(65, maxAreaLen + 6));
+
+  const newColsXml = `<cols><col min="4" max="4" width="8.71" customWidth="1"/><col min="5" max="5" width="${widthColE.toFixed(2)}" customWidth="1"/><col min="6" max="6" width="${widthColF.toFixed(2)}" customWidth="1"/><col min="7" max="7" width="${widthColG.toFixed(2)}" customWidth="1"/><col min="8" max="8" width="8.71" customWidth="1"/><col min="9" max="9" width="${widthColI.toFixed(2)}" customWidth="1"/></cols>`;
+  xml = xml.replace(/<cols>[\s\S]*?<\/cols>/, newColsXml);
+
   let dataRowsXml = "";
   for (let i = 0; i < numGridRows; i++) {
     const rowNum = 8 + i;
     const item = items[i];
 
-    dataRowsXml += `<row r="${rowNum}" spans="4:9" x14ac:dyDescent="0.25">`;
+    const descLen = (item?.description || "").length;
+    const areaLen = (item?.area || "").length;
+    const estimatedLines = item
+      ? Math.max(
+          Math.ceil(descLen / Math.max(30, widthColE - 4)),
+          Math.ceil(areaLen / Math.max(26, widthColI - 4)),
+          1
+        )
+      : 1;
+    const rowHeightAttr = estimatedLines > 1
+      ? ` ht="${(22 + (estimatedLines - 1) * 16).toFixed(1)}" customHeight="1"`
+      : ` ht="22" customHeight="1"`;
+
+    dataRowsXml += `<row r="${rowNum}" spans="4:9"${rowHeightAttr} x14ac:dyDescent="0.25">`;
     if (item) {
       dataRowsXml += `<c r="D${rowNum}" s="7"><v>${i + 1}</v></c>`;
       dataRowsXml += `<c r="E${rowNum}" s="7" t="inlineStr"><is><t>${escapeXml(item.description)}</t></is></c>`;
@@ -158,7 +206,7 @@ function buildSheet1Xml(originalXml, items = [], dateStr = "", risNo = "") {
  * - Rows 18-27 Midwife & Pharmacist signature section with borders
  */
 function buildSheet2Xml(originalXml, items = [], dateStr = "", risNo = "") {
-  let xml = originalXml;
+  let xml = originalXml.replace(/topLeftCell="A28"/g, 'topLeftCell="A1"');
 
   // Replace E4 date
   xml = xml.replace(
@@ -179,12 +227,47 @@ function buildSheet2Xml(originalXml, items = [], dateStr = "", risNo = "") {
   const numGridRows = Math.max(10, itemCount);
   const offset = numGridRows - 10;
 
+  // Calculate dynamic column widths to prevent text clipping
+  let maxDescLen = 0;
+  let maxBrandLen = 0;
+  let maxUnitLen = 0;
+  let maxAreaLen = 0;
+
+  items.forEach((item) => {
+    if (!item) return;
+    if ((item.description || "").length > maxDescLen) maxDescLen = item.description.length;
+    if ((item.brand || "").length > maxBrandLen) maxBrandLen = item.brand.length;
+    if ((item.unit || "").length > maxUnitLen) maxUnitLen = item.unit.length;
+    if ((item.area || "").length > maxAreaLen) maxAreaLen = item.area.length;
+  });
+
+  const widthColE = Math.max(38, Math.min(75, maxDescLen + 6));
+  const widthColF = Math.max(15, Math.min(30, maxBrandLen + 4));
+  const widthColG = Math.max(14, Math.min(22, maxUnitLen + 4));
+  const widthColI = Math.max(32, Math.min(65, maxAreaLen + 6));
+
+  const newColsXml = `<cols><col min="4" max="4" width="8.71" customWidth="1"/><col min="5" max="5" width="${widthColE.toFixed(2)}" customWidth="1"/><col min="6" max="6" width="${widthColF.toFixed(2)}" customWidth="1"/><col min="7" max="7" width="${widthColG.toFixed(2)}" customWidth="1"/><col min="8" max="8" width="8.71" customWidth="1"/><col min="9" max="9" width="${widthColI.toFixed(2)}" customWidth="1"/></cols>`;
+  xml = xml.replace(/<cols>[\s\S]*?<\/cols>/, newColsXml);
+
   let dataRowsXml = "";
   for (let i = 0; i < numGridRows; i++) {
     const rowNum = 8 + i;
     const item = items[i];
 
-    dataRowsXml += `<row r="${rowNum}" spans="4:9" x14ac:dyDescent="0.25">`;
+    const descLen = (item?.description || "").length;
+    const areaLen = (item?.area || "").length;
+    const estimatedLines = item
+      ? Math.max(
+          Math.ceil(descLen / Math.max(30, widthColE - 4)),
+          Math.ceil(areaLen / Math.max(26, widthColI - 4)),
+          1
+        )
+      : 1;
+    const rowHeightAttr = estimatedLines > 1
+      ? ` ht="${(22 + (estimatedLines - 1) * 16).toFixed(1)}" customHeight="1"`
+      : ` ht="22" customHeight="1"`;
+
+    dataRowsXml += `<row r="${rowNum}" spans="4:9"${rowHeightAttr} x14ac:dyDescent="0.25">`;
     if (item) {
       dataRowsXml += `<c r="D${rowNum}" s="35"><v>${i + 1}</v></c>`;
       dataRowsXml += `<c r="E${rowNum}" s="7" t="inlineStr"><is><t>${escapeXml(item.description)}</t></is></c>`;
@@ -223,6 +306,15 @@ function buildSheet2Xml(originalXml, items = [], dateStr = "", risNo = "") {
   return xml;
 }
 
+function removeCfbEntry(zip, pathSuffix) {
+  if (!zip || !Array.isArray(zip.FullPaths) || !Array.isArray(zip.FileIndex)) return;
+  const idx = zip.FullPaths.findIndex((p) => p.endsWith(pathSuffix));
+  if (idx !== -1) {
+    zip.FullPaths.splice(idx, 1);
+    zip.FileIndex.splice(idx, 1);
+  }
+}
+
 /**
  * Builds the Excel XLSX binary buffer directly into the client's official template package.
  * Guarantees 100% preservation of:
@@ -238,6 +330,9 @@ export function buildDailyRisBuffer({
   risNo = "",
   facilityName = "",
   facilityId = null,
+  sheetScope = "all", // 'all' | 'walk_in' | 'requests'
+  requestId = null,
+  isBhw = false,
 }) {
   const defaultExport = Reflect.get(XLSX, "default");
   const cfb =
@@ -245,8 +340,29 @@ export function buildDailyRisBuffer({
     defaultExport?.CFB ||
     (typeof window !== "undefined" ? window.XLSX?.CFB || window.CFB : null);
 
+  const scopedRequests = requestId
+    ? (requestRows || []).filter((r) => String(r?.id) === String(requestId))
+    : requestRows;
+
+  let resolvedRisNo = risNo;
+  if (!resolvedRisNo && requestId && scopedRequests.length === 1) {
+    const req = scopedRequests[0];
+    resolvedRisNo =
+      req.request_number ||
+      (req.id ? `RQ-${String(req.id).slice(0, 8).toUpperCase()}` : "");
+  }
+
   if (!cfb || !RIS_TEMPLATE_BASE64) {
-    const wb = buildDailyRisWorkbook({ dispensingRows, requestRows, selectedDate, risNo, facilityName, facilityId });
+    const wb = buildDailyRisWorkbook({
+      dispensingRows,
+      requestRows: scopedRequests,
+      selectedDate,
+      risNo: resolvedRisNo,
+      facilityName,
+      facilityId,
+      sheetScope,
+      isBhw,
+    });
     return XLSX.write(wb, { bookType: "xlsx", type: "array" });
   }
 
@@ -256,7 +372,16 @@ export function buildDailyRisBuffer({
     const s2Entry = cfb.find(zip, "sheet2.xml") || cfb.find(zip, "/xl/worksheets/sheet2.xml");
 
     if (!s1Entry || !s2Entry) {
-      const wb = buildDailyRisWorkbook({ dispensingRows, requestRows, selectedDate, risNo, facilityName, facilityId });
+      const wb = buildDailyRisWorkbook({
+        dispensingRows,
+        requestRows: scopedRequests,
+        selectedDate,
+        risNo: resolvedRisNo,
+        facilityName,
+        facilityId,
+        sheetScope,
+        isBhw,
+      });
       return XLSX.write(wb, { bookType: "xlsx", type: "array" });
     }
 
@@ -304,7 +429,7 @@ export function buildDailyRisBuffer({
     const choItems = Array.from(choMap.values());
 
     // 2. Sheet 2 (BHW): Completed Requests to Barangay Health Stations
-    const bhwRawItems = extractCompletedRequestItems(requestRows, targetDateKey, medicinesMap);
+    const bhwRawItems = extractCompletedRequestItems(scopedRequests, targetDateKey, medicinesMap);
     const bhwMap = new Map();
     bhwRawItems.forEach((item) => {
       const med =
@@ -337,8 +462,13 @@ export function buildDailyRisBuffer({
     const origS1Xml = decodeXmlContent(s1Entry.content);
     const origS2Xml = decodeXmlContent(s2Entry.content);
 
-    const newS1Xml = buildSheet1Xml(origS1Xml, choItems, dateFormatted, risNo);
-    const newS2Xml = buildSheet2Xml(origS2Xml, bhwItems, dateFormatted, risNo);
+    // For Barangay Health Center exports (isBhw), route facility dispensing into the BHW sheet
+    // and strip the CHO sheet so only BHW appears in the downloaded workbook.
+    const sheet1Items = isBhw ? [] : choItems;
+    const sheet2Items = isBhw ? [...choItems, ...bhwItems] : bhwItems;
+
+    const newS1Xml = buildSheet1Xml(origS1Xml, sheet1Items, dateFormatted, resolvedRisNo);
+    const newS2Xml = buildSheet2Xml(origS2Xml, sheet2Items, dateFormatted, resolvedRisNo);
 
     s1Entry.content = new TextEncoder().encode(newS1Xml);
     s1Entry.size = s1Entry.content.length;
@@ -346,10 +476,75 @@ export function buildDailyRisBuffer({
     s2Entry.content = new TextEncoder().encode(newS2Xml);
     s2Entry.size = s2Entry.content.length;
 
+    if (isBhw || sheetScope === "walk_in" || sheetScope === "requests") {
+      const keepCho = !isBhw && sheetScope === "walk_in";
+      const wbEntry = cfb.find(zip, "workbook.xml") || cfb.find(zip, "/xl/workbook.xml");
+      if (wbEntry) {
+        let wbXml = decodeXmlContent(wbEntry.content);
+        wbXml = wbXml.replace(/activeTab="1"\s*/, "");
+        if (keepCho) {
+          wbXml = wbXml.replace(/<sheet name="BHW"[^>]*\/>/, "");
+        } else {
+          wbXml = wbXml.replace(/<sheet name="CHO"[^>]*\/>/, "");
+        }
+        wbEntry.content = new TextEncoder().encode(wbXml);
+        wbEntry.size = wbEntry.content.length;
+      }
+
+      const relsEntry = cfb.find(zip, "workbook.xml.rels") || cfb.find(zip, "/xl/_rels/workbook.xml.rels");
+      if (relsEntry) {
+        let relsXml = decodeXmlContent(relsEntry.content);
+        if (keepCho) {
+          relsXml = relsXml.replace(/<Relationship Id="rId2"[^>]*\/>/, "");
+        } else {
+          relsXml = relsXml.replace(/<Relationship Id="rId1"[^>]*\/>/, "");
+        }
+        relsEntry.content = new TextEncoder().encode(relsXml);
+        relsEntry.size = relsEntry.content.length;
+      }
+
+      const ctEntry = cfb.find(zip, "[Content_Types].xml");
+      if (ctEntry) {
+        let ctXml = decodeXmlContent(ctEntry.content);
+        if (keepCho) {
+          ctXml = ctXml.replace(/<Override PartName="\/xl\/worksheets\/sheet2\.xml"[^>]*\/>/, "");
+        } else {
+          ctXml = ctXml.replace(/<Override PartName="\/xl\/worksheets\/sheet1\.xml"[^>]*\/>/, "");
+        }
+        ctEntry.content = new TextEncoder().encode(ctXml);
+        ctEntry.size = ctEntry.content.length;
+      }
+
+      const appEntry = cfb.find(zip, "app.xml") || cfb.find(zip, "/docProps/app.xml");
+      if (appEntry) {
+        let appXml = decodeXmlContent(appEntry.content);
+        const keptName = keepCho ? "CHO" : "BHW";
+        appXml = appXml
+          .replace(/<vt:i4>2<\/vt:i4>/, "<vt:i4>1</vt:i4>")
+          .replace(
+            /<vt:vector size="2" baseType="lpstr"><vt:lpstr>CHO<\/vt:lpstr><vt:lpstr>BHW<\/vt:lpstr><\/vt:vector>/,
+            `<vt:vector size="1" baseType="lpstr"><vt:lpstr>${keptName}</vt:lpstr></vt:vector>`
+          );
+        appEntry.content = new TextEncoder().encode(appXml);
+        appEntry.size = appEntry.content.length;
+      }
+
+      removeCfbEntry(zip, keepCho ? "sheet2.xml" : "sheet1.xml");
+    }
+
     return cfb.write(zip, { fileType: "zip", type: "array" });
   } catch (err) {
     console.warn("Failed to inject into template CFB, falling back to XLSX.write:", err);
-    const wb = buildDailyRisWorkbook({ dispensingRows, requestRows, otherProgramsRows, selectedDate, risNo, facilityName, facilityId });
+    const wb = buildDailyRisWorkbook({
+      dispensingRows,
+      requestRows: scopedRequests,
+      selectedDate,
+      risNo: resolvedRisNo,
+      facilityName,
+      facilityId,
+      sheetScope,
+      isBhw,
+    });
     return XLSX.write(wb, { bookType: "xlsx", type: "array" });
   }
 }
@@ -367,6 +562,8 @@ export function buildDailyRisWorkbook({
   risNo = "",
   facilityName = "",
   facilityId = null,
+  sheetScope = "all", // 'all' | 'walk_in' | 'requests'
+  isBhw = false,
 }) {
   let wb;
 
@@ -395,7 +592,7 @@ export function buildDailyRisWorkbook({
   // SHEET 1: CHO / BHS (Pharmacy/Station Dispensing from dispensing module)
   // ----------------------------------------------------
   const choRows = (dispensingRows || []).filter((r) => {
-    if (!r || r.voided_at) return false;
+    if (!r || r.voided_at || r.record_type === "HISTORY_ONLY") return false;
     if (facilityId) {
       const rFac = String(r.facility_id || r.facility?.id || "");
       if (rFac && rFac !== String(facilityId)) return false;
@@ -478,6 +675,29 @@ export function buildDailyRisWorkbook({
     }
   }
 
+  // Auto-fit column widths and row heights for CHO sheet
+  let maxChoDescLen = 0;
+  let maxChoBrandLen = 0;
+  let maxChoUnitLen = 0;
+  let maxChoAreaLen = 0;
+  choItems.forEach((item) => {
+    if (!item) return;
+    if ((item.description || "").length > maxChoDescLen) maxChoDescLen = item.description.length;
+    if ((item.brand || "").length > maxChoBrandLen) maxChoBrandLen = item.brand.length;
+    if ((item.unit || "").length > maxChoUnitLen) maxChoUnitLen = item.unit.length;
+    if ((item.area || "").length > maxChoAreaLen) maxChoAreaLen = item.area.length;
+  });
+
+  choWs["!cols"] = [
+    null, null, null,
+    { wch: 10 }, // D: ITEM NO
+    { wch: Math.max(38, Math.min(75, maxChoDescLen + 6)) }, // E: ITEM DESCRIPTION
+    { wch: Math.max(15, Math.min(30, maxChoBrandLen + 4)) }, // F: BRAND
+    { wch: Math.max(14, Math.min(22, maxChoUnitLen + 4)) }, // G: UNIT
+    { wch: 10 }, // H: QTY
+    { wch: Math.max(32, Math.min(65, maxChoAreaLen + 6)) }, // I: AREA
+  ];
+
   // ----------------------------------------------------
   // SHEET 2: BHW (Completed Medicine Requests to Barangays)
   // ----------------------------------------------------
@@ -509,7 +729,8 @@ export function buildDailyRisWorkbook({
       bhwMap.get(key).quantity += qty;
     }
   });
-  const bhwItems = Array.from(bhwMap.values());
+  const requestItems = Array.from(bhwMap.values());
+  const bhwItems = isBhw ? [...choItems, ...requestItems] : requestItems;
 
   let bhwWs = wb.Sheets["BHW"];
   if (!bhwWs) {
@@ -518,8 +739,14 @@ export function buildDailyRisWorkbook({
     wb.Sheets["BHW"] = bhwWs;
   }
 
-  bhwWs["D1"] = { t: "s", v: "VICENTE MENDIOLA CENTER FOR HEALTH" };
-  bhwWs["D2"] = { t: "s", v: "REQUEST ISSUANCE SLIP" };
+  bhwWs["D1"] = {
+    t: "s",
+    v: isBhw && facilityName ? facilityName.toUpperCase() : "VICENTE MENDIOLA CENTER FOR HEALTH",
+  };
+  bhwWs["D2"] = {
+    t: "s",
+    v: isBhw && facilityName ? `REQUEST ISSUANCE SLIP - ${facilityName.toUpperCase()}` : "REQUEST ISSUANCE SLIP",
+  };
   bhwWs["D4"] = { t: "s", v: "DATE: " };
   bhwWs["E4"] = { t: "s", v: dateFormatted };
   bhwWs["D5"] = { t: "s", v: "RIS NO." };
@@ -555,691 +782,41 @@ export function buildDailyRisWorkbook({
     }
   }
 
+  // Auto-fit column widths for BHW sheet
+  let maxBhwDescLen = 0;
+  let maxBhwBrandLen = 0;
+  let maxBhwUnitLen = 0;
+  let maxBhwAreaLen = 0;
+  bhwItems.forEach((item) => {
+    if (!item) return;
+    if ((item.description || "").length > maxBhwDescLen) maxBhwDescLen = item.description.length;
+    if ((item.brand || "").length > maxBhwBrandLen) maxBhwBrandLen = item.brand.length;
+    if ((item.unit || "").length > maxBhwUnitLen) maxBhwUnitLen = item.unit.length;
+    if ((item.area || "").length > maxBhwAreaLen) maxBhwAreaLen = item.area.length;
+  });
+
+  bhwWs["!cols"] = [
+    null, null, null,
+    { wch: 10 }, // D: ITEM NO
+    { wch: Math.max(38, Math.min(75, maxBhwDescLen + 6)) }, // E: ITEM DESCRIPTION
+    { wch: Math.max(15, Math.min(30, maxBhwBrandLen + 4)) }, // F: BRAND
+    { wch: Math.max(14, Math.min(22, maxBhwUnitLen + 4)) }, // G: UNIT
+    { wch: 10 }, // H: QTY
+    { wch: Math.max(32, Math.min(65, maxBhwAreaLen + 6)) }, // I: AREA
+  ];
+
+  if (!isBhw && sheetScope === "walk_in") {
+    wb.SheetNames = wb.SheetNames.filter((name) => name !== "BHW");
+    delete wb.Sheets["BHW"];
+  } else if (isBhw || sheetScope === "requests") {
+    wb.SheetNames = wb.SheetNames.filter((name) => name !== "CHO");
+    delete wb.Sheets["CHO"];
+  }
+
   return wb;
 }
 
-/**
- * Consolidates inventory records sharing the same medicine, lot/batch number, and expiration date.
- * Merges quantities and retains earliest receipt dates to prevent duplicate rows for identical batches.
- */
-export function consolidateInventoryRows(inventoryRows = []) {
-  if (!Array.isArray(inventoryRows) || inventoryRows.length === 0) return [];
-
-  // Pre-scan to build batchToPo and batchToCost maps
-  const batchToPo = new Map();
-  const batchToCost = new Map();
-  for (const item of inventoryRows) {
-    const batch = (item.batch_number || item.lot_number || item.lot || "").trim().toUpperCase();
-    const po = String(item.po_number || item.purchase_order || item.poNumber || item.po_no || "").trim();
-    if (batch && po && !batchToPo.has(batch)) {
-      batchToPo.set(batch, po);
-    }
-    const cost = Number(item.unit_cost ?? item.medicine?.unit_cost ?? 0);
-    if (batch && cost > 0 && !batchToCost.has(batch)) {
-      batchToCost.set(batch, cost);
-    }
-  }
-
-  const map = new Map();
-
-  for (const item of inventoryRows) {
-    const med = item.medicine || {};
-    const medId = String(item.medicine_id || med.id || med.generic_name || item.generic_name || "").trim().toLowerCase();
-    const batch = (item.batch_number || item.lot_number || item.lot || "").trim().toUpperCase();
-    const expiry = item.expiration_date || item.expiry_date || "";
-    const expiryKey = expiry ? toDateKey(expiry) : "NO_EXPIRY";
-    let unitCost = Number(med.unit_cost ?? item.unit_cost ?? 0);
-    if ((!unitCost || unitCost === 0) && batch && batchToCost.has(batch)) {
-      unitCost = batchToCost.get(batch);
-    }
-    let poNumber = String(item.po_number || item.purchase_order || item.poNumber || item.po_no || "").trim();
-    if (!poNumber && batch && batchToPo.has(batch)) {
-      poNumber = batchToPo.get(batch);
-    }
-
-    const groupKey = `${medId}___${batch || "NO_BATCH"}___${expiryKey}___${unitCost}___${poNumber}`;
-
-    if (!map.has(groupKey)) {
-      map.set(groupKey, {
-        ...item,
-        po_number: poNumber,
-        poNumber,
-        unit_cost: unitCost,
-        quantity: Number(item.quantity) || 0,
-        received_quantity: item.received_quantity !== undefined ? Number(item.received_quantity) : undefined,
-        additional_quantity: item.additional_quantity !== undefined ? Number(item.additional_quantity) : undefined,
-        remaining_quantity: item.remaining_quantity !== undefined ? Number(item.remaining_quantity) : undefined,
-        beginning_quantity: item.beginning_quantity !== undefined ? Number(item.beginning_quantity) : undefined,
-        issued_quantity: item.issued_quantity !== undefined ? Number(item.issued_quantity) : undefined,
-        expired_quantity: item.expired_quantity !== undefined ? Number(item.expired_quantity) : undefined,
-        program_quantity: item.program_quantity !== undefined ? Number(item.program_quantity) : undefined,
-      });
-    } else {
-      const existing = map.get(groupKey);
-      if (!existing.po_number && poNumber) {
-        existing.po_number = poNumber;
-        existing.poNumber = poNumber;
-      }
-      existing.quantity = (existing.quantity || 0) + (Number(item.quantity) || 0);
-      if (item.received_quantity !== undefined) {
-        existing.received_quantity = (existing.received_quantity || 0) + Number(item.received_quantity);
-      }
-      if (item.additional_quantity !== undefined) {
-        existing.additional_quantity = (existing.additional_quantity || 0) + Number(item.additional_quantity);
-      }
-      if (item.remaining_quantity !== undefined) {
-        existing.remaining_quantity = (existing.remaining_quantity || 0) + Number(item.remaining_quantity);
-      }
-      if (item.beginning_quantity !== undefined) {
-        existing.beginning_quantity = (existing.beginning_quantity || 0) + Number(item.beginning_quantity);
-      }
-      if (item.issued_quantity !== undefined) {
-        existing.issued_quantity = (existing.issued_quantity || 0) + Number(item.issued_quantity);
-      }
-      if (item.expired_quantity !== undefined) {
-        existing.expired_quantity = (existing.expired_quantity || 0) + Number(item.expired_quantity);
-      }
-      if (item.program_quantity !== undefined) {
-        existing.program_quantity = (existing.program_quantity || 0) + Number(item.program_quantity);
-      }
-      if (item.date_received && (!existing.date_received || item.date_received < existing.date_received)) {
-        existing.date_received = item.date_received;
-      }
-    }
-  }
-
-  return Array.from(map.values());
-}
-
-/**
- * Processes and reconciles monthly inventory data from dispensing, requests, and programs
- */
-export function processMonthlyInventoryData({
-  inventoryRows = [],
-  dispensingRows = [],
-  requestRows = [],
-  otherProgramsRows = [],
-  stockReturnsRows = [],
-  facilities = [],
-  year = new Date().getFullYear(),
-  month = new Date().getMonth() + 1,
-}) {
-  const targetMonthPrefix = `${year}-${String(month).padStart(2, "0")}`;
-  const daysInTargetMonth = new Date(year, month, 0).getDate();
-  const targetMonthEnd = `${targetMonthPrefix}-${String(daysInTargetMonth).padStart(2, "0")}`;
-  const targetMonthStart = `${targetMonthPrefix}-01`;
-
-  const todayStr = new Date().toISOString().slice(0, 10);
-  const now = new Date();
-  const currentYear = now.getFullYear();
-  const currentMonth = now.getMonth() + 1;
-  const isCurrentMonth = year === currentYear && month === currentMonth;
-  const isPastMonth = year < currentYear || (year === currentYear && month < currentMonth);
-  const isFutureMonth = year > currentYear || (year === currentYear && month > currentMonth);
-
-  // If viewing current active month, any batch expired as of today is counted as expired;
-  // If viewing a completed past month, any batch expired on or before that month end is counted as expired.
-  const expirationCutoff = isCurrentMonth ? todayStr : (isPastMonth ? targetMonthEnd : "");
-
-  const choFacility = (facilities || []).find(
-    (f) => f.facility_type === "CHO" || f.is_warehouse || String(f.facility_name || "").includes("City Health")
-  );
-  const choFacilityId = choFacility ? String(choFacility.id) : null;
-
-  // 1. Walk-in Dispensing: target month activity and subsequent activity
-  const dispensingByBatch = new Map();
-  const dispensingByMed = new Map();
-  const subsequentDispensingByBatch = new Map();
-  const subsequentDispensingByMed = new Map();
-
-  dispensingRows.forEach((r) => {
-    if (r.voided_at) return;
-    if (choFacilityId && r.facility_id && String(r.facility_id) !== choFacilityId) return;
-    const dateKey = toDateKey(r.dispense_date || r.created_at);
-    if (!dateKey) return;
-
-    const qty = Number(r.quantity) || 0;
-    const medId = String(r.medicine_id || r.medicine?.id || "");
-    const batch = (r.batch?.batch_number || r.batch_number || r.lot_no || "").trim().toUpperCase();
-
-    if (dateKey.startsWith(targetMonthPrefix)) {
-      if (batch) dispensingByBatch.set(batch, (dispensingByBatch.get(batch) || 0) + qty);
-      if (medId) dispensingByMed.set(medId, (dispensingByMed.get(medId) || 0) + qty);
-    } else if (dateKey > targetMonthEnd) {
-      if (batch) subsequentDispensingByBatch.set(batch, (subsequentDispensingByBatch.get(batch) || 0) + qty);
-      if (medId) subsequentDispensingByMed.set(medId, (subsequentDispensingByMed.get(medId) || 0) + qty);
-    }
-  });
-
-  // 2. Completed Barangay Requests: target month activity and subsequent activity
-  const requestsByBatch = new Map();
-  const requestsByMed = new Map();
-  const subsequentRequestsByBatch = new Map();
-  const subsequentRequestsByMed = new Map();
-
-  requestRows.forEach((req) => {
-    const isCompleted =
-      String(req.status || "").toUpperCase() === "COMPLETED" ||
-      String(req.status || "").toUpperCase() === "FULFILLED";
-    if (!isCompleted) return;
-    const dateKey = toDateKey(
-      req.approved_at || req.received_at || req.completed_at || req.updated_at || req.request_date || req.created_at
-    );
-    if (!dateKey) return;
-
-    const items = req.items || req.data_json?.items || [];
-    items.forEach((item) => {
-      const qty = Number(item.approved_quantity ?? item.quantity) || 0;
-      const medId = String(item.medicine_id || item.medicine?.id || "");
-      const batch = (item.batch?.batch_number || item.batch_number || item.lot_no || "").trim().toUpperCase();
-
-      if (dateKey.startsWith(targetMonthPrefix)) {
-        if (batch) requestsByBatch.set(batch, (requestsByBatch.get(batch) || 0) + qty);
-        if (medId) requestsByMed.set(medId, (requestsByMed.get(medId) || 0) + qty);
-      } else if (dateKey > targetMonthEnd) {
-        if (batch) subsequentRequestsByBatch.set(batch, (subsequentRequestsByBatch.get(batch) || 0) + qty);
-        if (medId) subsequentRequestsByMed.set(medId, (subsequentRequestsByMed.get(medId) || 0) + qty);
-      }
-    });
-  });
-
-  // 3. Other Health Programs: target month activity and subsequent activity
-  const programsByBatch = new Map();
-  const programsByMed = new Map();
-  const subsequentProgramsByBatch = new Map();
-  const subsequentProgramsByMed = new Map();
-
-  otherProgramsRows.forEach((prog, progIdx) => {
-    if (String(prog.status || "").toUpperCase() === "CANCELLED") return;
-    const dateKey = toDateKey(
-      prog.program_date || prog.completed_at || prog.distribution_date || prog.date || prog.created_at
-    );
-    if (!dateKey) return;
-
-    const progId =
-      prog.id !== undefined && prog.id !== null && String(prog.id).trim() !== ""
-        ? String(prog.id)
-        : `prog-${progIdx}`;
-    const progName = (prog.program_name || prog.title || "OTHER HEALTH PROGRAM").trim().toUpperCase();
-    const meds = prog.medicines || prog.items || prog.data_json?.items || [];
-    meds.forEach((m) => {
-      const medId = String(m.medicine_id || m.medicine?.id || "");
-      const qty = Number(m.quantity_used ?? m.quantity) || 0;
-      const batch = (m.batch?.batch_number || m.batch_number || m.lot_no || "").trim().toUpperCase();
-      if (!medId && !batch) return;
-
-      if (dateKey.startsWith(targetMonthPrefix)) {
-        const recordProgAllocation = (targetMap, key) => {
-          if (!targetMap.has(key)) {
-            targetMap.set(key, {
-              qty,
-              programName: progName,
-              programIds: [progId],
-              programAllocations: {
-                [progId]: { qty, programName: progName },
-              },
-            });
-          } else {
-            const existing = targetMap.get(key);
-            existing.qty += qty;
-            if (!existing.programName.includes(progName)) {
-              existing.programName += `, ${progName}`;
-            }
-            if (!existing.programIds.includes(progId)) {
-              existing.programIds.push(progId);
-            }
-            if (!existing.programAllocations[progId]) {
-              existing.programAllocations[progId] = { qty, programName: progName };
-            } else {
-              existing.programAllocations[progId].qty += qty;
-            }
-          }
-        };
-
-        if (batch) {
-          recordProgAllocation(programsByBatch, batch);
-        }
-        if (medId) {
-          recordProgAllocation(programsByMed, medId);
-        }
-      } else if (dateKey > targetMonthEnd) {
-        if (batch) {
-          subsequentProgramsByBatch.set(batch, (subsequentProgramsByBatch.get(batch) || 0) + qty);
-        }
-        if (medId) {
-          subsequentProgramsByMed.set(medId, (subsequentProgramsByMed.get(medId) || 0) + qty);
-        }
-      }
-    });
-  });
-
-  // 4. Confirmed Stock Returns: target month activity and subsequent activity
-  const returnsByBatch = new Map();
-  const returnsByMed = new Map();
-  const subsequentReturnsByBatch = new Map();
-  const subsequentReturnsByMed = new Map();
-
-  (stockReturnsRows || []).forEach((ret) => {
-    if (!ret) return;
-    const status = String(ret.status || "").toUpperCase();
-    if (status !== "CONFIRMED" && status !== "VERIFIED") return;
-    const dateKey = toDateKey(ret.confirmed_at || ret.submitted_at || ret.created_at);
-    if (!dateKey) return;
-
-    const qty = Number(ret.quantity) || 0;
-    const medId = String(ret.medicine_id || ret.medicine?.id || "");
-    const batch = (ret.lot_no || ret.batch_number || "").trim().toUpperCase();
-
-    if (dateKey.startsWith(targetMonthPrefix)) {
-      if (batch) returnsByBatch.set(batch, (returnsByBatch.get(batch) || 0) + qty);
-      if (medId) returnsByMed.set(medId, (returnsByMed.get(medId) || 0) + qty);
-    } else if (dateKey > targetMonthEnd) {
-      if (batch) subsequentReturnsByBatch.set(batch, (subsequentReturnsByBatch.get(batch) || 0) + qty);
-      if (medId) subsequentReturnsByMed.set(medId, (subsequentReturnsByMed.get(medId) || 0) + qty);
-    }
-  });
-
-  // Totals accumulators
-  let totalBegVal = 0;
-  let totalAddVal = 0;
-  let totalGrossVal = 0;
-  let totalIssuedVal = 0;
-  let totalProgVal = 0;
-  let totalExpiredVal = 0;
-  let totalRemVal = 0;
-
-  let totalBegQty = 0;
-  let totalAddQty = 0;
-  let totalGrossQty = 0;
-  let totalIssuedQty = 0;
-  let totalProgQty = 0;
-  let totalExpiredQty = 0;
-  let totalRemQty = 0;
-
-  const consolidatedInventory = consolidateInventoryRows(inventoryRows);
-
-  const items = consolidatedInventory.map((item, idx) => {
-    const med = item.medicine || {};
-    const medId = String(item.medicine_id || med.id || "");
-    const batch = (item.batch_number || item.lot_number || item.lot || "").trim().toUpperCase();
-    const poNumber = String(item.po_number || item.purchase_order || item.poNumber || item.po_no || "").trim();
-
-    const generic = (med.generic_name || item.generic_name || "").trim();
-    const dosage = (med.dosage || item.dosage || "").trim();
-    const itemDescription = formatItemDescription(generic, dosage);
-    const brandName = (med.brand_name || item.brand_name || "-").trim().toUpperCase();
-    const unitOfMeasure = (med.unit_of_measure || item.unit_of_measure || "UNIT").trim().toUpperCase();
-    const lotNo = batch || "-";
-    const expiryDate = item.expiration_date || item.expiry_date || "-";
-    const unitCost = Number(med.unit_cost ?? item.unit_cost ?? 0);
-
-    // Issuances in Target Month (Walk-in + Barangay Requests)
-    let walkInQty = 0;
-    if (batch && dispensingByBatch.has(batch)) {
-      walkInQty = dispensingByBatch.get(batch);
-    } else if (medId && dispensingByMed.has(medId)) {
-      walkInQty = dispensingByMed.get(medId);
-      dispensingByMed.set(medId, 0);
-    }
-
-    let reqQty = 0;
-    if (batch && requestsByBatch.has(batch)) {
-      reqQty = requestsByBatch.get(batch);
-    } else if (medId && requestsByMed.has(medId)) {
-      reqQty = requestsByMed.get(medId);
-      requestsByMed.set(medId, 0);
-    }
-
-    const issuedQty = Number(item.issued_quantity ?? item.issuedQty ?? (walkInQty + reqQty));
-
-    // Other Programs in Target Month
-    let programQty = 0;
-    let programName = "";
-    let programIds = [];
-    let programAllocations = {};
-    if (item.program_quantity !== undefined || item.programQty !== undefined) {
-      programQty = Number(item.program_quantity ?? item.programQty ?? 0);
-      programName = (item.program_name || item.programName || "").trim().toUpperCase();
-      programIds = Array.isArray(item.programIds) ? item.programIds : [];
-      programAllocations = item.programAllocations || {};
-    } else if (batch && programsByBatch.has(batch)) {
-      const prog = programsByBatch.get(batch);
-      programQty = prog.qty;
-      programName = prog.programName;
-      programIds = prog.programIds || [];
-      programAllocations = prog.programAllocations || {};
-      programsByBatch.set(batch, { qty: 0, programName: "", programIds: [], programAllocations: {} });
-      if (medId && programsByMed.has(medId)) {
-        const medEntry = programsByMed.get(medId);
-        if (medEntry && medEntry.qty <= programQty) {
-          programsByMed.set(medId, { qty: 0, programName: "", programIds: [], programAllocations: {} });
-        }
-      }
-    } else if (medId && programsByMed.has(medId)) {
-      const prog = programsByMed.get(medId);
-      programQty = prog.qty;
-      programName = prog.programName;
-      programIds = prog.programIds || [];
-      programAllocations = prog.programAllocations || {};
-      programsByMed.set(medId, { qty: 0, programName: "", programIds: [], programAllocations: {} });
-    }
-
-    // Subsequent Outflows (occurring after targetMonthEnd)
-    let subWalkInQty = 0;
-    if (batch && subsequentDispensingByBatch.has(batch)) {
-      subWalkInQty = subsequentDispensingByBatch.get(batch);
-    } else if (medId && subsequentDispensingByMed.has(medId)) {
-      subWalkInQty = subsequentDispensingByMed.get(medId);
-    }
-
-    let subReqQty = 0;
-    if (batch && subsequentRequestsByBatch.has(batch)) {
-      subReqQty = subsequentRequestsByBatch.get(batch);
-    } else if (medId && subsequentRequestsByMed.has(medId)) {
-      subReqQty = subsequentRequestsByMed.get(medId);
-    }
-
-    let subProgQty = 0;
-    if (batch && subsequentProgramsByBatch.has(batch)) {
-      subProgQty = subsequentProgramsByBatch.get(batch);
-    } else if (medId && subsequentProgramsByMed.has(medId)) {
-      subProgQty = subsequentProgramsByMed.get(medId);
-    }
-
-    const subsequentOutflows = subWalkInQty + subReqQty + subProgQty;
-
-    // Subsequent Inflows (returns occurring after targetMonthEnd)
-    let subReturnQty = 0;
-    if (batch && subsequentReturnsByBatch.has(batch)) {
-      subReturnQty = subsequentReturnsByBatch.get(batch);
-    } else if (medId && subsequentReturnsByMed.has(medId)) {
-      subReturnQty = subsequentReturnsByMed.get(medId);
-    }
-
-    // Expired Stocks inside target month
-    let expiredQty = 0;
-    const expDateStr = item.expiration_date ? toDateKey(item.expiration_date) : "";
-    const isExplicitlyExpired = item.status === "EXPIRED" || Boolean(item.is_expired);
-    const isExpiredByDate = Boolean(expirationCutoff && expDateStr && expDateStr <= expirationCutoff);
-    const isItemExpired = isExplicitlyExpired || isExpiredByDate;
-
-    if (item.expired_quantity !== undefined || item.expiredQty !== undefined) {
-      expiredQty = Number(item.expired_quantity ?? item.expiredQty ?? 0);
-    } else if (isItemExpired) {
-      expiredQty = Number(item.quantity) || 0;
-    }
-
-    // Physical live stock count on hand right now
-    const liveQty = isItemExpired ? 0 : (Number(item.quantity) || 0);
-
-    // Delivery date analysis
-    const receivedDateKey = toDateKey(item.date_received || item.created_at);
-    const wasDeliveredInTargetMonth = Boolean(receivedDateKey && receivedDateKey.startsWith(targetMonthPrefix));
-    const wasDeliveredSubsequent = Boolean(receivedDateKey && receivedDateKey > targetMonthEnd);
-
-    // When lot was received
-    const rawDeliveryQty = Number(item.received_quantity ?? item.initial_quantity ?? item.quantity) || 0;
-    const subsequentInflows = (wasDeliveredSubsequent ? rawDeliveryQty : 0) + subReturnQty;
-
-    let remainingQty = 0;
-    if (item.remaining_quantity !== undefined || item.remainingQty !== undefined) {
-      remainingQty = Number(item.remaining_quantity ?? item.remainingQty ?? 0);
-    } else if (isPastMonth) {
-      if (wasDeliveredSubsequent) {
-        remainingQty = 0;
-      } else {
-        remainingQty = Math.max(0, liveQty - subsequentInflows + subsequentOutflows);
-      }
-    } else if (isFutureMonth) {
-      // Future unopened month: physical count has not occurred yet, balances cannot exist
-      remainingQty = 0;
-    } else {
-      // Current active month: live stock on hand
-      remainingQty = liveQty;
-    }
-
-    // 1. Confirmed Stock Returns in Target Month (Columns L, M, N: ADDITIONAL DELIVERIES/RETURNS)
-    // Only records return stocks received from health stations during the month
-    let returnedQty = 0;
-    if (item.returned_quantity !== undefined || item.returnedQty !== undefined) {
-      returnedQty = Number(item.returned_quantity ?? item.returnedQty ?? 0);
-    } else {
-      if (batch && returnsByBatch.has(batch)) {
-        returnedQty = returnsByBatch.get(batch) || 0;
-        returnsByBatch.set(batch, 0);
-      } else if (medId && returnsByMed.has(medId)) {
-        returnedQty = returnsByMed.get(medId) || 0;
-        returnsByMed.set(medId, 0);
-      }
-    }
-    const additionalQty = isFutureMonth ? 0 : returnedQty;
-
-    // 2. Additional Procurement Deliveries received in Target Month
-    let procurementDeliveryQty = 0;
-    if (item.procurement_quantity !== undefined || item.procurementDeliveryQty !== undefined) {
-      procurementDeliveryQty = Number(item.procurement_quantity ?? item.procurementDeliveryQty ?? 0);
-    } else if (wasDeliveredInTargetMonth && !isFutureMonth) {
-      if (item.received_quantity !== undefined) {
-        procurementDeliveryQty = Number(item.received_quantity) || 0;
-      } else if (item.initial_quantity !== undefined) {
-        procurementDeliveryQty = Number(item.initial_quantity) || 0;
-      } else {
-        procurementDeliveryQty = Math.max(0, remainingQty + issuedQty + programQty + expiredQty - returnedQty);
-      }
-    }
-
-    // 3. Reconciled Beginning Balance (Columns I, J, K: BEGINNING BALANCE)
-    let beginningQty = 0;
-    if (item.beginning_quantity !== undefined || item.beginningQty !== undefined) {
-      beginningQty = Number(item.beginning_quantity ?? item.beginningQty ?? 0);
-    } else if (wasDeliveredSubsequent || wasDeliveredInTargetMonth || isFutureMonth) {
-      beginningQty = 0;
-    } else {
-      beginningQty = Math.max(
-        0,
-        remainingQty + issuedQty + programQty + expiredQty - returnedQty - procurementDeliveryQty
-      );
-    }
-
-    // 4. Summation (Columns O, P, Q: SUMMATION ( BEGINNING BALANCE + ADDITIONAL DELIVERY))
-    // Records beginning balance plus additional procurement delivery within the month
-    const grossQty = isFutureMonth ? 0 : (beginningQty + procurementDeliveryQty);
-
-    // 5. Remaining Balance (Columns AB, AC, AD)
-    // Balance conservation: Remaining = Summation + Returns - (Issuances + Program + Expired)
-    if (item.remaining_quantity === undefined && item.remainingQty === undefined) {
-      remainingQty = isFutureMonth ? 0 : Math.max(0, grossQty + returnedQty - (issuedQty + programQty + expiredQty));
-    }
-
-    const begTotal = beginningQty * unitCost;
-    const addTotal = additionalQty * unitCost;
-    const grossTotal = grossQty * unitCost;
-    const issuedTotal = issuedQty * unitCost;
-    const programTotal = programQty * unitCost;
-    const expiredTotal = expiredQty * unitCost;
-    const remainingTotal = remainingQty * unitCost;
-
-    totalBegVal += begTotal;
-    totalAddVal += addTotal;
-    totalGrossVal += grossTotal;
-    totalIssuedVal += issuedTotal;
-    totalProgVal += programTotal;
-    totalExpiredVal += expiredTotal;
-    totalRemVal += remainingTotal;
-
-    totalBegQty += beginningQty;
-    totalAddQty += additionalQty;
-    totalGrossQty += grossQty;
-    totalIssuedQty += issuedQty;
-    totalProgQty += programQty;
-    totalExpiredQty += expiredQty;
-    totalRemQty += remainingQty;
-
-    return {
-      index: idx + 1,
-      poNumber,
-      itemDescription,
-      unitOfMeasure,
-      brandName,
-      lotNo,
-      expiryDate,
-      unitCost,
-      beginningQty,
-      begTotal,
-      additionalQty,
-      addTotal,
-      procurementDeliveryQty,
-      grossQty,
-      grossTotal,
-      issuedQty,
-      issuedTotal,
-      programQty,
-      programTotal,
-      programName,
-      programIds,
-      programAllocations,
-      expiredQty,
-      expiredTotal,
-      remainingQty,
-      remainingTotal,
-    };
-  });
-
-  // Append any confirmed returns for batches that were not present in CHO inventory rows
-  returnsByBatch.forEach((retQty, retBatch) => {
-    if (retQty <= 0) return;
-    const retRecord = (stockReturnsRows || []).find((r) => {
-      const b = (r.lot_no || r.batch_number || "").trim().toUpperCase();
-      return b === retBatch;
-    });
-    if (!retRecord) return;
-
-    const unitCost = Number(retRecord.unit_cost) || 0;
-    const generic = (retRecord.medicine_name || retRecord.medicine?.generic_name || "").trim();
-    const dosage = (retRecord.dosage || retRecord.medicine?.dosage || "").trim();
-    const itemDescription = formatItemDescription(generic, dosage);
-    const addTotal = retQty * unitCost;
-
-    items.push({
-      index: items.length + 1,
-      poNumber: retRecord.return_id || "STOCK-RETURN",
-      itemDescription,
-      unitOfMeasure: (retRecord.unit_of_measure || retRecord.medicine?.unit_of_measure || "UNIT").trim().toUpperCase(),
-      brandName: (retRecord.brand_name || retRecord.medicine?.brand_name || "-").trim().toUpperCase(),
-      lotNo: retBatch,
-      expiryDate: retRecord.expiration_date || "-",
-      unitCost,
-      beginningQty: 0,
-      begTotal: 0,
-      additionalQty: retQty,
-      addTotal,
-      procurementDeliveryQty: 0,
-      grossQty: 0,
-      grossTotal: 0,
-      issuedQty: 0,
-      issuedTotal: 0,
-      programQty: 0,
-      programTotal: 0,
-      programName: "",
-      expiredQty: 0,
-      expiredTotal: 0,
-      remainingQty: retQty,
-      remainingTotal: addTotal,
-    });
-
-    totalAddVal += addTotal;
-    totalRemVal += addTotal;
-
-    totalAddQty += retQty;
-    totalRemQty += retQty;
-  });
-
-  items.sort((a, b) => {
-    const poA = a.poNumber || "";
-    const poB = b.poNumber || "";
-    if (poA && !poB) return -1;
-    if (!poA && poB) return 1;
-    if (poA !== poB) {
-      return poA.localeCompare(poB, undefined, { numeric: true, sensitivity: "base" });
-    }
-    const cmp = (a.itemDescription || "").localeCompare(b.itemDescription || "");
-    if (cmp !== 0) return cmp;
-    return (a.lotNo || "").localeCompare(b.lotNo || "");
-  });
-  items.forEach((item, i) => {
-    item.index = i + 1;
-  });
-
-  return {
-    items,
-    totals: {
-      totalBegVal,
-      totalAddVal,
-      totalGrossVal,
-      totalIssuedVal,
-      totalProgVal,
-      totalExpiredVal,
-      totalRemVal,
-      totalBegQty,
-      totalAddQty,
-      totalGrossQty,
-      totalIssuedQty,
-      totalProgQty,
-      totalExpiredQty,
-      totalRemQty,
-    },
-  };
-}
-
-export function formatPoHeader(poNumber) {
-  const trimmed = String(poNumber || "").trim();
-  if (!trimmed) {
-    return "PO NO.";
-  }
-  if (/^PO\s*NO\.?\s*/i.test(trimmed)) {
-    const rest = trimmed.replace(/^PO\s*NO\.?\s*/i, "").trim();
-    return rest ? `PO NO. ${rest}` : "PO NO.";
-  }
-  if (/^PO[\s.:-]*/i.test(trimmed)) {
-    const rest = trimmed.replace(/^PO[\s.:-]*/i, "").trim();
-    return rest ? `PO NO. ${rest}` : "PO NO.";
-  }
-  return `PO NO. ${trimmed}`;
-}
-
-/**
- * Groups reconciled monthly report items by PO Number.
- * Preserves the sorted item order within each group.
- */
-export function groupReportItemsByPo(items = []) {
-  if (!items || items.length === 0) {
-    return [
-      {
-        poNumber: "",
-        headerText: "PO NO.",
-        items: [],
-      },
-    ];
-  }
-
-  const groups = [];
-  let currentGroup = null;
-
-  for (const item of items) {
-    const itemPo = (item.poNumber || "").trim();
-    if (!currentGroup || currentGroup.poNumber !== itemPo) {
-      currentGroup = {
-        poNumber: itemPo,
-        headerText: formatPoHeader(itemPo),
-        items: [],
-      };
-      groups.push(currentGroup);
-    }
-    currentGroup.items.push(item);
-  }
-
-  return groups;
-}
+// Monthly inventory reconciliation helpers live in ./reportInventoryMath.js and are re-exported above.
 
 /**
  * Builds the Monthly Inventory Physical Count XLSX binary buffer directly into the client's official
@@ -1261,8 +838,6 @@ export function buildMonthlyInventoryBuffer({
   year = new Date().getFullYear(),
   month = new Date().getMonth() + 1,
   facilityName = "VMCH MEDICINE SUPPLIES",
-  pharmacistName = "ROSEMIE ANN GETUTUA",
-  choDoctorName = "DR. CAMILLE F. PENALOSA",
 }) {
   const defaultExport = Reflect.get(XLSX, "default");
   const cfb =
@@ -1280,8 +855,6 @@ export function buildMonthlyInventoryBuffer({
       year,
       month,
       facilityName,
-      pharmacistName,
-      choDoctorName,
     });
     return XLSX.write(wb, { bookType: "xlsx", type: "array" });
   }
@@ -1300,8 +873,6 @@ export function buildMonthlyInventoryBuffer({
         year,
         month,
         facilityName,
-        pharmacistName,
-        choDoctorName,
       });
       return XLSX.write(wb, { bookType: "xlsx", type: "array" });
     }
@@ -1612,8 +1183,6 @@ export function buildMonthlyInventoryBuffer({
       year,
       month,
       facilityName,
-      pharmacistName,
-      choDoctorName,
     });
     return XLSX.write(wb, { bookType: "xlsx", type: "array" });
   }
@@ -1632,8 +1201,6 @@ export function buildMonthlyInventoryWorkbook({
   year = new Date().getFullYear(),
   month = new Date().getMonth() + 1,
   facilityName = "VMCH MEDICINE SUPPLIES",
-  pharmacistName = "ROSEMIE ANN GETUTUA",
-  choDoctorName = "DR. CAMILLE F. PENALOSA",
 }) {
   let wb;
 
@@ -1928,7 +1495,7 @@ export function buildMonthlyInventoryWorkbook({
 }
 
 /**
- * Triggers export download for Daily RIS (2 Sheets)
+ * Triggers export download for Daily RIS (2 Sheets or scoped to walk_in / requests)
  */
 export async function exportDailyRisExcel({
   dispensingRows = [],
@@ -1937,15 +1504,76 @@ export async function exportDailyRisExcel({
   risNo = "",
   facilityName = "",
   facilityId = null,
+  sheetScope = "all",
+  requestId = null,
+  isBhw = false,
 }) {
-  const buffer = buildDailyRisBuffer({ dispensingRows, requestRows, selectedDate, risNo, facilityName, facilityId });
+  const buffer = buildDailyRisBuffer({
+    dispensingRows,
+    requestRows,
+    selectedDate,
+    risNo,
+    facilityName,
+    facilityId,
+    sheetScope,
+    requestId,
+    isBhw,
+  });
   const dateKey = toDateKey(selectedDate);
-  const filename = `Request_Issuance_Slip_${dateKey}.xlsx`;
+  let filename = `Request_Issuance_Slip_${dateKey}.xlsx`;
+  if (sheetScope === "walk_in") {
+    filename = `CHO_WalkIn_Dispensing_Slip_${dateKey}.xlsx`;
+  } else if (sheetScope === "requests") {
+    const cleanRis = risNo ? String(risNo).replace(/[^a-zA-Z0-9_-]/g, "") : "";
+    filename = cleanRis
+      ? `Barangay_Issuance_Slip_${cleanRis}_${dateKey}.xlsx`
+      : `Barangay_Issuance_Slip_RIS_${dateKey}.xlsx`;
+  }
 
   return downloadExportFile({
     filename,
     buffer,
     format: "xlsx",
+  });
+}
+
+/**
+ * Triggers dedicated export for CHO Walk-in Dispensing Slip (Sheet 1 only)
+ */
+export async function exportWalkInDispensingSlipExcel({
+  dispensingRows = [],
+  selectedDate = new Date(),
+  risNo = "",
+  facilityName = "",
+  facilityId = null,
+}) {
+  return exportDailyRisExcel({
+    dispensingRows,
+    requestRows: [],
+    selectedDate,
+    risNo,
+    facilityName,
+    facilityId,
+    sheetScope: "walk_in",
+  });
+}
+
+/**
+ * Triggers dedicated export for Barangay Requisition Issuance Slip (Sheet 2 only)
+ */
+export async function exportBarangayIssuanceSlipExcel({
+  requestRows = [],
+  selectedDate = new Date(),
+  risNo = "",
+  requestId = null,
+}) {
+  return exportDailyRisExcel({
+    dispensingRows: [],
+    requestRows,
+    selectedDate,
+    risNo,
+    sheetScope: "requests",
+    requestId,
   });
 }
 
@@ -1961,8 +1589,6 @@ export async function exportMonthlyInventoryExcel({
   year = new Date().getFullYear(),
   month = new Date().getMonth() + 1,
   facilityName = "VMCH MEDICINE SUPPLIES",
-  pharmacistName = "ROSEMIE ANN GETUTUA",
-  choDoctorName = "DR. CAMILLE F. PENALOSA",
 }) {
   const buffer = buildMonthlyInventoryBuffer({
     inventoryRows,
@@ -1973,8 +1599,6 @@ export async function exportMonthlyInventoryExcel({
     year,
     month,
     facilityName,
-    pharmacistName,
-    choDoctorName,
   });
   const monthKey = `${year}-${String(month).padStart(2, "0")}`;
   const filename = `Inventory_Form_${monthKey}.xlsx`;

@@ -1,7 +1,14 @@
 import { useEffect, useRef, useState } from "react";
 import { Link, useLocation, useNavigate } from "react-router-dom";
+import { ArrowDownToLine } from "lucide-react";
 
 import { useAuth } from "@frontend/context/useAuth";
+import AppUpdateModal from "@frontend/components/common/AppUpdateModal";
+import { isTauriEnvironment } from "@backend/database/sqliteClient";
+import {
+  getAppVersion,
+  initBackgroundUpdateCheck,
+} from "@backend/services/updaterService";
 import {
   getAuthErrorMessage,
   logoutUser,
@@ -9,7 +16,6 @@ import {
   signInWithPasscode,
   signInWithUnifiedPassword,
 } from "@backend/services/auth/authService";
-import { supabase } from "@backend/client/supabase";
 import { getProfileById } from "@backend/services/auth/profileService";
 import {
   OTP_CHANNELS,
@@ -19,7 +25,6 @@ import {
 import {
   getCachedUserSession,
   saveUserSession,
-  getTerminalPasscodeAccounts,
 } from "@backend/database/snapshotStore";
 import { syncAllData } from "@backend/sync/syncManager";
 import { isCurrentNetworkOnline } from "@backend/sync/networkStatus";
@@ -31,7 +36,6 @@ import citySeal from "@frontend/assets/city-of-naga-seal.png";
 import loginIcon from "@frontend/assets/login-icon.svg";
 import nagaGarbo from "@frontend/assets/naga-atong-garbo.png";
 import prdsEmblem from "@frontend/assets/prds-emblem.svg";
-import prdsLogo from "@frontend/assets/prds-logo-main.svg";
 
 export default function LoginPage() {
   const navigate = useNavigate();
@@ -66,9 +70,41 @@ export default function LoginPage() {
     !location.state?.hideRegisterLink
   );
   const [isSubmitting, setIsSubmitting] = useState(false);
-  const [isOtpSubmitting, setIsOtpSubmitting] = useState(false);
-  const [failedLoginAttempts, setFailedLoginAttempts] = useState(0);
+  const [isOtpSubmitting] = useState(false);
+  const [, setFailedLoginAttempts] = useState(0);
   const [lockoutRemainingSeconds, setLockoutRemainingSeconds] = useState(0);
+  const [isUpdateModalOpen, setIsUpdateModalOpen] = useState(false);
+  const [appVersion, setAppVersion] = useState("1.0.4");
+  const [pendingUpdateInfo, setPendingUpdateInfo] = useState(() =>
+    typeof window !== "undefined" ? window.__PRDS_PENDING_UPDATE__ || null : null
+  );
+  const canShowDesktopUpdater = isTauriEnvironment() || import.meta.env.DEV;
+
+  useEffect(() => {
+    if (!canShowDesktopUpdater) return undefined;
+    let active = true;
+
+    getAppVersion()
+      .then((v) => {
+        if (active && v) setAppVersion(v);
+      })
+      .catch(() => {});
+
+    initBackgroundUpdateCheck(3000);
+
+    const handleUpdateAvailable = (event) => {
+      if (!active) return;
+      if (event?.detail?.available) {
+        setPendingUpdateInfo(event.detail);
+      }
+    };
+
+    window.addEventListener("prds-update-available", handleUpdateAvailable);
+    return () => {
+      active = false;
+      window.removeEventListener("prds-update-available", handleUpdateAvailable);
+    };
+  }, [canShowDesktopUpdater]);
 
   useEffect(() => {
     if (lockoutRemainingSeconds <= 0) return undefined;
@@ -430,44 +466,6 @@ export default function LoginPage() {
     }
   };
 
-  const handleOtpSignIn = async () => {
-    setErrorMessage("");
-    setSuccessMessage("");
-    setNoticeMessage("");
-
-    const targetIdentifier = identifier.trim();
-    if (!targetIdentifier) {
-      setErrorMessage("Please enter your Gmail address to receive an OTP code.");
-      return;
-    }
-
-    const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
-    if (!emailRegex.test(targetIdentifier)) {
-      setErrorMessage("Please enter a valid Gmail / email address.");
-      return;
-    }
-
-    setIsOtpSubmitting(true);
-    try {
-      const trimmedEmail = targetIdentifier.toLowerCase();
-      await sendEmailOtp(trimmedEmail, { shouldCreateUser: false });
-
-      setPendingOtp({
-        channel: OTP_CHANNELS.EMAIL,
-        email: trimmedEmail,
-        purpose: OTP_PURPOSES.LOGIN,
-      });
-
-      navigate("/otp-verification");
-    } catch (error) {
-      setErrorMessage(
-        `${getAuthErrorMessage(error)} Email OTP sign-in only works for registered accounts.`
-      );
-    } finally {
-      setIsOtpSubmitting(false);
-    }
-  };
-
   const handleOpenGoogleModal = () => {
     setGoogleModalError("");
     setGoogleEmail("");
@@ -579,6 +577,39 @@ export default function LoginPage() {
       </div>
 
       <div className="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto bg-[#E5EFF1]/60">
+        {canShowDesktopUpdater && (
+          <div className="absolute right-4 top-4 z-20 sm:right-6 sm:top-5">
+            <button
+              type="button"
+              onClick={() => setIsUpdateModalOpen(true)}
+              title={
+                pendingUpdateInfo?.available
+                  ? `Update available: v${pendingUpdateInfo.newVersion}`
+                  : `Check for updates (PRDS Naga v${appVersion})`
+              }
+              className={`group inline-flex items-center gap-2 rounded-full border px-3 py-1.5 text-xs font-bold shadow-2xs transition cursor-pointer ${
+                pendingUpdateInfo?.available
+                  ? "border-emerald-300 bg-emerald-50 text-emerald-800 hover:bg-emerald-100"
+                  : "border-[#CFDDE0] bg-[#F9FBFB]/90 text-[#5B7077] hover:border-[#1F4E5A]/40 hover:bg-white hover:text-[#1F4E5A]"
+              }`}
+            >
+              <span className="relative flex items-center justify-center">
+                <ArrowDownToLine className="h-3.5 w-3.5 transition-transform group-hover:translate-y-0.5" />
+                {pendingUpdateInfo?.available && (
+                  <span className="absolute -right-1 -top-1 flex h-2 w-2">
+                    <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-emerald-400 opacity-75" />
+                    <span className="relative inline-flex h-2 w-2 rounded-full bg-emerald-500" />
+                  </span>
+                )}
+              </span>
+              <span>
+                {pendingUpdateInfo?.available
+                  ? `Update v${pendingUpdateInfo.newVersion}`
+                  : `v${appVersion}`}
+              </span>
+            </button>
+          </div>
+        )}
         <div className="flex min-h-full flex-1 flex-col justify-center">
           <div className="flex flex-1 flex-col items-center justify-center px-4 py-8 sm:px-6 md:px-12">
             <form
@@ -1137,6 +1168,14 @@ export default function LoginPage() {
             </form>
           </div>
         </div>
+      )}
+
+      {canShowDesktopUpdater && (
+        <AppUpdateModal
+          isOpen={isUpdateModalOpen}
+          onClose={() => setIsUpdateModalOpen(false)}
+          initialCheck={true}
+        />
       )}
     </div>
   );

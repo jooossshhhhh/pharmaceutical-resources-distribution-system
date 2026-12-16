@@ -11,7 +11,7 @@ import { formatPeso } from "@shared/utils/reportUtils";
  * 6. Remaining Ending Balance (Cols AG-AI)
  */
 export default function MonthlyReconciliationKpis({ monthlyData }) {
-  const { totals = {}, items = [], activeProgramCount = 0 } = monthlyData || {};
+  const { totals = {} } = monthlyData || {};
 
   const {
     totalBegVal = 0,
@@ -27,10 +27,6 @@ export default function MonthlyReconciliationKpis({ monthlyData }) {
     totalExpiredQty = 0,
     totalRemQty = 0,
   } = totals;
-
-  // Verify mathematical balance: Ending = Beginning + Additions - (Issued + Programs + Expired)
-  const calculatedRemaining = totalBegVal + totalAddVal - (totalIssuedVal + totalProgVal + totalExpiredVal);
-  const isBalanced = Math.abs(calculatedRemaining - totalRemVal) < 0.01;
 
   return (
     <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-6 gap-3">

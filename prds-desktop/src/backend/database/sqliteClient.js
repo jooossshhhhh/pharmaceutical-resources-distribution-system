@@ -5,9 +5,11 @@
  */
 
 let dbInstance = null;
+let dbLoadPromise = null;
 let isInitialized = false;
 let initializationPromise = null;
 const SNAPSHOT_CACHE_VERSION = "per-session-cache-2026-10-17-operational-reset";
+const SQLITE_SCHEMA_VERSION = "schema-2026-11-19-sr-nonunique";
 
 export function isTauriEnvironment() {
   return (
@@ -20,30 +22,55 @@ export async function getSqliteDb() {
   if (dbInstance) {
     return dbInstance;
   }
-
-  if (isTauriEnvironment()) {
-    try {
-      const Database = (await import("@tauri-apps/plugin-sql")).default;
-      dbInstance = await Database.load("sqlite:prds.db");
-      return dbInstance;
-    } catch (err) {
-      console.warn("Failed to load Tauri SQL plugin, using browser fallback:", err);
-    }
+  if (dbLoadPromise) {
+    return dbLoadPromise;
   }
 
-  // Browser Fallback Store
-  dbInstance = {
-    execute: async () => {
-      // Basic mock implementation for browser preview
-      return { rowsAffected: 1 };
-    },
-    select: async () => {
-      // Basic mock return
-      return [];
-    },
-  };
+  dbLoadPromise = (async () => {
+    if (isTauriEnvironment()) {
+      try {
+        const Database = (await import("@tauri-apps/plugin-sql")).default;
+        const isStagingEnv =
+          typeof import.meta !== "undefined" &&
+          String(import.meta.env?.VITE_APP_ENV || "").toLowerCase() === "staging";
+        const db = await Database.load(
+          isStagingEnv ? "sqlite:prds-staging.db" : "sqlite:prds.db"
+        );
+        try {
+          await db.execute("PRAGMA journal_mode = WAL;");
+          await db.execute("PRAGMA synchronous = NORMAL;");
+          await db.execute("PRAGMA busy_timeout = 5000;");
+          await db.execute("PRAGMA foreign_keys = ON;");
+        } catch {
+          // Optional SQLite PRAGMA setup failed — continue with defaults.
+        }
+        dbInstance = db;
+        return dbInstance;
+      } catch (err) {
+        console.warn("Failed to load Tauri SQL plugin, using browser fallback:", err);
+      }
+    }
 
-  return dbInstance;
+    // Browser Fallback Store
+    dbInstance = {
+      execute: async () => {
+        // Basic mock implementation for browser preview
+        return { rowsAffected: 1 };
+      },
+      select: async () => {
+        // Basic mock return
+        return [];
+      },
+    };
+
+    return dbInstance;
+  })();
+
+  try {
+    return await dbLoadPromise;
+  } finally {
+    dbLoadPromise = null;
+  }
 }
 
 /**
@@ -74,6 +101,17 @@ async function initializeSqliteSchema() {
     return;
   }
 
+  let schemaCurrent = false;
+  try {
+    const versionRows = await db.select(
+      "SELECT value FROM sync_metadata WHERE key = 'sqlite_schema_version'"
+    );
+    schemaCurrent = versionRows?.[0]?.value === SQLITE_SCHEMA_VERSION;
+  } catch {
+    // Fresh DB where sync_metadata does not exist yet
+  }
+
+  if (!schemaCurrent) {
   // Schema creation
   const queries = [
     `CREATE TABLE IF NOT EXISTS sync_metadata (
@@ -101,6 +139,7 @@ async function initializeSqliteSchema() {
       facility_code TEXT,
       facility_type TEXT,
       status TEXT,
+      connectivity_mode TEXT DEFAULT 'ONLINE_SYSTEM',
       data_json TEXT,
       updated_at DATETIME
     );`,
@@ -138,6 +177,7 @@ async function initializeSqliteSchema() {
       disposed_at DATETIME,
       disposal_method TEXT,
       disposed_by TEXT,
+      disposed_quantity INTEGER DEFAULT 0,
       data_json TEXT,
       updated_at DATETIME
     );`,
@@ -158,17 +198,27 @@ async function initializeSqliteSchema() {
       first_name TEXT,
       last_name TEXT,
       philhealth_id TEXT,
+      patient_code TEXT,
+      date_of_birth TEXT,
+      gender TEXT,
+      patient_category TEXT,
+      patient_category_other TEXT,
+      status TEXT DEFAULT 'ACTIVE',
       data_json TEXT,
       updated_at DATETIME
     );`,
 
     `CREATE TABLE IF NOT EXISTS dispensing_records (
       id TEXT PRIMARY KEY,
+      dispensing_transaction_id TEXT,
       facility_id TEXT,
       patient_id TEXT,
+      medicine_id TEXT,
+      quantity INTEGER,
       dispensed_by TEXT,
       data_json TEXT,
       created_at DATETIME,
+      updated_at DATETIME,
       is_synced INTEGER DEFAULT 1
     );`,
 
@@ -182,20 +232,9 @@ async function initializeSqliteSchema() {
       is_synced INTEGER DEFAULT 1
     );`,
 
-    `CREATE TABLE IF NOT EXISTS transfers (
-      id TEXT PRIMARY KEY,
-      transfer_number TEXT,
-      source_facility_id TEXT,
-      target_facility_id TEXT,
-      status TEXT,
-      data_json TEXT,
-      updated_at DATETIME,
-      is_synced INTEGER DEFAULT 1
-    );`,
-
     `CREATE TABLE IF NOT EXISTS stock_returns (
       id TEXT PRIMARY KEY,
-      return_id TEXT UNIQUE,
+      return_id TEXT,
       facility_id TEXT,
       source_inventory_id TEXT,
       medicine_id TEXT,
@@ -314,6 +353,7 @@ async function initializeSqliteSchema() {
     `CREATE INDEX IF NOT EXISTS idx_notifications_user ON notifications(user_id);`,
     `CREATE INDEX IF NOT EXISTS idx_stock_deficit_facility ON stock_deficit_audits(facility_id);`,
     `CREATE INDEX IF NOT EXISTS idx_stock_deficit_status ON stock_deficit_audits(status);`,
+    `CREATE INDEX IF NOT EXISTS idx_stock_returns_return_id ON stock_returns(return_id);`,
   ];
 
   for (const query of queries) {
@@ -347,6 +387,94 @@ async function initializeSqliteSchema() {
   await ensureStockReturnColumn("submitted_at", "DATETIME");
   await ensureStockReturnColumn("confirmed_by_id", "TEXT");
   await ensureStockReturnColumn("confirmed_at", "DATETIME");
+  await ensureStockReturnColumn("data_json", "TEXT");
+
+  // Migrate existing SQLite databases where stock_returns.return_id had a UNIQUE constraint
+  // (multiple line items in a single return batch share the same return_id).
+  try {
+    const srSchemaRows = await db.select(
+      "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'stock_returns'"
+    );
+    const srSql = String(srSchemaRows?.[0]?.sql || "");
+    if (/return_id\s+TEXT\s+UNIQUE/i.test(srSql)) {
+      await db.execute("ALTER TABLE stock_returns RENAME TO stock_returns_legacy_unique");
+      await db.execute(`CREATE TABLE stock_returns (
+        id TEXT PRIMARY KEY,
+        return_id TEXT,
+        facility_id TEXT,
+        source_inventory_id TEXT,
+        medicine_id TEXT,
+        medicine_name TEXT,
+        brand_name TEXT,
+        dosage TEXT,
+        unit_of_measure TEXT,
+        lot_no TEXT,
+        quantity INTEGER,
+        unit_cost REAL,
+        expiration_date TEXT,
+        reason TEXT,
+        status TEXT DEFAULT 'PENDING',
+        remarks TEXT,
+        submitted_by_id TEXT,
+        submitted_at DATETIME,
+        confirmed_by_id TEXT,
+        confirmed_at DATETIME,
+        created_at DATETIME,
+        updated_at DATETIME,
+        is_synced INTEGER DEFAULT 1,
+        data_json TEXT
+      )`);
+      await db.execute(`INSERT OR REPLACE INTO stock_returns (
+        id, return_id, facility_id, source_inventory_id, medicine_id, medicine_name, brand_name,
+        dosage, unit_of_measure, lot_no, quantity, unit_cost, expiration_date, reason, status,
+        remarks, submitted_by_id, submitted_at, confirmed_by_id, confirmed_at, created_at,
+        updated_at, is_synced, data_json
+      ) SELECT
+        id, return_id, facility_id, source_inventory_id, medicine_id, medicine_name, brand_name,
+        dosage, unit_of_measure, lot_no, quantity, unit_cost, expiration_date, reason, status,
+        remarks, submitted_by_id, submitted_at, confirmed_by_id, confirmed_at, created_at,
+        updated_at, is_synced, data_json
+      FROM stock_returns_legacy_unique`);
+      await db.execute("DROP TABLE stock_returns_legacy_unique");
+      await db.execute("CREATE INDEX IF NOT EXISTS idx_stock_returns_return_id ON stock_returns(return_id)");
+    }
+  } catch (srMigErr) {
+    console.warn("SQLite stock_returns unique migration warning:", srMigErr);
+  }
+
+  // Ensure patients typed columns exist in existing SQLite databases
+  const patientColumns = await db.select("PRAGMA table_info(patients)");
+  const patientColumnNames = new Set(patientColumns.map((column) => column.name));
+  const ensurePatientColumn = async (name, definition) => {
+    if (!patientColumnNames.has(name)) {
+      await db.execute(`ALTER TABLE patients ADD COLUMN ${name} ${definition}`);
+      patientColumnNames.add(name);
+    }
+  };
+  await ensurePatientColumn("patient_code", "TEXT");
+  await ensurePatientColumn("date_of_birth", "TEXT");
+  await ensurePatientColumn("gender", "TEXT");
+  await ensurePatientColumn("patient_category", "TEXT");
+  await ensurePatientColumn("patient_category_other", "TEXT");
+  await ensurePatientColumn("status", "TEXT DEFAULT 'ACTIVE'");
+  await db.execute("CREATE INDEX IF NOT EXISTS idx_patients_code ON patients(patient_code);");
+  await db.execute("CREATE INDEX IF NOT EXISTS idx_patients_category ON patients(patient_category);");
+
+  // Ensure dispensing_records typed columns exist in existing SQLite databases
+  const dispensingColumns = await db.select("PRAGMA table_info(dispensing_records)");
+  const dispensingColumnNames = new Set(dispensingColumns.map((column) => column.name));
+  const ensureDispensingColumn = async (name, definition) => {
+    if (!dispensingColumnNames.has(name)) {
+      await db.execute(`ALTER TABLE dispensing_records ADD COLUMN ${name} ${definition}`);
+      dispensingColumnNames.add(name);
+    }
+  };
+  await ensureDispensingColumn("dispensing_transaction_id", "TEXT");
+  await ensureDispensingColumn("medicine_id", "TEXT");
+  await ensureDispensingColumn("quantity", "INTEGER");
+  await ensureDispensingColumn("updated_at", "DATETIME");
+  await db.execute("CREATE INDEX IF NOT EXISTS idx_dispensing_tx ON dispensing_records(dispensing_transaction_id);");
+  await db.execute("CREATE INDEX IF NOT EXISTS idx_dispensing_med ON dispensing_records(medicine_id);");
 
   // Create stock_returns indices after columns are guaranteed to exist
   await db.execute("CREATE INDEX IF NOT EXISTS idx_stock_returns_facility ON stock_returns(facility_id);");
@@ -400,9 +528,17 @@ async function initializeSqliteSchema() {
     await db.execute("ALTER TABLE sync_metadata ADD COLUMN sync_status TEXT DEFAULT 'SUCCESS'");
   }
 
+  const facilityColumns = await db.select("PRAGMA table_info(facilities)");
+  if (!facilityColumns.some((column) => column.name === "connectivity_mode")) {
+    await db.execute("ALTER TABLE facilities ADD COLUMN connectivity_mode TEXT DEFAULT 'ONLINE_SYSTEM'");
+  }
+
   const medicineColumns = await db.select("PRAGMA table_info(medicines)");
   if (!medicineColumns.some((column) => column.name === "categories_json")) {
     await db.execute("ALTER TABLE medicines ADD COLUMN categories_json TEXT");
+  }
+  if (!medicineColumns.some((column) => column.name === "updated_at")) {
+    await db.execute("ALTER TABLE medicines ADD COLUMN updated_at DATETIME");
   }
 
   const inventoryColumns = await db.select("PRAGMA table_info(inventory)");
@@ -433,6 +569,9 @@ async function initializeSqliteSchema() {
   if (!inventoryColumns.some((column) => column.name === "disposed_by")) {
     await db.execute("ALTER TABLE inventory ADD COLUMN disposed_by TEXT");
   }
+  if (!inventoryColumns.some((column) => column.name === "disposed_quantity")) {
+    await db.execute("ALTER TABLE inventory ADD COLUMN disposed_quantity INTEGER DEFAULT 0");
+  }
   if (!inventoryColumns.some((column) => column.name === "brand_name")) {
     await db.execute("ALTER TABLE inventory ADD COLUMN brand_name TEXT");
   }
@@ -445,6 +584,16 @@ async function initializeSqliteSchema() {
   if (!inventoryColumns.some((column) => column.name === "supplier_contact")) {
     await db.execute("ALTER TABLE inventory ADD COLUMN supplier_contact TEXT");
   }
+
+  // Heal any commercial procurement rows in SQLite that carry a stale origin_facility_id
+  await db.execute(
+    `UPDATE inventory
+     SET origin_facility_id = NULL
+     WHERE COALESCE(intake_type, 'PROCUREMENT') = 'PROCUREMENT'
+       AND origin_facility_id IS NOT NULL
+       AND (po_number IS NULL OR po_number NOT LIKE 'RET-%')
+       AND id NOT LIKE 'inv_ret_%'`
+  );
 
   const catalogVersion = await db.select(
     "SELECT value FROM sync_metadata WHERE key = 'medicine_catalog_version'"
@@ -471,7 +620,9 @@ async function initializeSqliteSchema() {
   if (snapshotCacheVersion[0]?.value !== SNAPSHOT_CACHE_VERSION) {
     try {
       await db.execute("DROP TABLE IF EXISTS suppliers");
-    } catch (_e) {}
+    } catch {
+      // Legacy suppliers table already dropped — ignore.
+    }
     for (const table of [
       "facilities",
       "medicines",
@@ -490,12 +641,20 @@ async function initializeSqliteSchema() {
     ]) {
       try {
         await db.execute(`DELETE FROM ${table}`);
-      } catch (_e) {}
+      } catch {
+        // Table might not exist before initial migration — ignore.
+      }
     }
     await db.execute(
       "INSERT OR REPLACE INTO sync_metadata (key, value, updated_at) VALUES ('snapshot_cache_version', ?, CURRENT_TIMESTAMP)",
       [SNAPSHOT_CACHE_VERSION]
     );
+  }
+
+  await db.execute(
+    "INSERT OR REPLACE INTO sync_metadata (key, value, updated_at) VALUES ('sqlite_schema_version', ?, CURRENT_TIMESTAMP)",
+    [SQLITE_SCHEMA_VERSION]
+  );
   }
 
   // Rehydrate terminal passcodes into localStorage if present in SQLite
@@ -508,7 +667,9 @@ async function initializeSqliteSchema() {
       let localAccounts = [];
       try {
         localAccounts = rawLocal ? JSON.parse(rawLocal) : [];
-      } catch {}
+      } catch {
+        // Malformed localStorage passcodes — reset to empty array.
+      }
       const accountMap = new Map();
       for (const acc of Array.isArray(localAccounts) ? localAccounts : []) {
         if (acc.userId) accountMap.set(acc.userId, acc);
@@ -519,7 +680,9 @@ async function initializeSqliteSchema() {
           if (acc?.userId && !accountMap.has(acc.userId)) {
             accountMap.set(acc.userId, acc);
           }
-        } catch {}
+        } catch {
+          // Malformed passcode row — skip entry.
+        }
       }
       localStorage.setItem(
         "prds_terminal_passcodes",
@@ -571,15 +734,17 @@ export async function vacuumSqliteDb() {
  * Avoids single-row disk journal thrashing and provides atomic statement execution without
  * manual transaction pool lock conflicts.
  */
-export async function batchInsertOrReplace(db, tableName, columns, rows, chunkSize = 50) {
+export async function batchInsertOrReplace(db, tableName, columns, rows, chunkSize = null) {
   if (!db || !tableName || !Array.isArray(columns) || columns.length === 0) return;
   if (!Array.isArray(rows) || rows.length === 0) return;
 
   const colList = columns.join(", ");
   const colCount = columns.length;
+  // Cap bind parameters safely below SQLite's 32766 variable limit while minimizing auto-commit statements
+  const effectiveChunkSize = chunkSize || Math.max(1, Math.min(400, Math.floor(10000 / colCount)));
 
-  for (let i = 0; i < rows.length; i += chunkSize) {
-    const chunk = rows.slice(i, i + chunkSize);
+  for (let i = 0; i < rows.length; i += effectiveChunkSize) {
+    const chunk = rows.slice(i, i + effectiveChunkSize);
     const placeholders = chunk
       .map(() => `(${new Array(colCount).fill("?").join(", ")})`)
       .join(", ");
@@ -644,7 +809,9 @@ export async function setDatasetSyncWatermark(datasetName, lastSyncedAt, records
   }
   try {
     localStorage.setItem(`prds_watermark_${datasetName}`, lastSyncedAt);
-  } catch {}
+  } catch {
+    // localStorage unavailable — SQLite remains source of truth.
+  }
 }
 
 /**
@@ -664,7 +831,9 @@ export async function clearDatasetSyncWatermark(datasetName) {
     if (typeof localStorage !== "undefined") {
       localStorage.removeItem(`prds_watermark_${datasetName}`);
     }
-  } catch {}
+  } catch {
+    // localStorage unavailable — ignore.
+  }
 }
 
 /**
@@ -688,7 +857,9 @@ export async function clearAllSyncWatermarks() {
         }
       }
     }
-  } catch {}
+  } catch {
+    // localStorage unavailable — ignore.
+  }
 }
 
 

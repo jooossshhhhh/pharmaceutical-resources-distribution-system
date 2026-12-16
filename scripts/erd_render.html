@@ -1,0 +1,822 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <title>PRDS ERD A4</title>
+  <style>
+    * { margin: 0; padding: 0; box-sizing: border-box; }
+    body { background: #ffffff; width: 1754px; height: 1240px; overflow: hidden; }
+    svg { width: 100%; height: 100%; display: block; }
+  </style>
+</head>
+<body>
+  <?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1754 1240" width="1754" height="1240" style="background-color: #ffffff;">
+  <defs>
+    <style>
+      text {
+        font-family: Arial, Helvetica, sans-serif;
+        fill: #000000;
+      }
+      .doc-title {
+        font-family: Arial, Helvetica, sans-serif;
+        font-size: 14px;
+        font-weight: bold;
+        fill: #000000;
+      }
+      .doc-sub {
+        font-family: Arial, Helvetica, sans-serif;
+        font-size: 11.5px;
+        fill: #333333;
+        text-anchor: end;
+      }
+      .table-title {
+        font-family: Arial, Helvetica, sans-serif;
+        font-size: 12.5px;
+        font-weight: bold;
+        text-anchor: middle;
+        fill: #000000;
+        letter-spacing: 0.3px;
+      }
+      .col-type {
+        font-family: Arial, Helvetica, sans-serif;
+        font-size: 11px;
+        fill: #333333;
+      }
+      .col-name {
+        font-family: Arial, Helvetica, sans-serif;
+        font-size: 12px;
+        fill: #000000;
+      }
+      .col-key {
+        font-family: Arial, Helvetica, sans-serif;
+        font-size: 11px;
+        font-weight: bold;
+        fill: #000000;
+        text-anchor: end;
+      }
+      .rel-label {
+        font-family: Arial, Helvetica, sans-serif;
+        font-size: 9.5px;
+        fill: #111111;
+        font-style: italic;
+      }
+    </style>
+  </defs>
+
+  <!-- Clean Document Header Banner (Completely isolated at the top) -->
+  <g id="header">
+    <rect x="45" y="14" width="1664" height="42" fill="#ffffff" stroke="#000000" stroke-width="1.5" />
+    <text x="60" y="40" class="doc-title">PHARMACEUTICAL RESOURCES DISTRIBUTION SYSTEM (PRDS) — ENTITY RELATIONSHIP DIAGRAM (ERD)</text>
+    <text x="1694" y="40" class="doc-sub">City Health Office of Naga, Cebu • Crow's Foot Notation • Arial 12pt • ISO 216 A4 Landscape</text>
+  </g>
+
+  <!-- Clean Orthogonal Relationship Lines -->
+  <g id="relationships" stroke="#000000" stroke-width="1.3" fill="none">
+    <!-- Connection: FACILITIES -> PROFILES -->
+    <path d="M 205 275 L 205 350" />
+    <line x1="198.5" y1="280" x2="211.5" y2="280" />
+    <line x1="198.5" y1="285" x2="211.5" y2="285" />
+    <path d="M 205 350 L 196 341 M 205 350 L 214 341" />
+    <circle cx="205" cy="337" r="2.8" fill="#ffffff" />
+    <g transform="translate(157.5, 305.5)">
+      <rect x="0" y="0" width="95" height="14" fill="#ffffff" stroke="#aaaaaa" stroke-width="0.6" rx="2" />
+      <text x="47.5" y="10.5" class="rel-label" text-anchor="middle">assigns_station</text>
+    </g>
+    <!-- Connection: PROFILES -> PROFILE_FACILITY_CHANGE_REQUESTS -->
+    <path d="M 205 575 L 205 645" />
+    <line x1="198.5" y1="580" x2="211.5" y2="580" />
+    <line x1="198.5" y1="585" x2="211.5" y2="585" />
+    <path d="M 205 645 L 196 636 M 205 645 L 214 636" />
+    <circle cx="205" cy="632" r="2.8" fill="#ffffff" />
+    <g transform="translate(160.4, 603)">
+      <rect x="0" y="0" width="89.2" height="14" fill="#ffffff" stroke="#aaaaaa" stroke-width="0.6" rx="2" />
+      <text x="44.6" y="10.5" class="rel-label" text-anchor="middle">submits_change</text>
+    </g>
+    <!-- Connection: FACILITIES -> PATIENTS -->
+    <path d="M 45 125 L 25 125 L 25 935 L 45 935" />
+    <line x1="40" y1="118.5" x2="40" y2="131.5" />
+    <line x1="35" y1="118.5" x2="35" y2="131.5" />
+    <path d="M 45 935 L 36 926 M 45 935 L 36 944" />
+    <circle cx="32" cy="935" r="2.8" fill="#ffffff" />
+    <g transform="translate(-13.799999999999997, 523)">
+      <rect x="0" y="0" width="77.6" height="14" fill="#ffffff" stroke="#aaaaaa" stroke-width="0.6" rx="2" />
+      <text x="38.8" y="10.5" class="rel-label" text-anchor="middle">registers_at</text>
+    </g>
+    <!-- Connection: MEDICINES -> FACILITY_MEDICINE_THRESHOLDS -->
+    <path d="M 635 205 L 635 250" />
+    <line x1="628.5" y1="210" x2="641.5" y2="210" />
+    <line x1="628.5" y1="215" x2="641.5" y2="215" />
+    <path d="M 635 250 L 626 241 M 635 250 L 644 241" />
+    <circle cx="635" cy="237" r="2.8" fill="#ffffff" />
+    <g transform="translate(590.4, 220.5)">
+      <rect x="0" y="0" width="89.2" height="14" fill="#ffffff" stroke="#aaaaaa" stroke-width="0.6" rx="2" />
+      <text x="44.6" y="10.5" class="rel-label" text-anchor="middle">defines_policy</text>
+    </g>
+    <!-- Connection: FACILITY_MEDICINE_THRESHOLDS -> INVENTORY -->
+    <path d="M 635 380 L 635 440" />
+    <line x1="628.5" y1="385" x2="641.5" y2="385" />
+    <line x1="628.5" y1="390" x2="641.5" y2="390" />
+    <path d="M 635 440 L 626 431 M 635 440 L 644 431" />
+    <circle cx="635" cy="427" r="2.8" fill="#ffffff" />
+    <g transform="translate(578.8, 403)">
+      <rect x="0" y="0" width="112.39999999999999" height="14" fill="#ffffff" stroke="#aaaaaa" stroke-width="0.6" rx="2" />
+      <text x="56.199999999999996" y="10.5" class="rel-label" text-anchor="middle">cascades_threshold</text>
+    </g>
+    <!-- Connection: MEDICINES -> STOCK_RETURNS -->
+    <path d="M 800 115 L 845 115 L 845 815 L 800 815" />
+    <line x1="805" y1="108.5" x2="805" y2="121.5" />
+    <line x1="810" y1="108.5" x2="810" y2="121.5" />
+    <path d="M 800 815 L 809 806 M 800 815 L 809 824" />
+    <circle cx="813" cy="815" r="2.8" fill="#ffffff" />
+    <g transform="translate(771.4, 458)">
+      <rect x="0" y="0" width="147.2" height="14" fill="#ffffff" stroke="#aaaaaa" stroke-width="0.6" rx="2" />
+      <text x="73.6" y="10.5" class="rel-label" text-anchor="middle">identifies_returned_drug</text>
+    </g>
+    <!-- Connection: FACILITIES -> INVENTORY -->
+    <path d="M 365 160 L 410 160 L 410 480 L 470 480" />
+    <line x1="370" y1="153.5" x2="370" y2="166.5" />
+    <line x1="375" y1="153.5" x2="375" y2="166.5" />
+    <path d="M 470 480 L 461 471 M 470 480 L 461 489" />
+    <circle cx="457" cy="480" r="2.8" fill="#ffffff" />
+    <g transform="translate(371.2, 313)">
+      <rect x="0" y="0" width="77.6" height="14" fill="#ffffff" stroke="#aaaaaa" stroke-width="0.6" rx="2" />
+      <text x="38.8" y="10.5" class="rel-label" text-anchor="middle">stores_stock</text>
+    </g>
+    <!-- Connection: FACILITIES -> STOCK_RETURNS -->
+    <path d="M 365 200 L 395 200 L 395 840 L 470 840" />
+    <line x1="370" y1="193.5" x2="370" y2="206.5" />
+    <line x1="375" y1="193.5" x2="375" y2="206.5" />
+    <path d="M 470 840 L 461 831 M 470 840 L 461 849" />
+    <circle cx="457" cy="840" r="2.8" fill="#ffffff" />
+    <g transform="translate(356.2, 513)">
+      <rect x="0" y="0" width="77.6" height="14" fill="#ffffff" stroke="#aaaaaa" stroke-width="0.6" rx="2" />
+      <text x="38.8" y="10.5" class="rel-label" text-anchor="middle">returns_from</text>
+    </g>
+    <!-- Connection: MEDICINE_REQUESTS -> MEDICINE_REQUEST_ITEMS -->
+    <path d="M 1077 250 L 1077 305" />
+    <line x1="1070.5" y1="255" x2="1083.5" y2="255" />
+    <line x1="1070.5" y1="260" x2="1083.5" y2="260" />
+    <path d="M 1077 305 L 1068 296 M 1077 305 L 1086 296" />
+    <circle cx="1077" cy="292" r="2.8" fill="#ffffff" />
+    <g transform="translate(1035.3, 270.5)">
+      <rect x="0" y="0" width="83.39999999999999" height="14" fill="#ffffff" stroke="#aaaaaa" stroke-width="0.6" rx="2" />
+      <text x="41.699999999999996" y="10.5" class="rel-label" text-anchor="middle">contains_item</text>
+    </g>
+    <!-- Connection: MEDICINE_REQUEST_ITEMS -> MEDICINE_REQUEST_FULFILLMENTS -->
+    <path d="M 1077 405 L 1077 470" />
+    <line x1="1070.5" y1="410" x2="1083.5" y2="410" />
+    <line x1="1070.5" y1="415" x2="1083.5" y2="415" />
+    <path d="M 1077 470 L 1068 461 M 1077 470 L 1086 461" />
+    <circle cx="1077" cy="457" r="2.8" fill="#ffffff" />
+    <g transform="translate(1029.5, 430.5)">
+      <rect x="0" y="0" width="95" height="14" fill="#ffffff" stroke="#aaaaaa" stroke-width="0.6" rx="2" />
+      <text x="47.5" y="10.5" class="rel-label" text-anchor="middle">allocates_batch</text>
+    </g>
+    <!-- Connection: MEDICINE_DISPENSING -> PATIENT_MEDICINE_RECORDS -->
+    <path d="M 1077 935 L 1077 995" />
+    <line x1="1070.5" y1="940" x2="1083.5" y2="940" />
+    <line x1="1070.5" y1="945" x2="1083.5" y2="945" />
+    <path d="M 1077 995 L 1068 986 M 1077 995 L 1086 986" />
+    <circle cx="1077" cy="982" r="2.8" fill="#ffffff" />
+    <g transform="translate(1038.2, 958)">
+      <rect x="0" y="0" width="77.6" height="14" fill="#ffffff" stroke="#aaaaaa" stroke-width="0.6" rx="2" />
+      <text x="38.8" y="10.5" class="rel-label" text-anchor="middle">logs_history</text>
+    </g>
+    <!-- Connection: INVENTORY -> MEDICINE_REQUEST_FULFILLMENTS -->
+    <path d="M 800 520 L 905 520" />
+    <line x1="805" y1="513.5" x2="805" y2="526.5" />
+    <line x1="810" y1="513.5" x2="810" y2="526.5" />
+    <path d="M 905 520 L 896 511 M 905 520 L 896 529" />
+    <circle cx="892" cy="520" r="2.8" fill="#ffffff" />
+    <g transform="translate(810.8, 513)">
+      <rect x="0" y="0" width="83.39999999999999" height="14" fill="#ffffff" stroke="#aaaaaa" stroke-width="0.6" rx="2" />
+      <text x="41.699999999999996" y="10.5" class="rel-label" text-anchor="middle">deducts_batch</text>
+    </g>
+    <!-- Connection: INVENTORY -> MEDICINE_DISPENSING -->
+    <path d="M 800 560 L 860 560 L 860 755 L 905 755" />
+    <line x1="805" y1="553.5" x2="805" y2="566.5" />
+    <line x1="810" y1="553.5" x2="810" y2="566.5" />
+    <path d="M 905 755 L 896 746 M 905 755 L 896 764" />
+    <circle cx="892" cy="755" r="2.8" fill="#ffffff" />
+    <g transform="translate(815.4, 650.5)">
+      <rect x="0" y="0" width="89.2" height="14" fill="#ffffff" stroke="#aaaaaa" stroke-width="0.6" rx="2" />
+      <text x="44.6" y="10.5" class="rel-label" text-anchor="middle">dispenses_from</text>
+    </g>
+    <!-- Connection: PATIENTS -> MEDICINE_DISPENSING -->
+    <path d="M 365 945 L 440 945 L 440 785 L 905 785" />
+    <line x1="370" y1="938.5" x2="370" y2="951.5" />
+    <line x1="375" y1="938.5" x2="375" y2="951.5" />
+    <path d="M 905 785 L 896 776 M 905 785 L 896 794" />
+    <circle cx="892" cy="785" r="2.8" fill="#ffffff" />
+    <g transform="translate(386.7, 858)">
+      <rect x="0" y="0" width="106.6" height="14" fill="#ffffff" stroke="#aaaaaa" stroke-width="0.6" rx="2" />
+      <text x="53.3" y="10.5" class="rel-label" text-anchor="middle">receives_medicine</text>
+    </g>
+    <!-- Connection: OTHER_PROGRAMS -> PROGRAM_MEDICINES -->
+    <path d="M 1527 835 L 1527 895" />
+    <line x1="1520.5" y1="840" x2="1533.5" y2="840" />
+    <line x1="1520.5" y1="845" x2="1533.5" y2="845" />
+    <path d="M 1527 895 L 1518 886 M 1527 895 L 1536 886" />
+    <circle cx="1527" cy="882" r="2.8" fill="#ffffff" />
+    <g transform="translate(1470.8, 858)">
+      <rect x="0" y="0" width="112.39999999999999" height="14" fill="#ffffff" stroke="#aaaaaa" stroke-width="0.6" rx="2" />
+      <text x="56.199999999999996" y="10.5" class="rel-label" text-anchor="middle">allocates_supplies</text>
+    </g>
+  </g>
+
+  <!-- Tables Entity Definitions -->
+  <g id="tables">
+    <!-- Table: FACILITIES -->
+    <g id="tbl_FACILITIES" transform="translate(45, 80)">
+      <rect x="0" y="0" width="320" height="188" fill="#ffffff" stroke="#000000" stroke-width="1.4" />
+      <rect x="0" y="0" width="320" height="28" fill="#ffffff" stroke="#000000" stroke-width="1.4" />
+      <text x="160" y="19" class="table-title">FACILITIES</text>
+      <line x1="76" y1="28" x2="76" y2="188" stroke="#000000" stroke-width="0.8" />
+      <line x1="268" y1="28" x2="268" y2="188" stroke="#000000" stroke-width="0.8" />
+      <text x="8" y="42.5" class="col-type">uuid</text>
+      <text x="84" y="42.5" class="col-name">id</text>
+      <text x="312" y="42.5" class="col-key">PK</text>
+      <line x1="0" y1="48" x2="320" y2="48" stroke="#e2e2e2" stroke-width="0.8" />
+      <text x="8" y="62.5" class="col-type">text</text>
+      <text x="84" y="62.5" class="col-name">facility_name</text>
+      <line x1="0" y1="68" x2="320" y2="68" stroke="#e2e2e2" stroke-width="0.8" />
+      <text x="8" y="82.5" class="col-type">text</text>
+      <text x="84" y="82.5" class="col-name">facility_code</text>
+      <text x="312" y="82.5" class="col-key">UK</text>
+      <line x1="0" y1="88" x2="320" y2="88" stroke="#e2e2e2" stroke-width="0.8" />
+      <text x="8" y="102.5" class="col-type">text</text>
+      <text x="84" y="102.5" class="col-name">facility_type</text>
+      <line x1="0" y1="108" x2="320" y2="108" stroke="#e2e2e2" stroke-width="0.8" />
+      <text x="8" y="122.5" class="col-type">text</text>
+      <text x="84" y="122.5" class="col-name">address</text>
+      <line x1="0" y1="128" x2="320" y2="128" stroke="#e2e2e2" stroke-width="0.8" />
+      <text x="8" y="142.5" class="col-type">text</text>
+      <text x="84" y="142.5" class="col-name">status</text>
+      <line x1="0" y1="148" x2="320" y2="148" stroke="#e2e2e2" stroke-width="0.8" />
+      <text x="8" y="162.5" class="col-type">numeric</text>
+      <text x="84" y="162.5" class="col-name">latitude</text>
+      <line x1="0" y1="168" x2="320" y2="168" stroke="#e2e2e2" stroke-width="0.8" />
+      <text x="8" y="182.5" class="col-type">numeric</text>
+      <text x="84" y="182.5" class="col-name">longitude</text>
+    </g>
+    <!-- Table: PROFILES -->
+    <g id="tbl_PROFILES" transform="translate(45, 350)">
+      <rect x="0" y="0" width="320" height="208" fill="#ffffff" stroke="#000000" stroke-width="1.4" />
+      <rect x="0" y="0" width="320" height="28" fill="#ffffff" stroke="#000000" stroke-width="1.4" />
+      <text x="160" y="19" class="table-title">PROFILES</text>
+      <line x1="76" y1="28" x2="76" y2="208" stroke="#000000" stroke-width="0.8" />
+      <line x1="268" y1="28" x2="268" y2="208" stroke="#000000" stroke-width="0.8" />
+      <text x="8" y="42.5" class="col-type">uuid</text>
+      <text x="84" y="42.5" class="col-name">id</text>
+      <text x="312" y="42.5" class="col-key">PK, FK</text>
+      <line x1="0" y1="48" x2="320" y2="48" stroke="#e2e2e2" stroke-width="0.8" />
+      <text x="8" y="62.5" class="col-type">text</text>
+      <text x="84" y="62.5" class="col-name">first_name</text>
+      <line x1="0" y1="68" x2="320" y2="68" stroke="#e2e2e2" stroke-width="0.8" />
+      <text x="8" y="82.5" class="col-type">text</text>
+      <text x="84" y="82.5" class="col-name">last_name</text>
+      <line x1="0" y1="88" x2="320" y2="88" stroke="#e2e2e2" stroke-width="0.8" />
+      <text x="8" y="102.5" class="col-type">text</text>
+      <text x="84" y="102.5" class="col-name">email</text>
+      <text x="312" y="102.5" class="col-key">UK</text>
+      <line x1="0" y1="108" x2="320" y2="108" stroke="#e2e2e2" stroke-width="0.8" />
+      <text x="8" y="122.5" class="col-type">text</text>
+      <text x="84" y="122.5" class="col-name">role</text>
+      <line x1="0" y1="128" x2="320" y2="128" stroke="#e2e2e2" stroke-width="0.8" />
+      <text x="8" y="142.5" class="col-type">uuid</text>
+      <text x="84" y="142.5" class="col-name">facility_id</text>
+      <text x="312" y="142.5" class="col-key">FK</text>
+      <line x1="0" y1="148" x2="320" y2="148" stroke="#e2e2e2" stroke-width="0.8" />
+      <text x="8" y="162.5" class="col-type">text</text>
+      <text x="84" y="162.5" class="col-name">status</text>
+      <line x1="0" y1="168" x2="320" y2="168" stroke="#e2e2e2" stroke-width="0.8" />
+      <text x="8" y="182.5" class="col-type">uuid</text>
+      <text x="84" y="182.5" class="col-name">approved_by</text>
+      <text x="312" y="182.5" class="col-key">FK</text>
+      <line x1="0" y1="188" x2="320" y2="188" stroke="#e2e2e2" stroke-width="0.8" />
+      <text x="8" y="202.5" class="col-type">timestamptz</text>
+      <text x="84" y="202.5" class="col-name">created_at</text>
+    </g>
+    <!-- Table: PROFILE_FACILITY_CHANGE_REQUESTS -->
+    <g id="tbl_PROFILE_FACILITY_CHANGE_REQUESTS" transform="translate(45, 645)">
+      <rect x="0" y="0" width="320" height="168" fill="#ffffff" stroke="#000000" stroke-width="1.4" />
+      <rect x="0" y="0" width="320" height="28" fill="#ffffff" stroke="#000000" stroke-width="1.4" />
+      <text x="160" y="19" class="table-title">PROFILE_FACILITY_CHANGE_REQUESTS</text>
+      <line x1="76" y1="28" x2="76" y2="168" stroke="#000000" stroke-width="0.8" />
+      <line x1="268" y1="28" x2="268" y2="168" stroke="#000000" stroke-width="0.8" />
+      <text x="8" y="42.5" class="col-type">uuid</text>
+      <text x="84" y="42.5" class="col-name">id</text>
+      <text x="312" y="42.5" class="col-key">PK</text>
+      <line x1="0" y1="48" x2="320" y2="48" stroke="#e2e2e2" stroke-width="0.8" />
+      <text x="8" y="62.5" class="col-type">uuid</text>
+      <text x="84" y="62.5" class="col-name">profile_id</text>
+      <text x="312" y="62.5" class="col-key">FK</text>
+      <line x1="0" y1="68" x2="320" y2="68" stroke="#e2e2e2" stroke-width="0.8" />
+      <text x="8" y="82.5" class="col-type">uuid</text>
+      <text x="84" y="82.5" class="col-name">current_facility_id</text>
+      <text x="312" y="82.5" class="col-key">FK</text>
+      <line x1="0" y1="88" x2="320" y2="88" stroke="#e2e2e2" stroke-width="0.8" />
+      <text x="8" y="102.5" class="col-type">uuid</text>
+      <text x="84" y="102.5" class="col-name">requested_facility_id</text>
+      <text x="312" y="102.5" class="col-key">FK</text>
+      <line x1="0" y1="108" x2="320" y2="108" stroke="#e2e2e2" stroke-width="0.8" />
+      <text x="8" y="122.5" class="col-type">text</text>
+      <text x="84" y="122.5" class="col-name">reason</text>
+      <line x1="0" y1="128" x2="320" y2="128" stroke="#e2e2e2" stroke-width="0.8" />
+      <text x="8" y="142.5" class="col-type">text</text>
+      <text x="84" y="142.5" class="col-name">status</text>
+      <line x1="0" y1="148" x2="320" y2="148" stroke="#e2e2e2" stroke-width="0.8" />
+      <text x="8" y="162.5" class="col-type">uuid</text>
+      <text x="84" y="162.5" class="col-name">reviewed_by</text>
+      <text x="312" y="162.5" class="col-key">FK</text>
+    </g>
+    <!-- Table: PATIENTS -->
+    <g id="tbl_PATIENTS" transform="translate(45, 895)">
+      <rect x="0" y="0" width="320" height="188" fill="#ffffff" stroke="#000000" stroke-width="1.4" />
+      <rect x="0" y="0" width="320" height="28" fill="#ffffff" stroke="#000000" stroke-width="1.4" />
+      <text x="160" y="19" class="table-title">PATIENTS</text>
+      <line x1="76" y1="28" x2="76" y2="188" stroke="#000000" stroke-width="0.8" />
+      <line x1="268" y1="28" x2="268" y2="188" stroke="#000000" stroke-width="0.8" />
+      <text x="8" y="42.5" class="col-type">uuid</text>
+      <text x="84" y="42.5" class="col-name">id</text>
+      <text x="312" y="42.5" class="col-key">PK</text>
+      <line x1="0" y1="48" x2="320" y2="48" stroke="#e2e2e2" stroke-width="0.8" />
+      <text x="8" y="62.5" class="col-type">text</text>
+      <text x="84" y="62.5" class="col-name">patient_code</text>
+      <text x="312" y="62.5" class="col-key">UK</text>
+      <line x1="0" y1="68" x2="320" y2="68" stroke="#e2e2e2" stroke-width="0.8" />
+      <text x="8" y="82.5" class="col-type">text</text>
+      <text x="84" y="82.5" class="col-name">first_name</text>
+      <line x1="0" y1="88" x2="320" y2="88" stroke="#e2e2e2" stroke-width="0.8" />
+      <text x="8" y="102.5" class="col-type">text</text>
+      <text x="84" y="102.5" class="col-name">last_name</text>
+      <line x1="0" y1="108" x2="320" y2="108" stroke="#e2e2e2" stroke-width="0.8" />
+      <text x="8" y="122.5" class="col-type">text</text>
+      <text x="84" y="122.5" class="col-name">gender</text>
+      <line x1="0" y1="128" x2="320" y2="128" stroke="#e2e2e2" stroke-width="0.8" />
+      <text x="8" y="142.5" class="col-type">date</text>
+      <text x="84" y="142.5" class="col-name">date_of_birth</text>
+      <line x1="0" y1="148" x2="320" y2="148" stroke="#e2e2e2" stroke-width="0.8" />
+      <text x="8" y="162.5" class="col-type">text</text>
+      <text x="84" y="162.5" class="col-name">address</text>
+      <line x1="0" y1="168" x2="320" y2="168" stroke="#e2e2e2" stroke-width="0.8" />
+      <text x="8" y="182.5" class="col-type">uuid</text>
+      <text x="84" y="182.5" class="col-name">facility_id</text>
+      <text x="312" y="182.5" class="col-key">FK</text>
+    </g>
+    <!-- Table: MEDICINES -->
+    <g id="tbl_MEDICINES" transform="translate(470, 80)">
+      <rect x="0" y="0" width="330" height="128" fill="#ffffff" stroke="#000000" stroke-width="1.4" />
+      <rect x="0" y="0" width="330" height="28" fill="#ffffff" stroke="#000000" stroke-width="1.4" />
+      <text x="165" y="19" class="table-title">MEDICINES</text>
+      <line x1="76" y1="28" x2="76" y2="128" stroke="#000000" stroke-width="0.8" />
+      <line x1="278" y1="28" x2="278" y2="128" stroke="#000000" stroke-width="0.8" />
+      <text x="8" y="42.5" class="col-type">uuid</text>
+      <text x="84" y="42.5" class="col-name">id</text>
+      <text x="322" y="42.5" class="col-key">PK</text>
+      <line x1="0" y1="48" x2="330" y2="48" stroke="#e2e2e2" stroke-width="0.8" />
+      <text x="8" y="62.5" class="col-type">text</text>
+      <text x="84" y="62.5" class="col-name">generic_name</text>
+      <line x1="0" y1="68" x2="330" y2="68" stroke="#e2e2e2" stroke-width="0.8" />
+      <text x="8" y="82.5" class="col-type">text</text>
+      <text x="84" y="82.5" class="col-name">unit_of_measure</text>
+      <line x1="0" y1="88" x2="330" y2="88" stroke="#e2e2e2" stroke-width="0.8" />
+      <text x="8" y="102.5" class="col-type">text</text>
+      <text x="84" y="102.5" class="col-name">dosage</text>
+      <line x1="0" y1="108" x2="330" y2="108" stroke="#e2e2e2" stroke-width="0.8" />
+      <text x="8" y="122.5" class="col-type">text[]</text>
+      <text x="84" y="122.5" class="col-name">categories</text>
+    </g>
+    <!-- Table: FACILITY_MEDICINE_THRESHOLDS -->
+    <g id="tbl_FACILITY_MEDICINE_THRESHOLDS" transform="translate(470, 250)">
+      <rect x="0" y="0" width="330" height="128" fill="#ffffff" stroke="#000000" stroke-width="1.4" />
+      <rect x="0" y="0" width="330" height="28" fill="#ffffff" stroke="#000000" stroke-width="1.4" />
+      <text x="165" y="19" class="table-title">FACILITY_MEDICINE_THRESHOLDS</text>
+      <line x1="76" y1="28" x2="76" y2="128" stroke="#000000" stroke-width="0.8" />
+      <line x1="278" y1="28" x2="278" y2="128" stroke="#000000" stroke-width="0.8" />
+      <text x="8" y="42.5" class="col-type">uuid</text>
+      <text x="84" y="42.5" class="col-name">id</text>
+      <text x="322" y="42.5" class="col-key">PK</text>
+      <line x1="0" y1="48" x2="330" y2="48" stroke="#e2e2e2" stroke-width="0.8" />
+      <text x="8" y="62.5" class="col-type">uuid</text>
+      <text x="84" y="62.5" class="col-name">facility_id</text>
+      <text x="322" y="62.5" class="col-key">FK</text>
+      <line x1="0" y1="68" x2="330" y2="68" stroke="#e2e2e2" stroke-width="0.8" />
+      <text x="8" y="82.5" class="col-type">uuid</text>
+      <text x="84" y="82.5" class="col-name">medicine_id</text>
+      <text x="322" y="82.5" class="col-key">FK</text>
+      <line x1="0" y1="88" x2="330" y2="88" stroke="#e2e2e2" stroke-width="0.8" />
+      <text x="8" y="102.5" class="col-type">integer</text>
+      <text x="84" y="102.5" class="col-name">threshold</text>
+      <line x1="0" y1="108" x2="330" y2="108" stroke="#e2e2e2" stroke-width="0.8" />
+      <text x="8" y="122.5" class="col-type">boolean</text>
+      <text x="84" y="122.5" class="col-name">is_custom</text>
+    </g>
+    <!-- Table: INVENTORY -->
+    <g id="tbl_INVENTORY" transform="translate(470, 440)">
+      <rect x="0" y="0" width="330" height="268" fill="#ffffff" stroke="#000000" stroke-width="1.4" />
+      <rect x="0" y="0" width="330" height="28" fill="#ffffff" stroke="#000000" stroke-width="1.4" />
+      <text x="165" y="19" class="table-title">INVENTORY</text>
+      <line x1="76" y1="28" x2="76" y2="268" stroke="#000000" stroke-width="0.8" />
+      <line x1="278" y1="28" x2="278" y2="268" stroke="#000000" stroke-width="0.8" />
+      <text x="8" y="42.5" class="col-type">uuid</text>
+      <text x="84" y="42.5" class="col-name">id</text>
+      <text x="322" y="42.5" class="col-key">PK</text>
+      <line x1="0" y1="48" x2="330" y2="48" stroke="#e2e2e2" stroke-width="0.8" />
+      <text x="8" y="62.5" class="col-type">uuid</text>
+      <text x="84" y="62.5" class="col-name">facility_id</text>
+      <text x="322" y="62.5" class="col-key">FK</text>
+      <line x1="0" y1="68" x2="330" y2="68" stroke="#e2e2e2" stroke-width="0.8" />
+      <text x="8" y="82.5" class="col-type">uuid</text>
+      <text x="84" y="82.5" class="col-name">medicine_id</text>
+      <text x="322" y="82.5" class="col-key">FK</text>
+      <line x1="0" y1="88" x2="330" y2="88" stroke="#e2e2e2" stroke-width="0.8" />
+      <text x="8" y="102.5" class="col-type">text</text>
+      <text x="84" y="102.5" class="col-name">batch_number</text>
+      <line x1="0" y1="108" x2="330" y2="108" stroke="#e2e2e2" stroke-width="0.8" />
+      <text x="8" y="122.5" class="col-type">text</text>
+      <text x="84" y="122.5" class="col-name">brand_name</text>
+      <line x1="0" y1="128" x2="330" y2="128" stroke="#e2e2e2" stroke-width="0.8" />
+      <text x="8" y="142.5" class="col-type">text</text>
+      <text x="84" y="142.5" class="col-name">po_number</text>
+      <line x1="0" y1="148" x2="330" y2="148" stroke="#e2e2e2" stroke-width="0.8" />
+      <text x="8" y="162.5" class="col-type">numeric</text>
+      <text x="84" y="162.5" class="col-name">unit_cost</text>
+      <line x1="0" y1="168" x2="330" y2="168" stroke="#e2e2e2" stroke-width="0.8" />
+      <text x="8" y="182.5" class="col-type">integer</text>
+      <text x="84" y="182.5" class="col-name">quantity</text>
+      <line x1="0" y1="188" x2="330" y2="188" stroke="#e2e2e2" stroke-width="0.8" />
+      <text x="8" y="202.5" class="col-type">integer</text>
+      <text x="84" y="202.5" class="col-name">threshold</text>
+      <line x1="0" y1="208" x2="330" y2="208" stroke="#e2e2e2" stroke-width="0.8" />
+      <text x="8" y="222.5" class="col-type">date</text>
+      <text x="84" y="222.5" class="col-name">date_received</text>
+      <line x1="0" y1="228" x2="330" y2="228" stroke="#e2e2e2" stroke-width="0.8" />
+      <text x="8" y="242.5" class="col-type">date</text>
+      <text x="84" y="242.5" class="col-name">expiration_date</text>
+      <line x1="0" y1="248" x2="330" y2="248" stroke="#e2e2e2" stroke-width="0.8" />
+      <text x="8" y="262.5" class="col-type">text</text>
+      <text x="84" y="262.5" class="col-name">status</text>
+    </g>
+    <!-- Table: STOCK_RETURNS -->
+    <g id="tbl_STOCK_RETURNS" transform="translate(470, 790)">
+      <rect x="0" y="0" width="330" height="288" fill="#ffffff" stroke="#000000" stroke-width="1.4" />
+      <rect x="0" y="0" width="330" height="28" fill="#ffffff" stroke="#000000" stroke-width="1.4" />
+      <text x="165" y="19" class="table-title">STOCK_RETURNS</text>
+      <line x1="76" y1="28" x2="76" y2="288" stroke="#000000" stroke-width="0.8" />
+      <line x1="278" y1="28" x2="278" y2="288" stroke="#000000" stroke-width="0.8" />
+      <text x="8" y="42.5" class="col-type">uuid</text>
+      <text x="84" y="42.5" class="col-name">id</text>
+      <text x="322" y="42.5" class="col-key">PK</text>
+      <line x1="0" y1="48" x2="330" y2="48" stroke="#e2e2e2" stroke-width="0.8" />
+      <text x="8" y="62.5" class="col-type">text</text>
+      <text x="84" y="62.5" class="col-name">lot_no</text>
+      <line x1="0" y1="68" x2="330" y2="68" stroke="#e2e2e2" stroke-width="0.8" />
+      <text x="8" y="82.5" class="col-type">uuid</text>
+      <text x="84" y="82.5" class="col-name">medicine_id</text>
+      <text x="322" y="82.5" class="col-key">FK</text>
+      <line x1="0" y1="88" x2="330" y2="88" stroke="#e2e2e2" stroke-width="0.8" />
+      <text x="8" y="102.5" class="col-type">text</text>
+      <text x="84" y="102.5" class="col-name">medicine_name</text>
+      <line x1="0" y1="108" x2="330" y2="108" stroke="#e2e2e2" stroke-width="0.8" />
+      <text x="8" y="122.5" class="col-type">text</text>
+      <text x="84" y="122.5" class="col-name">brand_name</text>
+      <line x1="0" y1="128" x2="330" y2="128" stroke="#e2e2e2" stroke-width="0.8" />
+      <text x="8" y="142.5" class="col-type">integer</text>
+      <text x="84" y="142.5" class="col-name">quantity</text>
+      <line x1="0" y1="148" x2="330" y2="148" stroke="#e2e2e2" stroke-width="0.8" />
+      <text x="8" y="162.5" class="col-type">numeric</text>
+      <text x="84" y="162.5" class="col-name">unit_cost</text>
+      <line x1="0" y1="168" x2="330" y2="168" stroke="#e2e2e2" stroke-width="0.8" />
+      <text x="8" y="182.5" class="col-type">date</text>
+      <text x="84" y="182.5" class="col-name">expiration_date</text>
+      <line x1="0" y1="188" x2="330" y2="188" stroke="#e2e2e2" stroke-width="0.8" />
+      <text x="8" y="202.5" class="col-type">text</text>
+      <text x="84" y="202.5" class="col-name">reason</text>
+      <line x1="0" y1="208" x2="330" y2="208" stroke="#e2e2e2" stroke-width="0.8" />
+      <text x="8" y="222.5" class="col-type">uuid</text>
+      <text x="84" y="222.5" class="col-name">facility_id</text>
+      <text x="322" y="222.5" class="col-key">FK</text>
+      <line x1="0" y1="228" x2="330" y2="228" stroke="#e2e2e2" stroke-width="0.8" />
+      <text x="8" y="242.5" class="col-type">uuid</text>
+      <text x="84" y="242.5" class="col-name">submitted_by_id</text>
+      <text x="322" y="242.5" class="col-key">FK</text>
+      <line x1="0" y1="248" x2="330" y2="248" stroke="#e2e2e2" stroke-width="0.8" />
+      <text x="8" y="262.5" class="col-type">uuid</text>
+      <text x="84" y="262.5" class="col-name">verified_by_id</text>
+      <text x="322" y="262.5" class="col-key">FK</text>
+      <line x1="0" y1="268" x2="330" y2="268" stroke="#e2e2e2" stroke-width="0.8" />
+      <text x="8" y="282.5" class="col-type">text</text>
+      <text x="84" y="282.5" class="col-name">status</text>
+    </g>
+    <!-- Table: MEDICINE_REQUESTS -->
+    <g id="tbl_MEDICINE_REQUESTS" transform="translate(905, 80)">
+      <rect x="0" y="0" width="345" height="168" fill="#ffffff" stroke="#000000" stroke-width="1.4" />
+      <rect x="0" y="0" width="345" height="28" fill="#ffffff" stroke="#000000" stroke-width="1.4" />
+      <text x="172.5" y="19" class="table-title">MEDICINE_REQUESTS</text>
+      <line x1="76" y1="28" x2="76" y2="168" stroke="#000000" stroke-width="0.8" />
+      <line x1="293" y1="28" x2="293" y2="168" stroke="#000000" stroke-width="0.8" />
+      <text x="8" y="42.5" class="col-type">uuid</text>
+      <text x="84" y="42.5" class="col-name">id</text>
+      <text x="337" y="42.5" class="col-key">PK</text>
+      <line x1="0" y1="48" x2="345" y2="48" stroke="#e2e2e2" stroke-width="0.8" />
+      <text x="8" y="62.5" class="col-type">uuid</text>
+      <text x="84" y="62.5" class="col-name">requested_by</text>
+      <text x="337" y="62.5" class="col-key">FK</text>
+      <line x1="0" y1="68" x2="345" y2="68" stroke="#e2e2e2" stroke-width="0.8" />
+      <text x="8" y="82.5" class="col-type">uuid</text>
+      <text x="84" y="82.5" class="col-name">facility_id</text>
+      <text x="337" y="82.5" class="col-key">FK</text>
+      <line x1="0" y1="88" x2="345" y2="88" stroke="#e2e2e2" stroke-width="0.8" />
+      <text x="8" y="102.5" class="col-type">timestamptz</text>
+      <text x="84" y="102.5" class="col-name">request_date</text>
+      <line x1="0" y1="108" x2="345" y2="108" stroke="#e2e2e2" stroke-width="0.8" />
+      <text x="8" y="122.5" class="col-type">text</text>
+      <text x="84" y="122.5" class="col-name">status</text>
+      <line x1="0" y1="128" x2="345" y2="128" stroke="#e2e2e2" stroke-width="0.8" />
+      <text x="8" y="142.5" class="col-type">uuid</text>
+      <text x="84" y="142.5" class="col-name">approved_by</text>
+      <text x="337" y="142.5" class="col-key">FK</text>
+      <line x1="0" y1="148" x2="345" y2="148" stroke="#e2e2e2" stroke-width="0.8" />
+      <text x="8" y="162.5" class="col-type">text</text>
+      <text x="84" y="162.5" class="col-name">request_source</text>
+    </g>
+    <!-- Table: MEDICINE_REQUEST_ITEMS -->
+    <g id="tbl_MEDICINE_REQUEST_ITEMS" transform="translate(905, 305)">
+      <rect x="0" y="0" width="345" height="108" fill="#ffffff" stroke="#000000" stroke-width="1.4" />
+      <rect x="0" y="0" width="345" height="28" fill="#ffffff" stroke="#000000" stroke-width="1.4" />
+      <text x="172.5" y="19" class="table-title">MEDICINE_REQUEST_ITEMS</text>
+      <line x1="76" y1="28" x2="76" y2="108" stroke="#000000" stroke-width="0.8" />
+      <line x1="293" y1="28" x2="293" y2="108" stroke="#000000" stroke-width="0.8" />
+      <text x="8" y="42.5" class="col-type">uuid</text>
+      <text x="84" y="42.5" class="col-name">id</text>
+      <text x="337" y="42.5" class="col-key">PK</text>
+      <line x1="0" y1="48" x2="345" y2="48" stroke="#e2e2e2" stroke-width="0.8" />
+      <text x="8" y="62.5" class="col-type">uuid</text>
+      <text x="84" y="62.5" class="col-name">request_id</text>
+      <text x="337" y="62.5" class="col-key">FK</text>
+      <line x1="0" y1="68" x2="345" y2="68" stroke="#e2e2e2" stroke-width="0.8" />
+      <text x="8" y="82.5" class="col-type">uuid</text>
+      <text x="84" y="82.5" class="col-name">medicine_id</text>
+      <text x="337" y="82.5" class="col-key">FK</text>
+      <line x1="0" y1="88" x2="345" y2="88" stroke="#e2e2e2" stroke-width="0.8" />
+      <text x="8" y="102.5" class="col-type">integer</text>
+      <text x="84" y="102.5" class="col-name">quantity</text>
+    </g>
+    <!-- Table: MEDICINE_REQUEST_FULFILLMENTS -->
+    <g id="tbl_MEDICINE_REQUEST_FULFILLMENTS" transform="translate(905, 470)">
+      <rect x="0" y="0" width="345" height="188" fill="#ffffff" stroke="#000000" stroke-width="1.4" />
+      <rect x="0" y="0" width="345" height="28" fill="#ffffff" stroke="#000000" stroke-width="1.4" />
+      <text x="172.5" y="19" class="table-title">MEDICINE_REQUEST_FULFILLMENTS</text>
+      <line x1="76" y1="28" x2="76" y2="188" stroke="#000000" stroke-width="0.8" />
+      <line x1="293" y1="28" x2="293" y2="188" stroke="#000000" stroke-width="0.8" />
+      <text x="8" y="42.5" class="col-type">uuid</text>
+      <text x="84" y="42.5" class="col-name">id</text>
+      <text x="337" y="42.5" class="col-key">PK</text>
+      <line x1="0" y1="48" x2="345" y2="48" stroke="#e2e2e2" stroke-width="0.8" />
+      <text x="8" y="62.5" class="col-type">uuid</text>
+      <text x="84" y="62.5" class="col-name">request_id</text>
+      <text x="337" y="62.5" class="col-key">FK</text>
+      <line x1="0" y1="68" x2="345" y2="68" stroke="#e2e2e2" stroke-width="0.8" />
+      <text x="8" y="82.5" class="col-type">uuid</text>
+      <text x="84" y="82.5" class="col-name">request_item_id</text>
+      <text x="337" y="82.5" class="col-key">FK</text>
+      <line x1="0" y1="88" x2="345" y2="88" stroke="#e2e2e2" stroke-width="0.8" />
+      <text x="8" y="102.5" class="col-type">uuid</text>
+      <text x="84" y="102.5" class="col-name">source_inventory_id</text>
+      <text x="337" y="102.5" class="col-key">FK</text>
+      <line x1="0" y1="108" x2="345" y2="108" stroke="#e2e2e2" stroke-width="0.8" />
+      <text x="8" y="122.5" class="col-type">uuid</text>
+      <text x="84" y="122.5" class="col-name">destination_inventory_id</text>
+      <text x="337" y="122.5" class="col-key">FK</text>
+      <line x1="0" y1="128" x2="345" y2="128" stroke="#e2e2e2" stroke-width="0.8" />
+      <text x="8" y="142.5" class="col-type">integer</text>
+      <text x="84" y="142.5" class="col-name">quantity</text>
+      <line x1="0" y1="148" x2="345" y2="148" stroke="#e2e2e2" stroke-width="0.8" />
+      <text x="8" y="162.5" class="col-type">uuid</text>
+      <text x="84" y="162.5" class="col-name">fulfilled_by</text>
+      <text x="337" y="162.5" class="col-key">FK</text>
+      <line x1="0" y1="168" x2="345" y2="168" stroke="#e2e2e2" stroke-width="0.8" />
+      <text x="8" y="182.5" class="col-type">timestamptz</text>
+      <text x="84" y="182.5" class="col-name">fulfilled_at</text>
+    </g>
+    <!-- Table: MEDICINE_DISPENSING -->
+    <g id="tbl_MEDICINE_DISPENSING" transform="translate(905, 725)">
+      <rect x="0" y="0" width="345" height="208" fill="#ffffff" stroke="#000000" stroke-width="1.4" />
+      <rect x="0" y="0" width="345" height="28" fill="#ffffff" stroke="#000000" stroke-width="1.4" />
+      <text x="172.5" y="19" class="table-title">MEDICINE_DISPENSING</text>
+      <line x1="76" y1="28" x2="76" y2="208" stroke="#000000" stroke-width="0.8" />
+      <line x1="293" y1="28" x2="293" y2="208" stroke="#000000" stroke-width="0.8" />
+      <text x="8" y="42.5" class="col-type">uuid</text>
+      <text x="84" y="42.5" class="col-name">id</text>
+      <text x="337" y="42.5" class="col-key">PK</text>
+      <line x1="0" y1="48" x2="345" y2="48" stroke="#e2e2e2" stroke-width="0.8" />
+      <text x="8" y="62.5" class="col-type">uuid</text>
+      <text x="84" y="62.5" class="col-name">patient_id</text>
+      <text x="337" y="62.5" class="col-key">FK</text>
+      <line x1="0" y1="68" x2="345" y2="68" stroke="#e2e2e2" stroke-width="0.8" />
+      <text x="8" y="82.5" class="col-type">uuid</text>
+      <text x="84" y="82.5" class="col-name">facility_id</text>
+      <text x="337" y="82.5" class="col-key">FK</text>
+      <line x1="0" y1="88" x2="345" y2="88" stroke="#e2e2e2" stroke-width="0.8" />
+      <text x="8" y="102.5" class="col-type">uuid</text>
+      <text x="84" y="102.5" class="col-name">medicine_id</text>
+      <text x="337" y="102.5" class="col-key">FK</text>
+      <line x1="0" y1="108" x2="345" y2="108" stroke="#e2e2e2" stroke-width="0.8" />
+      <text x="8" y="122.5" class="col-type">uuid</text>
+      <text x="84" y="122.5" class="col-name">inventory_id</text>
+      <text x="337" y="122.5" class="col-key">FK</text>
+      <line x1="0" y1="128" x2="345" y2="128" stroke="#e2e2e2" stroke-width="0.8" />
+      <text x="8" y="142.5" class="col-type">integer</text>
+      <text x="84" y="142.5" class="col-name">quantity</text>
+      <line x1="0" y1="148" x2="345" y2="148" stroke="#e2e2e2" stroke-width="0.8" />
+      <text x="8" y="162.5" class="col-type">integer</text>
+      <text x="84" y="162.5" class="col-name">needed_quantity</text>
+      <line x1="0" y1="168" x2="345" y2="168" stroke="#e2e2e2" stroke-width="0.8" />
+      <text x="8" y="182.5" class="col-type">uuid</text>
+      <text x="84" y="182.5" class="col-name">dispensed_by</text>
+      <text x="337" y="182.5" class="col-key">FK</text>
+      <line x1="0" y1="188" x2="345" y2="188" stroke="#e2e2e2" stroke-width="0.8" />
+      <text x="8" y="202.5" class="col-type">timestamptz</text>
+      <text x="84" y="202.5" class="col-name">dispense_date</text>
+    </g>
+    <!-- Table: PATIENT_MEDICINE_RECORDS -->
+    <g id="tbl_PATIENT_MEDICINE_RECORDS" transform="translate(905, 995)">
+      <rect x="0" y="0" width="345" height="168" fill="#ffffff" stroke="#000000" stroke-width="1.4" />
+      <rect x="0" y="0" width="345" height="28" fill="#ffffff" stroke="#000000" stroke-width="1.4" />
+      <text x="172.5" y="19" class="table-title">PATIENT_MEDICINE_RECORDS</text>
+      <line x1="76" y1="28" x2="76" y2="168" stroke="#000000" stroke-width="0.8" />
+      <line x1="293" y1="28" x2="293" y2="168" stroke="#000000" stroke-width="0.8" />
+      <text x="8" y="42.5" class="col-type">uuid</text>
+      <text x="84" y="42.5" class="col-name">id</text>
+      <text x="337" y="42.5" class="col-key">PK</text>
+      <line x1="0" y1="48" x2="345" y2="48" stroke="#e2e2e2" stroke-width="0.8" />
+      <text x="8" y="62.5" class="col-type">uuid</text>
+      <text x="84" y="62.5" class="col-name">patient_id</text>
+      <text x="337" y="62.5" class="col-key">FK</text>
+      <line x1="0" y1="68" x2="345" y2="68" stroke="#e2e2e2" stroke-width="0.8" />
+      <text x="8" y="82.5" class="col-type">uuid</text>
+      <text x="84" y="82.5" class="col-name">medicine_dispensing_id</text>
+      <text x="337" y="82.5" class="col-key">FK</text>
+      <line x1="0" y1="88" x2="345" y2="88" stroke="#e2e2e2" stroke-width="0.8" />
+      <text x="8" y="102.5" class="col-type">uuid</text>
+      <text x="84" y="102.5" class="col-name">medicine_id</text>
+      <text x="337" y="102.5" class="col-key">FK</text>
+      <line x1="0" y1="108" x2="345" y2="108" stroke="#e2e2e2" stroke-width="0.8" />
+      <text x="8" y="122.5" class="col-type">integer</text>
+      <text x="84" y="122.5" class="col-name">medicine_quantity</text>
+      <line x1="0" y1="128" x2="345" y2="128" stroke="#e2e2e2" stroke-width="0.8" />
+      <text x="8" y="142.5" class="col-type">uuid</text>
+      <text x="84" y="142.5" class="col-name">dispensed_by</text>
+      <text x="337" y="142.5" class="col-key">FK</text>
+      <line x1="0" y1="148" x2="345" y2="148" stroke="#e2e2e2" stroke-width="0.8" />
+      <text x="8" y="162.5" class="col-type">timestamptz</text>
+      <text x="84" y="162.5" class="col-name">date_stamp</text>
+    </g>
+    <!-- Table: ACTIVITY_LOGS -->
+    <g id="tbl_ACTIVITY_LOGS" transform="translate(1355, 80)">
+      <rect x="0" y="0" width="345" height="148" fill="#ffffff" stroke="#000000" stroke-width="1.4" />
+      <rect x="0" y="0" width="345" height="28" fill="#ffffff" stroke="#000000" stroke-width="1.4" />
+      <text x="172.5" y="19" class="table-title">ACTIVITY_LOGS</text>
+      <line x1="76" y1="28" x2="76" y2="148" stroke="#000000" stroke-width="0.8" />
+      <line x1="293" y1="28" x2="293" y2="148" stroke="#000000" stroke-width="0.8" />
+      <text x="8" y="42.5" class="col-type">uuid</text>
+      <text x="84" y="42.5" class="col-name">id</text>
+      <text x="337" y="42.5" class="col-key">PK</text>
+      <line x1="0" y1="48" x2="345" y2="48" stroke="#e2e2e2" stroke-width="0.8" />
+      <text x="8" y="62.5" class="col-type">uuid</text>
+      <text x="84" y="62.5" class="col-name">user_id</text>
+      <text x="337" y="62.5" class="col-key">FK</text>
+      <line x1="0" y1="68" x2="345" y2="68" stroke="#e2e2e2" stroke-width="0.8" />
+      <text x="8" y="82.5" class="col-type">text</text>
+      <text x="84" y="82.5" class="col-name">action</text>
+      <line x1="0" y1="88" x2="345" y2="88" stroke="#e2e2e2" stroke-width="0.8" />
+      <text x="8" y="102.5" class="col-type">text</text>
+      <text x="84" y="102.5" class="col-name">module</text>
+      <line x1="0" y1="108" x2="345" y2="108" stroke="#e2e2e2" stroke-width="0.8" />
+      <text x="8" y="122.5" class="col-type">text</text>
+      <text x="84" y="122.5" class="col-name">details</text>
+      <line x1="0" y1="128" x2="345" y2="128" stroke="#e2e2e2" stroke-width="0.8" />
+      <text x="8" y="142.5" class="col-type">timestamptz</text>
+      <text x="84" y="142.5" class="col-name">created_at</text>
+    </g>
+    <!-- Table: NOTIFICATIONS -->
+    <g id="tbl_NOTIFICATIONS" transform="translate(1355, 280)">
+      <rect x="0" y="0" width="345" height="148" fill="#ffffff" stroke="#000000" stroke-width="1.4" />
+      <rect x="0" y="0" width="345" height="28" fill="#ffffff" stroke="#000000" stroke-width="1.4" />
+      <text x="172.5" y="19" class="table-title">NOTIFICATIONS</text>
+      <line x1="76" y1="28" x2="76" y2="148" stroke="#000000" stroke-width="0.8" />
+      <line x1="293" y1="28" x2="293" y2="148" stroke="#000000" stroke-width="0.8" />
+      <text x="8" y="42.5" class="col-type">uuid</text>
+      <text x="84" y="42.5" class="col-name">id</text>
+      <text x="337" y="42.5" class="col-key">PK</text>
+      <line x1="0" y1="48" x2="345" y2="48" stroke="#e2e2e2" stroke-width="0.8" />
+      <text x="8" y="62.5" class="col-type">uuid</text>
+      <text x="84" y="62.5" class="col-name">user_id</text>
+      <text x="337" y="62.5" class="col-key">FK</text>
+      <line x1="0" y1="68" x2="345" y2="68" stroke="#e2e2e2" stroke-width="0.8" />
+      <text x="8" y="82.5" class="col-type">text</text>
+      <text x="84" y="82.5" class="col-name">title</text>
+      <line x1="0" y1="88" x2="345" y2="88" stroke="#e2e2e2" stroke-width="0.8" />
+      <text x="8" y="102.5" class="col-type">text</text>
+      <text x="84" y="102.5" class="col-name">message</text>
+      <line x1="0" y1="108" x2="345" y2="108" stroke="#e2e2e2" stroke-width="0.8" />
+      <text x="8" y="122.5" class="col-type">boolean</text>
+      <text x="84" y="122.5" class="col-name">is_read</text>
+      <line x1="0" y1="128" x2="345" y2="128" stroke="#e2e2e2" stroke-width="0.8" />
+      <text x="8" y="142.5" class="col-type">timestamptz</text>
+      <text x="84" y="142.5" class="col-name">created_at</text>
+    </g>
+    <!-- Table: FORECASTING -->
+    <g id="tbl_FORECASTING" transform="translate(1355, 480)">
+      <rect x="0" y="0" width="345" height="148" fill="#ffffff" stroke="#000000" stroke-width="1.4" />
+      <rect x="0" y="0" width="345" height="28" fill="#ffffff" stroke="#000000" stroke-width="1.4" />
+      <text x="172.5" y="19" class="table-title">FORECASTING</text>
+      <line x1="76" y1="28" x2="76" y2="148" stroke="#000000" stroke-width="0.8" />
+      <line x1="293" y1="28" x2="293" y2="148" stroke="#000000" stroke-width="0.8" />
+      <text x="8" y="42.5" class="col-type">uuid</text>
+      <text x="84" y="42.5" class="col-name">id</text>
+      <text x="337" y="42.5" class="col-key">PK</text>
+      <line x1="0" y1="48" x2="345" y2="48" stroke="#e2e2e2" stroke-width="0.8" />
+      <text x="8" y="62.5" class="col-type">uuid</text>
+      <text x="84" y="62.5" class="col-name">medicine_id</text>
+      <text x="337" y="62.5" class="col-key">FK</text>
+      <line x1="0" y1="68" x2="345" y2="68" stroke="#e2e2e2" stroke-width="0.8" />
+      <text x="8" y="82.5" class="col-type">uuid</text>
+      <text x="84" y="82.5" class="col-name">facility_id</text>
+      <text x="337" y="82.5" class="col-key">FK</text>
+      <line x1="0" y1="88" x2="345" y2="88" stroke="#e2e2e2" stroke-width="0.8" />
+      <text x="8" y="102.5" class="col-type">date</text>
+      <text x="84" y="102.5" class="col-name">forecast_month</text>
+      <line x1="0" y1="108" x2="345" y2="108" stroke="#e2e2e2" stroke-width="0.8" />
+      <text x="8" y="122.5" class="col-type">integer</text>
+      <text x="84" y="122.5" class="col-name">predicted_quantity</text>
+      <line x1="0" y1="128" x2="345" y2="128" stroke="#e2e2e2" stroke-width="0.8" />
+      <text x="8" y="142.5" class="col-type">timestamptz</text>
+      <text x="84" y="142.5" class="col-name">generated_at</text>
+    </g>
+    <!-- Table: OTHER_PROGRAMS -->
+    <g id="tbl_OTHER_PROGRAMS" transform="translate(1355, 705)">
+      <rect x="0" y="0" width="345" height="128" fill="#ffffff" stroke="#000000" stroke-width="1.4" />
+      <rect x="0" y="0" width="345" height="28" fill="#ffffff" stroke="#000000" stroke-width="1.4" />
+      <text x="172.5" y="19" class="table-title">OTHER_PROGRAMS</text>
+      <line x1="76" y1="28" x2="76" y2="128" stroke="#000000" stroke-width="0.8" />
+      <line x1="293" y1="28" x2="293" y2="128" stroke="#000000" stroke-width="0.8" />
+      <text x="8" y="42.5" class="col-type">uuid</text>
+      <text x="84" y="42.5" class="col-name">id</text>
+      <text x="337" y="42.5" class="col-key">PK</text>
+      <line x1="0" y1="48" x2="345" y2="48" stroke="#e2e2e2" stroke-width="0.8" />
+      <text x="8" y="62.5" class="col-type">uuid</text>
+      <text x="84" y="62.5" class="col-name">facility_id</text>
+      <text x="337" y="62.5" class="col-key">FK</text>
+      <line x1="0" y1="68" x2="345" y2="68" stroke="#e2e2e2" stroke-width="0.8" />
+      <text x="8" y="82.5" class="col-type">text</text>
+      <text x="84" y="82.5" class="col-name">program_name</text>
+      <line x1="0" y1="88" x2="345" y2="88" stroke="#e2e2e2" stroke-width="0.8" />
+      <text x="8" y="102.5" class="col-type">date</text>
+      <text x="84" y="102.5" class="col-name">program_date</text>
+      <line x1="0" y1="108" x2="345" y2="108" stroke="#e2e2e2" stroke-width="0.8" />
+      <text x="8" y="122.5" class="col-type">text</text>
+      <text x="84" y="122.5" class="col-name">status</text>
+    </g>
+    <!-- Table: PROGRAM_MEDICINES -->
+    <g id="tbl_PROGRAM_MEDICINES" transform="translate(1355, 895)">
+      <rect x="0" y="0" width="345" height="108" fill="#ffffff" stroke="#000000" stroke-width="1.4" />
+      <rect x="0" y="0" width="345" height="28" fill="#ffffff" stroke="#000000" stroke-width="1.4" />
+      <text x="172.5" y="19" class="table-title">PROGRAM_MEDICINES</text>
+      <line x1="76" y1="28" x2="76" y2="108" stroke="#000000" stroke-width="0.8" />
+      <line x1="293" y1="28" x2="293" y2="108" stroke="#000000" stroke-width="0.8" />
+      <text x="8" y="42.5" class="col-type">uuid</text>
+      <text x="84" y="42.5" class="col-name">id</text>
+      <text x="337" y="42.5" class="col-key">PK</text>
+      <line x1="0" y1="48" x2="345" y2="48" stroke="#e2e2e2" stroke-width="0.8" />
+      <text x="8" y="62.5" class="col-type">uuid</text>
+      <text x="84" y="62.5" class="col-name">program_id</text>
+      <text x="337" y="62.5" class="col-key">FK</text>
+      <line x1="0" y1="68" x2="345" y2="68" stroke="#e2e2e2" stroke-width="0.8" />
+      <text x="8" y="82.5" class="col-type">uuid</text>
+      <text x="84" y="82.5" class="col-name">medicine_id</text>
+      <text x="337" y="82.5" class="col-key">FK</text>
+      <line x1="0" y1="88" x2="345" y2="88" stroke="#e2e2e2" stroke-width="0.8" />
+      <text x="8" y="102.5" class="col-type">integer</text>
+      <text x="84" y="102.5" class="col-name">quantity_used</text>
+    </g>
+
+  <g id="legend" transform="translate(45, 1120)">
+    <rect x="0" y="0" width="320" height="85" fill="#ffffff" stroke="#000000" stroke-width="1.3" />
+    <text x="12" y="20" font-weight="bold" font-size="12">NOTATION LEGEND (Information Engineering)</text>
+    <line x1="16" y1="40" x2="52" y2="40" stroke="#000000" stroke-width="1.3" />
+    <line x1="34" y1="34" x2="34" y2="46" stroke="#000000" stroke-width="1.3" />
+    <line x1="40" y1="34" x2="40" y2="46" stroke="#000000" stroke-width="1.3" />
+    <text x="62" y="44" font-size="11.5">One and only one (1) [Parent Entity]</text>
+
+    <line x1="16" y1="65" x2="52" y2="65" stroke="#000000" stroke-width="1.3" />
+    <path d="M 52 65 L 42 58 M 52 65 L 42 72" stroke="#000000" stroke-width="1.3" fill="none" />
+    <circle cx="36" cy="65" r="3" stroke="#000000" stroke-width="1.3" fill="#ffffff" />
+    <text x="62" y="69" font-size="11.5">Zero or many (0..N) [Child Entity / Foreign Key]</text>
+  </g>
+    </g>
+</svg>
+</body>
+</html>

@@ -263,6 +263,17 @@ test("describeMutation generates human-friendly labels and details for outbox en
   assert.equal(request.label, "Medicine Request");
   assert.equal(request.description, "Request #REQ-001");
 
+  const rpcRequest = describeMutation({
+    mutation_type: "RPC",
+    target: "submit_bhw_medicine_request_idempotent",
+    payload_json: JSON.stringify({
+      p_operation_id: "ab9aae62-f82f-46a8-88d4-2d65b5d51a47",
+      p_items: [{ medicine_id: "m1", quantity: 50 }],
+    }),
+  });
+  assert.equal(rpcRequest.label, "Medicine Request");
+  assert.equal(rpcRequest.description, "Barangay medicine request (1 item, 50 units)");
+
   // Health Program (save_other_program RPC)
   const program = describeMutation({
     mutation_type: "RPC",
@@ -303,6 +314,31 @@ test("describeMutation generates human-friendly labels and details for outbox en
   assert.equal(threshold.label, "Stock Alert Level");
   assert.equal(threshold.details, "Threshold set to 25");
 
+  const manualDispense = describeMutation({
+    mutation_type: "RPC",
+    target: "add_patient_manual_dispensing_record_idempotent",
+    payload_json: JSON.stringify({ p_quantity: 12 }),
+  });
+  assert.equal(manualDispense.label, "Manual Dispensing");
+  assert.equal(manualDispense.description, "Dispensed 12 units");
+
+  const disposeBatches = describeMutation({
+    mutation_type: "RPC",
+    target: "dispose_inventory_batches",
+    payload_json: JSON.stringify({ p_inventory_ids: ["1", "2"], p_method: "Incineration" }),
+  });
+  assert.equal(disposeBatches.label, "Dispose Stock");
+  assert.equal(disposeBatches.description, "Disposed 2 inventory batches");
+  assert.equal(disposeBatches.details, "Method: Incineration");
+
+  const adjustDelta = describeMutation({
+    mutation_type: "RPC",
+    target: "update_inventory_batch_delta",
+    payload_json: JSON.stringify({ p_batch_number: "B901", p_quantity: 40 }),
+  });
+  assert.equal(adjustDelta.label, "Adjust Inventory");
+  assert.equal(adjustDelta.description, "Batch #B901 - 40 units");
+
   // Fallback without jargon
   const unknownTable = describeMutation({
     mutation_type: "INSERT",
@@ -332,7 +368,7 @@ test("getSafeWatermarkWindow computes safe watermark window with clock skew rewi
   assert.equal(getSafeWatermarkWindow(nearEpoch, 5000), "1970-01-01T00:00:00.000Z");
 });
 
-test("mergeSnapshotDelta merges updates, appends new records, and purges tombstones", () => {
+test("mergeSnapshotDelta merges updates, appends new records, and purges deleted items", () => {
   const existing = [
     { id: "1", name: "Amoxicillin", qty: 10 },
     { id: "2", name: "Paracetamol", qty: 50 },
@@ -344,9 +380,9 @@ test("mergeSnapshotDelta merges updates, appends new records, and purges tombsto
     { id: "4", name: "Cetirizine", qty: 100 }, // newly added
   ];
 
-  const tombstones = ["3"]; // deleted
+  const deletedIds = ["3"]; // deleted
 
-  const merged = mergeSnapshotDelta(existing, delta, tombstones);
+  const merged = mergeSnapshotDelta(existing, delta, deletedIds);
 
   assert.equal(merged.length, 3);
   assert.deepEqual(merged.find((r) => r.id === "1"), { id: "1", name: "Amoxicillin", qty: 10 });
@@ -358,4 +394,40 @@ test("mergeSnapshotDelta merges updates, appends new records, and purges tombsto
   assert.deepEqual(mergeSnapshotDelta([], []), []);
   assert.deepEqual(mergeSnapshotDelta(null, [{ id: "1" }]), [{ id: "1" }]);
 });
+
+test("mergeSnapshotDelta evicts optimistic disp-* rows when authoritative server rows arrive for the same dispensing_transaction_id", () => {
+  const existing = [
+    {
+      id: "disp-1731643200000-0-abc12",
+      dispensing_transaction_id: "00000000-0000-4000-8000-000000000111",
+      patient_id: "pat-1",
+      medicine_id: "med-1",
+      quantity: 10,
+    },
+    {
+      id: "disp-1731643200000-0-def34",
+      dispensing_transaction_id: "00000000-0000-4000-8000-000000000222",
+      patient_id: "pat-2",
+      medicine_id: "med-2",
+      quantity: 5,
+    },
+  ];
+
+  const delta = [
+    {
+      id: "99999999-0000-4000-8000-000000000999",
+      dispensing_transaction_id: "00000000-0000-4000-8000-000000000111",
+      patient_id: "pat-1",
+      medicine_id: "med-1",
+      quantity: 10,
+    },
+  ];
+
+  const merged = mergeSnapshotDelta(existing, delta, []);
+  assert.equal(merged.length, 2);
+  assert.equal(merged.some((r) => r.id === "disp-1731643200000-0-abc12"), false);
+  assert.equal(merged.some((r) => r.id === "99999999-0000-4000-8000-000000000999"), true);
+  assert.equal(merged.some((r) => r.id === "disp-1731643200000-0-def34"), true);
+});
+
 

@@ -3,6 +3,7 @@ import test from "node:test";
 
 import {
   activityCategories,
+  canFilterActivityLogsByAllRoles,
   getAllowedActivityLogRoleFilters,
   getActivityLogPanelLabel,
   getVisibleActivityLogs,
@@ -47,12 +48,12 @@ test("Pharma II can view all activity logs", () => {
   );
 });
 
-test("Pharma I can view own logs and BHW logs", () => {
+test("Pharma I can view only own activity logs", () => {
   assert.deepEqual(
     getVisibleActivityLogs(logs, { id: "pharma", role: "PHARMA_I" }).map(
       (log) => log.id
     ),
-    ["pharma-inventory", "bhw-dispensing"]
+    ["pharma-inventory"]
   );
 });
 
@@ -61,6 +62,12 @@ test("BHW can view only own logs", () => {
     getVisibleActivityLogs(logs, { id: "bhw", role: "BHW" }).map((log) => log.id),
     ["bhw-dispensing"]
   );
+});
+
+test("only Pharma II can filter activity logs across all roles", () => {
+  assert.equal(canFilterActivityLogsByAllRoles("PHARMA_II"), true);
+  assert.equal(canFilterActivityLogsByAllRoles("PHARMA_I"), false);
+  assert.equal(canFilterActivityLogsByAllRoles("BHW"), false);
 });
 
 test("profile change filter is removed and action categories are present", () => {
@@ -79,6 +86,18 @@ test("profile change filter is removed and action categories are present", () =>
   );
   assert.equal(
     pharmaFilters.some((filter) => filter.value === "transfers"),
+    false
+  );
+  assert.equal(
+    pharmaFilters.some((filter) => filter.value === "programs"),
+    true
+  );
+  assert.equal(
+    pharmaFilters.some((filter) => filter.value === "stock_returns"),
+    true
+  );
+  assert.equal(
+    pharmaFilters.some((filter) => filter.value === "admin"),
     true
   );
   assert.equal(
@@ -88,6 +107,58 @@ test("profile change filter is removed and action categories are present", () =>
   assert.equal(
     activityCategories.some((cat) => cat.value === "profile"),
     false
+  );
+});
+
+test("matches Patient module rows from database triggers as well as Programs, Stock Returns, and Admin logs", () => {
+  const patientTriggerLog = {
+    id: "pt-1",
+    module: "Patient",
+    action: "Patient Updated",
+    user_id: "u1",
+    created_at: "2026-11-20T01:00:00Z",
+    user: { id: "u1", facility_id: "f1" },
+  };
+  const programLog = {
+    id: "op-1",
+    module: "Other Program",
+    action: "Other Program Completed",
+    user_id: "u1",
+    created_at: "2026-11-20T01:00:00Z",
+    user: { id: "u1", facility_id: "f1" },
+  };
+  const stockReturnLog = {
+    id: "sr-1",
+    module: "Stock Returns",
+    action: "Stock Return Confirmed",
+    user_id: "u1",
+    created_at: "2026-11-20T01:00:00Z",
+    user: { id: "u1", facility_id: "f1" },
+  };
+  const authLog = {
+    id: "au-1",
+    module: "Authentication",
+    action: "User Signed In",
+    user_id: "u1",
+    created_at: "2026-11-20T01:00:00Z",
+    user: { id: "u1", facility_id: "f1" },
+  };
+
+  assert.equal(
+    matchesActivityLogFilters(patientTriggerLog, { category: "patients", facilityId: "ALL", keyword: "" }),
+    true
+  );
+  assert.equal(
+    matchesActivityLogFilters(programLog, { category: "programs", facilityId: "ALL", keyword: "" }),
+    true
+  );
+  assert.equal(
+    matchesActivityLogFilters(stockReturnLog, { category: "stock_returns", facilityId: "ALL", keyword: "" }),
+    true
+  );
+  assert.equal(
+    matchesActivityLogFilters(authLog, { category: "admin", facilityId: "ALL", keyword: "" }),
+    true
   );
 });
 

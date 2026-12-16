@@ -21,6 +21,7 @@ test("WORKSPACE_ROUTE_CONFIG contains all core operational modules", () => {
   assert.ok(paths.includes("/facilities"));
   assert.ok(paths.includes("/users"));
   assert.ok(paths.includes("/profile-settings"));
+  assert.ok(paths.includes("/faq"));
 });
 
 test("WORKSPACE_ROUTE_ALIASES correctly redirects legacy and shortcut routes", () => {
@@ -30,6 +31,7 @@ test("WORKSPACE_ROUTE_ALIASES correctly redirects legacy and shortcut routes", (
   assert.equal(WORKSPACE_ROUTE_ALIASES["/users/accounts"], "/users");
   assert.equal(WORKSPACE_ROUTE_ALIASES["/users/change-requests"], "/users");
   assert.equal(WORKSPACE_ROUTE_ALIASES["/profile"], "/profile-settings");
+  assert.equal(WORKSPACE_ROUTE_ALIASES["/help"], "/faq");
 });
 
 test("resolveCanonicalPath maps paths and handles trailing slashes cleanly", () => {

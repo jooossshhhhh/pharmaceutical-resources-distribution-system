@@ -22,11 +22,17 @@ import {
   matchesPatientFilters,
   matchesPatientHistoryDateFilter,
   normalizePatientText,
+  partitionPatientsForExport,
   PATIENT_ARCHIVE_MODES,
   PATIENT_HISTORY_DATE_MODES,
   PATIENT_MANUAL_RECORD_TYPES,
   sanitizePatientName,
   sortPatients,
+  formatDispensingPatientCategory,
+  formatPatientCategory,
+  isPriorityPatientCategory,
+  normalizePatientCategory,
+  suggestPatientCategory,
   validateManualPatientRecord,
   validatePatientForm,
 } from "./patientUtils.js";
@@ -672,4 +678,99 @@ test("buildPatientsCsv includes Registered By in header and row", () => {
   assert.match(lines[1], /Juan Dela Cruz \(Pharmacist II\)/);
 });
 
+test("normalizePatientCategory maps invalid or missing to REGULAR", () => {
+  assert.equal(normalizePatientCategory(), "REGULAR");
+  assert.equal(normalizePatientCategory(""), "REGULAR");
+  assert.equal(normalizePatientCategory("UNKNOWN"), "REGULAR");
+  assert.equal(normalizePatientCategory("pwd"), "PWD");
+  assert.equal(normalizePatientCategory("PREGNANT"), "PREGNANT");
+  assert.equal(normalizePatientCategory("SENIOR_CITIZEN"), "SENIOR_CITIZEN");
+  assert.equal(normalizePatientCategory("OTHER"), "OTHER");
+});
 
+test("formatPatientCategory formats labels correctly", () => {
+  assert.equal(formatPatientCategory("REGULAR"), "None / Regular");
+  assert.equal(formatPatientCategory(null), "None / Regular");
+  assert.equal(formatPatientCategory("PWD"), "PWD");
+  assert.equal(formatPatientCategory("PREGNANT"), "Pregnant");
+  assert.equal(formatPatientCategory("SENIOR_CITIZEN"), "Senior Citizen");
+  assert.equal(formatPatientCategory("OTHER"), "Other");
+  assert.equal(formatPatientCategory("OTHER", "Bedridden"), "Other: Bedridden");
+  assert.equal(formatPatientCategory("OTHER", "Other: Bedridden"), "Other: Bedridden");
+  assert.equal(formatPatientCategory("OTHER", "Bedridden", { omitPrefix: true }), "Bedridden");
+  assert.equal(formatDispensingPatientCategory("OTHER", "Brain Threemore"), "Brain Threemore");
+  assert.equal(formatDispensingPatientCategory("OTHER", "Other: Brain Threemore"), "Brain Threemore");
+  assert.equal(formatDispensingPatientCategory("OTHER", "OTHER: BRAIN THREEMORE"), "BRAIN THREEMORE");
+  assert.equal(formatDispensingPatientCategory("OTHER", ""), "Other");
+  assert.equal(formatDispensingPatientCategory("PWD"), "PWD");
+});
+
+test("isPriorityPatientCategory identifies priority lane categories", () => {
+  assert.equal(isPriorityPatientCategory("REGULAR"), false);
+  assert.equal(isPriorityPatientCategory(null), false);
+  assert.equal(isPriorityPatientCategory("PWD"), true);
+  assert.equal(isPriorityPatientCategory("PREGNANT"), true);
+  assert.equal(isPriorityPatientCategory("SENIOR_CITIZEN"), true);
+  assert.equal(isPriorityPatientCategory("OTHER"), true);
+});
+
+test("suggestPatientCategory suggests SENIOR_CITIZEN if age >= 60", () => {
+  assert.equal(suggestPatientCategory("1950-01-01", "REGULAR"), "SENIOR_CITIZEN");
+  assert.equal(suggestPatientCategory("1995-01-01", "REGULAR"), "REGULAR");
+  assert.equal(suggestPatientCategory("1950-01-01", "PWD"), "PWD");
+});
+
+test("matchesPatientFilters supports categoryFilter", () => {
+  const pwdPatient = { ...samplePatient, patient_category: "PWD" };
+  const regPatient = { ...samplePatient, patient_category: "REGULAR" };
+
+  assert.equal(matchesPatientFilters({ patient: pwdPatient, categoryFilter: "ALL" }), true);
+  assert.equal(matchesPatientFilters({ patient: pwdPatient, categoryFilter: "PWD" }), true);
+  assert.equal(matchesPatientFilters({ patient: pwdPatient, categoryFilter: "REGULAR" }), false);
+  assert.equal(matchesPatientFilters({ patient: regPatient, categoryFilter: "REGULAR" }), true);
+});
+
+test("validatePatientForm requires category description if OTHER selected", () => {
+  const base = {
+    first_name: "Maria",
+    last_name: "Reyes",
+    gender: "FEMALE",
+    date_of_birth: "1990-05-15",
+    facility_id: "f1",
+    patient_category: "OTHER",
+    patient_category_other: "",
+  };
+  assert.equal(validatePatientForm(base), "Please specify the category when selecting 'Other'.");
+  assert.equal(validatePatientForm({ ...base, patient_category_other: "Bedridden" }), "");
+});
+
+test("partitionPatientsForExport preserves all patients when categoryFilter is ALL and splits active vs archived", () => {
+  const list = [
+    { ...samplePatient, id: "p-1", first_name: "Ana", last_name: "Reyes", patient_category: "PWD", archived_at: null },
+    { ...samplePatient, id: "p-2", first_name: "Ben", last_name: "Cruz", patient_category: "REGULAR", archived_at: null },
+    { ...samplePatient, id: "p-3", first_name: "Cara", last_name: "Lim", patient_category: "SENIOR_CITIZEN", archived_at: "2026-11-01T00:00:00Z" },
+  ];
+
+  const allResult = partitionPatientsForExport({
+    patients: list,
+    categoryFilter: "ALL",
+  });
+  assert.deepEqual(
+    allResult.activePatients.map((p) => p.id),
+    ["p-1", "p-2"]
+  );
+  assert.deepEqual(
+    allResult.archivedPatients.map((p) => p.id),
+    ["p-3"]
+  );
+
+  const pwdOnly = partitionPatientsForExport({
+    patients: list,
+    categoryFilter: "PWD",
+  });
+  assert.deepEqual(
+    pwdOnly.activePatients.map((p) => p.id),
+    ["p-1"]
+  );
+  assert.equal(pwdOnly.archivedPatients.length, 0);
+});

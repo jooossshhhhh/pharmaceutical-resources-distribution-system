@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
-import { Link, useLocation, useNavigate } from "react-router-dom";
+import { useLocation, useNavigate } from "react-router-dom";
 
 import {
   getAuthErrorMessage,
@@ -52,7 +52,7 @@ export default function ForgotPassword() {
   const [isTabClosedNotice, setIsTabClosedNotice] = useState(false);
 
   // Check URL query parameters or hash fragments for error / expiration
-  const [urlError] = useState(() => {
+  const [urlError, setUrlError] = useState(() => {
     try {
       const searchParams = new URLSearchParams(window.location.search);
       const hashParams = new URLSearchParams(window.location.hash.replace(/^#/, ""));
@@ -86,6 +86,11 @@ export default function ForgotPassword() {
           const { data, error } = await supabaseAuth.auth.exchangeCodeForSession(code);
           if (!error && data?.session && isMounted) {
             setHasRecoverySession(true);
+          } else if (error && isMounted) {
+            const msg = String(error?.message || "").toLowerCase();
+            if (msg.includes("expired") || msg.includes("invalid") || error?.code === "otp_expired") {
+              setUrlError("expired");
+            }
           }
         }
 
@@ -99,6 +104,11 @@ export default function ForgotPassword() {
           });
           if (!error && data?.session && isMounted) {
             setHasRecoverySession(true);
+          } else if (error && isMounted) {
+            const msg = String(error?.message || "").toLowerCase();
+            if (msg.includes("expired") || msg.includes("invalid") || error?.code === "otp_expired") {
+              setUrlError("expired");
+            }
           }
         }
 
@@ -251,16 +261,18 @@ export default function ForgotPassword() {
               Reset Link Expired
             </p>
             <p className="mt-2 text-sm text-red-700 leading-relaxed font-medium">
-              This reset password link has expired (links expire after 2–3 minutes for security). Please request a new link.
+              This password reset link has expired. For security, reset links are only valid for <strong>2 minutes</strong> after they are sent.
             </p>
           </div>
 
-          <Link
-            to="/forgot-password"
-            className="mt-6 flex w-full items-center justify-center gap-2 rounded-xl bg-linear-to-r from-[#1F4E5A] to-[#286575] border border-[#1F4E5A] px-4 py-3.5 text-sm font-bold tracking-wide text-white shadow-xs transition hover:brightness-105 active:scale-[0.99] cursor-pointer outline-none focus:outline-none focus:ring-0"
-          >
-            Request New Reset Link
-          </Link>
+          <div className="mt-5 rounded-xl border border-[#CFDDE0] bg-[#F4F8F8] p-4 text-left text-xs sm:text-sm text-[#5B7077] leading-relaxed">
+            <p className="font-bold text-[#1F4E5A] mb-1.5">How to request a new reset link:</p>
+            <ol className="list-decimal pl-4 space-y-1 font-medium">
+              <li>Open the <strong className="text-[#1B2B30]">PRDS Naga Desktop</strong> application on your computer.</li>
+              <li>Click <strong className="text-[#1B2B30]">Forgot Password</strong> on the Log In screen.</li>
+              <li>Enter your registered Gmail address and open the new link within <strong className="text-[#1B2B30]">2 minutes</strong>.</li>
+            </ol>
+          </div>
         </div>
       </div>
     );
@@ -308,16 +320,18 @@ export default function ForgotPassword() {
               Password Reset Session Required
             </p>
             <p className="mt-2 text-sm text-amber-800 leading-relaxed font-medium">
-              Please enter your registered Gmail address on the Forgot Password page first to receive a password reset link.
+              This page can only be accessed using an active password reset link sent to your Gmail.
             </p>
           </div>
 
-          <Link
-            to="/forgot-password"
-            className="mt-6 flex w-full items-center justify-center gap-2 rounded-xl bg-linear-to-r from-[#1F4E5A] to-[#286575] border border-[#1F4E5A] px-4 py-3.5 text-sm font-bold tracking-wide text-white shadow-xs transition hover:brightness-105 active:scale-[0.99] cursor-pointer outline-none focus:outline-none focus:ring-0"
-          >
-            Go to Forgot Password
-          </Link>
+          <div className="mt-5 rounded-xl border border-[#CFDDE0] bg-[#F4F8F8] p-4 text-left text-xs sm:text-sm text-[#5B7077] leading-relaxed">
+            <p className="font-bold text-[#1F4E5A] mb-1.5">Where to request a new reset link:</p>
+            <ol className="list-decimal pl-4 space-y-1 font-medium">
+              <li>Open the <strong className="text-[#1B2B30]">PRDS Naga Desktop</strong> application on your computer.</li>
+              <li>Click <strong className="text-[#1B2B30]">Forgot Password</strong> on the Log In screen.</li>
+              <li>Enter your registered Gmail address and open the emailed link within <strong className="text-[#1B2B30]">2 minutes</strong>.</li>
+            </ol>
+          </div>
         </div>
       </div>
     );

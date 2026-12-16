@@ -1,10 +1,21 @@
 import { useEffect, useMemo, useState } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
 
+import { supabase } from "@backend/client/supabase";
+import { getSnapshot, STORAGE_KEYS } from "@backend/database/snapshotStore";
 import {
   getNotificationData,
+  updateAllOwnNotificationsReadStatus,
   updateOwnNotificationReadStatus,
 } from "@backend/services/notificationService";
+import {
+  filterDailyHeaderNotifications,
+  getLocalDateString,
+  getStockAlertNavigationTarget,
+  readHeaderNotificationsClearState,
+  writeHeaderNotificationsClearState,
+} from "@shared/utils/notificationUtils";
+import { getOutboxSummaryByOwnership } from "@backend/sync/outboxQueue";
 import SyncStatusBadge from "../common/SyncStatusBadge";
 import SystemPreferencesModal from "./SystemPreferencesModal";
 import DownloadsPopover from "./DownloadsPopover";
@@ -21,22 +32,45 @@ import {
 } from "../../services/downloadManager";
 
 
+const HEADER_DATE_FORMATTER = new Intl.DateTimeFormat("en-US", {
+  month: "long",
+  day: "numeric",
+  year: "numeric",
+});
+
+const HEADER_TIME_FORMATTER = new Intl.DateTimeFormat("en-US", {
+  hour: "2-digit",
+  minute: "2-digit",
+  hour12: true,
+});
+
 export default function AdminHeader({ profile, onSignOut }) {
   const location = useLocation();
   const navigate = useNavigate();
   const [isNotificationsOpen, setIsNotificationsOpen] = useState(false);
   const [isPreferencesOpen, setIsPreferencesOpen] = useState(false);
   const [isDownloadsOpen, setIsDownloadsOpen] = useState(false);
-  const [showDownloadIcon, setShowDownloadIcon] = useState(false);
   const [unreadExportCount, setUnreadExportCount] = useState(0);
   const [recentExportsList, setRecentExportsList] = useState(() => getRecentExports());
   const [isExportingFile, setIsExportingFile] = useState(() => getIsExporting());
   const [downloadPrefs, setDownloadPrefs] = useState(() => getDownloadPreferences());
   const [openingExport, setOpeningExport] = useState(() => getOpeningExportState());
   const [showLogoutModal, setShowLogoutModal] = useState(false);
+  const [logoutOutboxSummary, setLogoutOutboxSummary] = useState({
+    ownPendingCount: 0,
+    ownFailedCount: 0,
+    otherPendingCount: 0,
+    otherFailedCount: 0,
+  });
   const [logoutError, setLogoutError] = useState("");
   const [notifications, setNotifications] = useState([]);
+  const [headerClearState, setHeaderClearState] = useState(() =>
+    typeof window !== "undefined" && profile?.id
+      ? readHeaderNotificationsClearState(window.localStorage, profile.id)
+      : null
+  );
   const [headerError, setHeaderError] = useState("");
+  const [isUpdatingAllRead, setIsUpdatingAllRead] = useState(false);
   const [currentTime, setCurrentTime] = useState(() => new Date());
   const [hasPendingUpdate, setHasPendingUpdate] = useState(() => {
     return Boolean(typeof window !== "undefined" && window.__PRDS_PENDING_UPDATE__);
@@ -51,12 +85,24 @@ export default function AdminHeader({ profile, onSignOut }) {
   }, []);
 
   const formattedDate = useMemo(() => {
-    return new Intl.DateTimeFormat("en-US", {
-      month: "long",
-      day: "numeric",
-      year: "numeric",
-    }).format(currentTime);
+    return HEADER_DATE_FORMATTER.format(currentTime);
   }, [currentTime]);
+
+  const handleOpenLogoutModal = async () => {
+    setLogoutError("");
+    setShowLogoutModal(true);
+    try {
+      const summary = await getOutboxSummaryByOwnership(profile?.id);
+      setLogoutOutboxSummary(summary);
+    } catch {
+      setLogoutOutboxSummary({
+        ownPendingCount: 0,
+        ownFailedCount: 0,
+        otherPendingCount: 0,
+        otherFailedCount: 0,
+      });
+    }
+  };
 
   const handleConfirmSignOut = async () => {
     setLogoutError("");
@@ -70,63 +116,161 @@ export default function AdminHeader({ profile, onSignOut }) {
   };
   const notificationOffset = location.pathname === "/profile-settings" ? "right-16" : "right-14";
   const formattedTime = useMemo(() => {
-    return new Intl.DateTimeFormat("en-US", {
-      hour: "2-digit",
-      minute: "2-digit",
-      second: "2-digit",
-      hour12: true,
-    }).format(currentTime);
+    return HEADER_TIME_FORMATTER.format(currentTime);
   }, [currentTime]);
 
   useEffect(() => {
-    const timerId = window.setInterval(() => {
+    // formattedTime displays hours and minutes only; tick on minute boundaries
+    // instead of every second so AdminHeader does not re-render 60 times/minute.
+    let intervalId = null;
+    const now = new Date();
+    const msUntilNextMinute = (60 - now.getSeconds()) * 1000 - now.getMilliseconds();
+    const timeoutId = window.setTimeout(() => {
       setCurrentTime(new Date());
-    }, 1000);
+      intervalId = window.setInterval(() => {
+        setCurrentTime(new Date());
+      }, 60000);
+    }, Math.max(250, msUntilNextMinute));
 
-    return () => window.clearInterval(timerId);
+    return () => {
+      window.clearTimeout(timeoutId);
+      if (intervalId !== null) window.clearInterval(intervalId);
+    };
   }, []);
 
   useEffect(() => {
     let isMounted = true;
+    const userId = profile?.id;
+    const role = profile?.role;
+
+    const timerId = window.setTimeout(() => {
+      if (!isMounted) return;
+      setHeaderClearState(
+        typeof window !== "undefined" && userId
+          ? readHeaderNotificationsClearState(window.localStorage, userId)
+          : null
+      );
+    }, 0);
+
+    let refreshTimerId = null;
+    let isFetchingNotifications = false;
+    let pendingRefetch = false;
 
     const loadNotifications = async () => {
-      if (!profile?.id) {
+      if (!userId) {
         setNotifications([]);
         return;
       }
 
-      const { notifications: data = [] } = await getNotificationData();
-
-      if (!isMounted) {
+      if (isFetchingNotifications) {
+        pendingRefetch = true;
         return;
       }
 
-      setNotifications(data.filter((notification) => notification.user_id === profile.id).slice(0, 5));
-      setHeaderError("");
+      isFetchingNotifications = true;
+      try {
+        const { notifications: data = [] } = await getNotificationData();
+
+        if (!isMounted) {
+          return;
+        }
+
+        setNotifications(data.filter((notification) => notification.user_id === userId));
+        setHeaderError("");
+      } finally {
+        isFetchingNotifications = false;
+        if (pendingRefetch && isMounted) {
+          pendingRefetch = false;
+          scheduleLoadNotifications();
+        }
+      }
+    };
+
+    const scheduleLoadNotifications = () => {
+      if (!isMounted) return;
+      if (refreshTimerId !== null) {
+        window.clearTimeout(refreshTimerId);
+      }
+      refreshTimerId = window.setTimeout(() => {
+        refreshTimerId = null;
+        if (isMounted) {
+          loadNotifications();
+        }
+      }, 500);
+    };
+
+    const syncFromSnapshot = () => {
+      if (!userId || !isMounted) return;
+      const snapshot = getSnapshot(STORAGE_KEYS.NOTIFICATIONS, []);
+      if (Array.isArray(snapshot)) {
+        setNotifications(snapshot.filter((notification) => notification.user_id === userId));
+      }
     };
 
     loadNotifications();
 
+    window.addEventListener("prds:notifications-changed", syncFromSnapshot);
+    window.addEventListener("prds:requests-changed", scheduleLoadNotifications);
+    window.addEventListener("prds:inventory-changed", scheduleLoadNotifications);
+
+    let channel = null;
+    if (userId && supabase) {
+      channel = supabase.channel(`header-notifications-${userId}`).on(
+        "postgres_changes",
+        { event: "*", schema: "public", table: "notifications", filter: `user_id=eq.${userId}` },
+        () => {
+          scheduleLoadNotifications();
+        }
+      );
+
+      if (role === "PHARMA_I" || role === "PHARMA_II") {
+        channel = channel.on(
+          "postgres_changes",
+          { event: "INSERT", schema: "public", table: "medicine_requests" },
+          () => {
+            scheduleLoadNotifications();
+          }
+        );
+      }
+
+      if (role === "PHARMA_II") {
+        channel = channel.on(
+          "postgres_changes",
+          { event: "*", schema: "public", table: "profiles" },
+          () => {
+            scheduleLoadNotifications();
+          }
+        );
+      }
+
+      channel.subscribe();
+    }
+
     return () => {
       isMounted = false;
+      window.clearTimeout(timerId);
+      if (refreshTimerId !== null) {
+        window.clearTimeout(refreshTimerId);
+      }
+      window.removeEventListener("prds:notifications-changed", syncFromSnapshot);
+      window.removeEventListener("prds:requests-changed", scheduleLoadNotifications);
+      window.removeEventListener("prds:inventory-changed", scheduleLoadNotifications);
+      if (channel && supabase) {
+        supabase.removeChannel(channel);
+      }
     };
-  }, [profile?.id]);
+  }, [profile?.id, profile?.role]);
 
   useEffect(() => {
     const unsubscribe = subscribeExports((event) => {
       if (event.type === "export-registered") {
         setRecentExportsList(event.payload.allExports || []);
-        setShowDownloadIcon(true);
         setUnreadExportCount((count) => count + 1);
       } else if (event.type === "exports-cleared") {
         setRecentExportsList([]);
-        setShowDownloadIcon(false);
         setUnreadExportCount(0);
       } else if (event.type === "export-status-changed") {
         setIsExportingFile(Boolean(event.payload.isExporting));
-        if (event.payload.isExporting) {
-          setShowDownloadIcon(true);
-        }
       } else if (event.type === "preferences-changed") {
         setDownloadPrefs(event.payload);
       } else if (event.type === "export-opening-status") {
@@ -137,46 +281,81 @@ export default function AdminHeader({ profile, onSignOut }) {
     return () => unsubscribe();
   }, []);
 
-  const unreadCount = useMemo(
-    () => notifications.filter((notification) => !notification.is_read).length,
-    [notifications]
+  const todayDateKey = useMemo(
+    () => getLocalDateString(currentTime),
+    [currentTime]
   );
 
-  const markNotificationsRead = async () => {
-    if (!profile?.id || unreadCount === 0) {
+  const visibleHeaderNotifications = useMemo(
+    () =>
+      filterDailyHeaderNotifications(notifications, {
+        todayKey: todayDateKey,
+        clearedState: headerClearState,
+      }),
+    [notifications, todayDateKey, headerClearState]
+  );
+
+  const unreadCount = useMemo(
+    () => visibleHeaderNotifications.filter((notification) => !notification.is_read).length,
+    [visibleHeaderNotifications]
+  );
+
+  const handleMarkAllRead = async () => {
+    if (!profile?.id || unreadCount === 0 || isUpdatingAllRead) {
       return;
     }
 
+    const matchingIds = visibleHeaderNotifications
+      .filter((notification) => notification.user_id === profile.id && !notification.is_read)
+      .map((notification) => notification.id);
+
+    if (matchingIds.length === 0) {
+      return;
+    }
+
+    const matchingIdSet = new Set(matchingIds.map((id) => String(id)));
+    setHeaderError("");
+    setIsUpdatingAllRead(true);
     try {
-      await Promise.all(
-        notifications
-          .filter((notification) => notification.user_id === profile.id && !notification.is_read)
-          .map((notification) =>
-            updateOwnNotificationReadStatus({
-              notificationId: notification.id,
-              isRead: true,
-              profileId: profile.id,
-            })
-          )
+      await updateAllOwnNotificationsReadStatus({
+        profileId: profile.id,
+        isRead: true,
+        notificationIds: matchingIds,
+      });
+      setNotifications((currentNotifications) =>
+        currentNotifications.map((notification) =>
+          notification.user_id === profile.id && matchingIdSet.has(String(notification.id))
+            ? { ...notification, is_read: true }
+            : notification
+        )
       );
     } catch (error) {
       setHeaderError(error.message);
-      return;
+    } finally {
+      setIsUpdatingAllRead(false);
     }
+  };
 
-    setNotifications((currentNotifications) =>
-      currentNotifications.map((notification) => ({
-        ...notification,
-        is_read: true,
-      }))
-    );
+  const handleClearHeaderNotifications = () => {
+    if (!profile?.id || visibleHeaderNotifications.length === 0) return;
+    const latestTimestampMs = visibleHeaderNotifications.reduce((maxMs, item) => {
+      const ts = new Date(item.created_at).getTime();
+      return Number.isNaN(ts) ? maxMs : Math.max(maxMs, ts);
+    }, Date.now());
+    const nextClearState = {
+      date: todayDateKey,
+      clearedAt: new Date(Math.max(latestTimestampMs, Date.now())).toISOString(),
+    };
+    setHeaderClearState(nextClearState);
+    if (typeof window !== "undefined") {
+      writeHeaderNotificationsClearState(window.localStorage, profile.id, nextClearState);
+    }
   };
 
   const handleToggleDownloads = () => {
     setIsNotificationsOpen(false);
     if (isDownloadsOpen) {
       setIsDownloadsOpen(false);
-      setShowDownloadIcon(false);
       setUnreadExportCount(0);
     } else {
       setIsDownloadsOpen(true);
@@ -186,7 +365,6 @@ export default function AdminHeader({ profile, onSignOut }) {
 
   const handleCloseDownloads = () => {
     setIsDownloadsOpen(false);
-    setShowDownloadIcon(false);
     setUnreadExportCount(0);
   };
 
@@ -201,13 +379,15 @@ export default function AdminHeader({ profile, onSignOut }) {
         </p>
       </div>
 
-      <div className="flex items-center gap-3">
+      <div className="flex items-center gap-2.5">
         <SyncStatusBadge />
 
-        <div className="hidden items-center gap-2 rounded-full border border-[#CFDDE0] bg-[#E5EFF1] px-3.5 py-1.5 text-xs font-bold tabular-nums tracking-wide text-[#1B2B30] sm:flex">
+        <div className="hidden items-center gap-1.5 pl-1 text-xs font-semibold tabular-nums text-[#5B7077] sm:flex">
           <ClockIcon />
-          {formattedTime}
+          <span>{formattedTime}</span>
         </div>
+
+        <div className="hidden h-5 w-px bg-[#CFDDE0] sm:block" />
 
         <button
           type="button"
@@ -226,26 +406,24 @@ export default function AdminHeader({ profile, onSignOut }) {
           )}
         </button>
 
-        {(showDownloadIcon || isExportingFile) && (
-          <button
-            type="button"
-            onClick={handleToggleDownloads}
-            className={`relative flex h-9 w-9 items-center justify-center rounded-lg transition ${
-              isDownloadsOpen
-                ? "bg-[#E2F3EC] text-[#226048] ring-1 ring-[#4C9F80]/30"
-                : "text-[#5B7077] hover:bg-[#E5EFF1] hover:text-[#1B2B30]"
-            }`}
-            aria-label="Open recent exports"
-            title="Recent Exports"
-          >
-            <DownloadTrayIcon isExporting={isExportingFile} />
-            {unreadExportCount > 0 && (
-              <span className="absolute -right-0.5 -top-0.5 flex h-4 min-w-4 items-center justify-center rounded-full bg-[#4C9F80] px-1 text-[10px] font-black text-white ring-2 ring-[#F9FBFB]">
-                {unreadExportCount}
-              </span>
-            )}
-          </button>
-        )}
+        <button
+          type="button"
+          onClick={handleToggleDownloads}
+          className={`relative flex h-9 w-9 items-center justify-center rounded-lg transition cursor-pointer ${
+            isDownloadsOpen
+              ? "bg-[#E2F3EC] text-[#226048] ring-1 ring-[#4C9F80]/30"
+              : "text-[#5B7077] hover:bg-[#E5EFF1] hover:text-[#1B2B30]"
+          }`}
+          aria-label="Open recent exports"
+          title="Recent Exports"
+        >
+          <DownloadTrayIcon isExporting={isExportingFile} />
+          {unreadExportCount > 0 && (
+            <span className="absolute -right-0.5 -top-0.5 flex h-4 min-w-4 items-center justify-center rounded-full bg-[#4C9F80] px-1 text-[10px] font-black text-white ring-2 ring-[#F9FBFB]">
+              {unreadExportCount}
+            </span>
+          )}
+        </button>
 
         <button
           type="button"
@@ -275,7 +453,7 @@ export default function AdminHeader({ profile, onSignOut }) {
 
         <button
           type="button"
-          onClick={() => setShowLogoutModal(true)}
+          onClick={handleOpenLogoutModal}
           className="hidden h-8 items-center gap-2 rounded-md px-2.5 text-sm font-bold text-[#5B7077] transition hover:bg-[#E5EFF1] hover:text-[#1B2B30] sm:flex cursor-pointer"
         >
           <LogoutIcon />
@@ -285,8 +463,8 @@ export default function AdminHeader({ profile, onSignOut }) {
 
 
       {isNotificationsOpen && (
-        <div className={`absolute ${notificationOffset} top-12.5 z-50 w-75.5 overflow-hidden rounded-xl border border-[#CFDDE0] bg-[#F9FBFB] shadow-xl shadow-slate-900/10`}>
-          <div className="flex items-center justify-between px-4 py-3 border-b border-[#CFDDE0]/60">
+        <div className={`absolute ${notificationOffset} top-12.5 z-50 w-80 overflow-hidden rounded-xl border border-[#CFDDE0] bg-[#F9FBFB] shadow-xl shadow-slate-900/10`}>
+          <div className="flex items-center justify-between gap-2 border-b border-[#CFDDE0]/60 px-4 py-3">
             <div className="flex items-center gap-2">
               <p className="text-sm font-black text-[#1B2B30]">Notifications</p>
               {unreadCount > 0 && (
@@ -295,13 +473,16 @@ export default function AdminHeader({ profile, onSignOut }) {
                 </span>
               )}
             </div>
-            <button
-              type="button"
-              onClick={markNotificationsRead}
-              className="text-xs font-bold text-[#34769B] hover:text-[#1F4A66]"
-            >
-              View all
-            </button>
+            {unreadCount > 0 && (
+              <button
+                type="button"
+                onClick={handleMarkAllRead}
+                disabled={isUpdatingAllRead}
+                className="text-xs font-bold text-[#1F4E5A] hover:text-[#4C9F80] disabled:text-neutral-400 disabled:cursor-not-allowed transition cursor-pointer"
+              >
+                Mark all as read
+              </button>
+            )}
           </div>
           <div className="prds-modal-scrollbar max-h-81.5 overflow-y-auto px-4 pb-2 pt-2">
             {headerError && (
@@ -309,12 +490,12 @@ export default function AdminHeader({ profile, onSignOut }) {
                 {headerError}
               </p>
             )}
-            {notifications.length === 0 ? (
+            {visibleHeaderNotifications.length === 0 ? (
               <p className="rounded-lg bg-[#E5EFF1]/60 px-3 py-6 text-center text-sm font-semibold text-[#5B7077]">
-                No notifications yet.
+                No notifications for today.
               </p>
             ) : (
-              notifications.map((notification) => (
+              visibleHeaderNotifications.map((notification) => (
                 <article
                   key={notification.id}
                   onClick={() => {
@@ -322,10 +503,25 @@ export default function AdminHeader({ profile, onSignOut }) {
                     if (!notification.is_read) {
                       updateOwnNotificationReadStatus(notification.id, true, profile?.id).catch(() => {});
                     }
+                    const stockTarget = getStockAlertNavigationTarget(notification, {
+                      profile,
+                      facilities: getSnapshot(STORAGE_KEYS.FACILITIES, []),
+                      medicines: getSnapshot(STORAGE_KEYS.MEDICINES, []),
+                    });
+                    if (stockTarget) {
+                      navigate(stockTarget.path, { state: stockTarget.state });
+                      return;
+                    }
                     const titleLower = (notification.title || "").toLowerCase();
                     const msgLower = (notification.message || "").toLowerCase();
                     if (titleLower.includes("program") || msgLower.includes("program") || msgLower.includes("outreach")) {
                       navigate("/other-programs");
+                    } else if (
+                      titleLower.includes("registration") ||
+                      msgLower.includes("account approval") ||
+                      msgLower.includes("credential review")
+                    ) {
+                      navigate("/users");
                     } else if (titleLower.includes("request")) {
                       navigate("/requests");
                     } else if (titleLower.includes("transfer")) {
@@ -361,16 +557,15 @@ export default function AdminHeader({ profile, onSignOut }) {
               ))
             )}
           </div>
-          <button
-            type="button"
-            onClick={() => {
-              setIsNotificationsOpen(false);
-              navigate("/notifications");
-            }}
-            className="w-full border-t border-[#CFDDE0] px-4 py-3 text-center text-xs font-semibold text-[#5B7077] hover:bg-[#E5EFF1]"
-          >
-            See all notifications
-          </button>
+          {visibleHeaderNotifications.length > 0 && (
+            <button
+              type="button"
+              onClick={handleClearHeaderNotifications}
+              className="w-full border-t border-[#CFDDE0] px-4 py-3 text-center text-xs font-semibold text-[#5B7077] hover:bg-[#E5EFF1] hover:text-[#1B2B30] transition cursor-pointer"
+            >
+              Clear notifications
+            </button>
+          )}
         </div>
       )}
 
@@ -390,6 +585,36 @@ export default function AdminHeader({ profile, onSignOut }) {
                 </p>
               </div>
             </div>
+
+            {(logoutOutboxSummary.ownPendingCount > 0 ||
+              logoutOutboxSummary.ownFailedCount > 0 ||
+              logoutOutboxSummary.otherPendingCount > 0 ||
+              logoutOutboxSummary.otherFailedCount > 0) && (
+              <div className="mt-4 rounded-xl border border-amber-200 bg-amber-50 px-3.5 py-2.5 text-xs leading-5 text-amber-900">
+                {(logoutOutboxSummary.ownPendingCount > 0 || logoutOutboxSummary.ownFailedCount > 0) && (
+                  <p className="font-semibold">
+                    You have{" "}
+                    {logoutOutboxSummary.ownPendingCount + logoutOutboxSummary.ownFailedCount}{" "}
+                    unsynced offline change
+                    {logoutOutboxSummary.ownPendingCount + logoutOutboxSummary.ownFailedCount === 1
+                      ? ""
+                      : "s"}{" "}
+                    queued on this device. They will remain paused until you sign back in while online.
+                  </p>
+                )}
+                {(logoutOutboxSummary.otherPendingCount > 0 || logoutOutboxSummary.otherFailedCount > 0) && (
+                  <p className={logoutOutboxSummary.ownPendingCount + logoutOutboxSummary.ownFailedCount > 0 ? "mt-1" : ""}>
+                    Note:{" "}
+                    {logoutOutboxSummary.otherPendingCount + logoutOutboxSummary.otherFailedCount}{" "}
+                    queued change
+                    {logoutOutboxSummary.otherPendingCount + logoutOutboxSummary.otherFailedCount === 1
+                      ? ""
+                      : "s"}{" "}
+                    from another terminal user are also waiting on this device.
+                  </p>
+                )}
+              </div>
+            )}
 
             {logoutError && (
               <p className="mt-4 text-xs font-semibold text-[#8F3F2B]" role="alert">
@@ -428,13 +653,7 @@ export default function AdminHeader({ profile, onSignOut }) {
           clearRecentExports();
           setRecentExportsList([]);
           setIsDownloadsOpen(false);
-          setShowDownloadIcon(false);
           setUnreadExportCount(0);
-        }}
-        onOpenSettings={() => {
-          setIsDownloadsOpen(false);
-          setShowDownloadIcon(false);
-          setIsPreferencesOpen(true);
         }}
       />
 
@@ -481,16 +700,23 @@ function getRelativeTime(dateString) {
 
 function NotificationIcon({ title }) {
   const normalizedTitle = title?.toLowerCase() || "";
-  const isRequest = normalizedTitle.includes("request");
+  const isRegistration =
+    normalizedTitle.includes("registration") ||
+    normalizedTitle.includes("pending approval") ||
+    normalizedTitle.includes("account approved") ||
+    normalizedTitle.includes("account deactivated");
+  const isRequest = !isRegistration && normalizedTitle.includes("request");
   const isTransfer = normalizedTitle.includes("transfer");
   const isProgram = normalizedTitle.includes("program") || normalizedTitle.includes("outreach");
   const tone = isTransfer
     ? "bg-emerald-100 text-emerald-600"
-    : isRequest
-      ? "bg-orange-100 text-orange-600"
-      : isProgram
-        ? "bg-amber-100 text-amber-700"
-        : "bg-red-50 text-red-500";
+    : isRegistration
+      ? "bg-[#E3EEF5] text-[#1F4E5A]"
+      : isRequest
+        ? "bg-orange-100 text-orange-600"
+        : isProgram
+          ? "bg-amber-100 text-amber-700"
+          : "bg-red-50 text-red-500";
 
   return (
     <span className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-lg ${tone}`}>
@@ -499,6 +725,12 @@ function NotificationIcon({ title }) {
           <>
             <circle cx="12" cy="12" r="8" />
             <path d="M9 12h6M13 9l3 3-3 3" />
+          </>
+        ) : isRegistration ? (
+          <>
+            <path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2" />
+            <circle cx="9" cy="7" r="4" />
+            <path d="M19 8v6M22 11h-6" />
           </>
         ) : isRequest ? (
           <>
@@ -534,7 +766,7 @@ function ClockIcon() {
   return (
     <svg
       aria-hidden="true"
-      className="h-3.5 w-3.5 text-[#4C9F80]"
+      className="h-3.5 w-3.5 text-[#5B7077]"
       fill="none"
       stroke="currentColor"
       strokeLinecap="round"

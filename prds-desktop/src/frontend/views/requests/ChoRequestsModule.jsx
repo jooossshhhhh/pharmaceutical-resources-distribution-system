@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useContext, useEffect, useMemo, useRef, useState } from "react";
 import { useLocation } from "react-router-dom";
 
 import {
@@ -12,6 +12,7 @@ import {
   Clock,
   FileSpreadsheet,
   FileText,
+  Info,
   Package,
   Pill,
   Plus,
@@ -25,11 +26,20 @@ import AdminShell from "../../components/layout/AdminShell";
 import ModalShell from "../../components/ModalShell";
 import NotificationModal from "../../components/NotificationModal";
 import PaginationControls from "../../components/PaginationControls";
+import ModalContainerContext from "../../context/ModalContainerContext";
 import { useAuth } from "../../context/useAuth";
+import { createVisibilityCoalescedRefresher } from "@shared/utils/realtimeRefreshUtils";
+import { supabase } from "@backend/client/supabase";
+import { getNotificationData } from "@backend/services/notificationService";
 import { logoutUser } from "@backend/services/auth/authService";
 import { usePaginatedRows } from "../../hooks/usePaginatedRows";
 import { formatDateTime } from "@shared/utils/dashboardUtils";
 import { FacilityPicker } from "../inventory/inventoryComponents";
+import {
+  isCommercialInventoryRow,
+  isDisposedLot,
+  isLotExpired,
+} from "@shared/utils/inventoryUtils";
 import {
   confirmRequestReceived,
   createManualMedicineRequest,
@@ -43,7 +53,6 @@ import {
   getAllocatedQuantityForItem,
   getAllocationValidationError,
   getForecastDemandMap,
-  getMedicineFullLabel,
   getRequestNumber,
   getRequestPriority,
   getRequesterName,
@@ -73,70 +82,14 @@ import {
 const getProfileName = (profile) =>
   `${profile?.first_name || ""} ${profile?.last_name || ""}`.trim() || "CHO staff";
 
-const getRequestDayKey = (request) => String(request.request_date || "").slice(0, 10);
-
-const getRequestDisplayNumber = (request) => {
-  if (!request?.isGrouped) {
-    return getRequestNumber(request?.id);
-  }
-
-  return `${request.requests.length} requests`;
-};
-
-const getGroupedSourceLabel = (request) => {
-  if (!request?.isGrouped) {
-    return getRequestSourceLabel(request);
-  }
-
-  const sources = new Set(request.requests.map((entry) => getRequestSourceLabel(entry)));
-  return sources.size === 1 ? [...sources][0] : "Online + Paper Request";
-};
-
-const groupRequestsByFacilityDate = (requests = []) => {
-  const groups = new Map();
-
-  requests.forEach((request) => {
-    const key = `${request.facility_id}:${request.status}:${getRequestDayKey(request)}`;
-    const current = groups.get(key) || [];
-    current.push(request);
-    groups.set(key, current);
-  });
-
-  return [...groups.values()].map((group) => {
-    if (group.length === 1) {
-      return {
-        ...group[0],
-        items: (group[0].items || []).map((item) => ({
-          ...item,
-          request_id: group[0].id,
-        })),
-        requests: group,
-      };
-    }
-
-    return {
-      ...group[0],
-      id: `group:${group[0].facility_id}:${group[0].status}:${getRequestDayKey(group[0])}`,
-      isGrouped: true,
-      items: group.flatMap((request) =>
-        (request.items || []).map((item) => ({
-          ...item,
-          request_id: request.id,
-        }))
-      ),
-      requests: group,
-      request_source: group.some((request) => request.request_source === "MANUAL_PAPER")
-        ? group.every((request) => request.request_source === "MANUAL_PAPER")
-          ? "MANUAL_PAPER"
-          : "MIXED"
-        : "SYSTEM",
-      fulfillments: group.flatMap((request) => request.fulfillments || []),
-    };
-  });
-};
+const getRequestDisplayNumber = (request) => getRequestNumber(request?.id);
 
 export default function ChoRequestsModule() {
   const { profile } = useAuth();
+  const modalContext = useContext(ModalContainerContext);
+  const isViewActive = modalContext?.isViewActive ?? true;
+  const requestsRefresherRef = useRef(null);
+  const isViewActiveRef = useRef(isViewActive);
   const [requests, setRequests] = useState([]);
   const [facilities, setFacilities] = useState([]);
   const [forecastRows, setForecastRows] = useState([]);
@@ -151,6 +104,7 @@ export default function ChoRequestsModule() {
   const [remarks, setRemarks] = useState("");
   const [releaseBatches, setReleaseBatches] = useState([]);
   const [releaseAllocations, setReleaseAllocations] = useState([]);
+  const initializedReleaseRequestIdRef = useRef(null);
   const [isReleaseLoading, setIsReleaseLoading] = useState(false);
   const [isLoading, setIsLoading] = useState(true);
   const [isSaving, setIsSaving] = useState(false);
@@ -173,22 +127,39 @@ export default function ChoRequestsModule() {
   const location = useLocation();
 
   useEffect(() => {
-    if (location.state?.openNewRequest) {
+    const openState = location.state;
+    if (!openState?.openNewRequest) return undefined;
+    window.history.replaceState({}, document.title);
+    const timer = window.setTimeout(() => {
       setIsManualRequestOpen(true);
-      if (location.state.prefillMedicineId) {
+      const nextFacilityId = openState.prefillFacilityId;
+      if (Array.isArray(openState.prefillItems) && openState.prefillItems.length > 0) {
         setManualRequestForm((current) => ({
           ...current,
-          items: [
-            {
-              medicine_id: location.state.prefillMedicineId,
-              quantity: String(location.state.prefillQuantity || ""),
-              consumed_quantity: "",
-            },
-          ],
+          facility_id: nextFacilityId || current.facility_id,
+          items: openState.prefillItems.map((item) => ({
+            medicine_id: item.medicine_id,
+            quantity: String(item.quantity || ""),
+            consumed_quantity: "",
+          })),
+        }));
+      } else if (openState.prefillMedicineId || nextFacilityId) {
+        setManualRequestForm((current) => ({
+          ...current,
+          facility_id: nextFacilityId || current.facility_id,
+          items: openState.prefillMedicineId
+            ? [
+                {
+                  medicine_id: openState.prefillMedicineId,
+                  quantity: String(openState.prefillQuantity || ""),
+                  consumed_quantity: "",
+                },
+              ]
+            : current.items,
         }));
       }
-      window.history.replaceState({}, document.title);
-    }
+    }, 0);
+    return () => window.clearTimeout(timer);
   }, [location.state]);
 
   const today = useMemo(() => formatDateTime(new Date()), []);
@@ -218,9 +189,8 @@ export default function ChoRequestsModule() {
       return null;
     }
 
-    const baseRequest = selectedRequest.isGrouped
-      ? selectedRequest
-      : requests.find((request) => request.id === selectedRequest.id) || selectedRequest;
+    const baseRequest =
+      requests.find((request) => request.id === selectedRequest.id) || selectedRequest;
 
     return {
       ...baseRequest,
@@ -228,7 +198,7 @@ export default function ChoRequestsModule() {
         ...item,
         request_id: item.request_id || baseRequest.id,
       })),
-      requests: baseRequest.requests || [baseRequest],
+      requests: [baseRequest],
     };
   }, [requests, selectedRequest]);
 
@@ -246,10 +216,6 @@ export default function ChoRequestsModule() {
 
     return sortRequests(matchedRequests, sortMode, stockMap, forecastDemandMap);
   }, [facilityId, forecastDemandMap, keyword, priorityFilter, requests, sortMode, statusFilter, stockMap]);
-  const groupedRequests = useMemo(
-    () => groupRequestsByFacilityDate(filteredRequests),
-    [filteredRequests]
-  );
 
   const {
     currentPage,
@@ -258,7 +224,7 @@ export default function ChoRequestsModule() {
     setCurrentPage,
     totalCount,
     totalPages,
-  } = usePaginatedRows(groupedRequests);
+  } = usePaginatedRows(filteredRequests);
 
   const activeAllocations = useMemo(
     () => releaseAllocations.filter((allocation) => Number(allocation.quantity || 0) > 0),
@@ -277,27 +243,6 @@ export default function ChoRequestsModule() {
 
     if (validationError) {
       return validationError;
-    }
-
-    if (selectedRequestDetails.isGrouped) {
-      const allocatedRequestIds = new Set(
-        activeAllocations
-          .map((allocation) => {
-            const item = (selectedRequestDetails.items || []).find(
-              (requestItem) => requestItem.id === allocation.request_item_id
-            );
-            return item?.request_id;
-          })
-          .filter(Boolean)
-      );
-
-      if (
-        (selectedRequestDetails.requests || []).some(
-          (request) => !allocatedRequestIds.has(request.id)
-        )
-      ) {
-        return "Set a release quantity for each request in this facility/date entry.";
-      }
     }
 
     return "";
@@ -330,6 +275,7 @@ export default function ChoRequestsModule() {
     setReleaseError("");
     setReleaseBatches([]);
     setReleaseAllocations([]);
+    initializedReleaseRequestIdRef.current = null;
   };
 
   const openRequest = (request) => {
@@ -339,6 +285,7 @@ export default function ChoRequestsModule() {
     setReleaseError("");
     setReleaseBatches([]);
     setReleaseAllocations([]);
+    initializedReleaseRequestIdRef.current = null;
   };
 
   const updateManualRequestItem = (index, field, value) => {
@@ -420,8 +367,57 @@ export default function ChoRequestsModule() {
       loadRequests();
     }, 0);
 
-    return () => window.clearTimeout(timerId);
+    const refresher = createVisibilityCoalescedRefresher({
+      onRefresh: () => {
+        loadRequests();
+        getNotificationData().catch(() => {});
+      },
+      delayMs: 350,
+    });
+    refresher.setActive(isViewActiveRef.current);
+    requestsRefresherRef.current = refresher;
+
+    const handleDomainChange = () => {
+      refresher.schedule();
+    };
+    window.addEventListener("prds:medicines-changed", handleDomainChange);
+    window.addEventListener("prds:facilities-changed", handleDomainChange);
+    window.addEventListener("prds:inventory-changed", handleDomainChange);
+    window.addEventListener("prds:requests-changed", handleDomainChange);
+
+    const channel = supabase
+      ? supabase
+          .channel("realtime-cho-medicine-requests")
+          .on(
+            "postgres_changes",
+            { event: "*", schema: "public", table: "medicine_requests" },
+            () => {
+              refresher.schedule();
+            }
+          )
+          .subscribe()
+      : null;
+
+    return () => {
+      window.clearTimeout(timerId);
+      window.removeEventListener("prds:medicines-changed", handleDomainChange);
+      window.removeEventListener("prds:facilities-changed", handleDomainChange);
+      window.removeEventListener("prds:inventory-changed", handleDomainChange);
+      window.removeEventListener("prds:requests-changed", handleDomainChange);
+      if (channel && supabase) {
+        supabase.removeChannel(channel);
+      }
+      refresher.dispose();
+      if (requestsRefresherRef.current === refresher) {
+        requestsRefresherRef.current = null;
+      }
+    };
   }, []);
+
+  useEffect(() => {
+    isViewActiveRef.current = isViewActive;
+    requestsRefresherRef.current?.setActive(isViewActive);
+  }, [isViewActive]);
 
   useEffect(() => {
     if (!selectedRequestDetails || selectedRequestDetails.status !== "PENDING") {
@@ -446,16 +442,16 @@ export default function ChoRequestsModule() {
 
         const batches = batchesByRequest.flat();
         setReleaseBatches(batches);
-        setReleaseAllocations((prevAllocations) => {
-          if (prevAllocations && prevAllocations.length > 0) {
-            return prevAllocations;
-          }
-          return buildFefoBatchAllocations(selectedRequestDetails.items || [], batches);
-        });
+        const currentRequestId = selectedRequestDetails?.id || null;
+        if (initializedReleaseRequestIdRef.current !== currentRequestId) {
+          initializedReleaseRequestIdRef.current = currentRequestId;
+          setReleaseAllocations(buildFefoBatchAllocations(selectedRequestDetails.items || [], batches));
+        }
       } catch (loadError) {
         if (isCurrent) {
           setReleaseBatches([]);
           setReleaseAllocations([]);
+          initializedReleaseRequestIdRef.current = null;
           setReleaseError(loadError.message);
         }
       } finally {
@@ -470,17 +466,18 @@ export default function ChoRequestsModule() {
     return () => {
       isCurrent = false;
     };
-  }, [selectedRequestDetails?.id, selectedRequestDetails?.status]);
+  }, [selectedRequestDetails]);
 
   const updateReleaseQuantity = (item, quantity) => {
     const itemBatches = releaseBatches.filter((batch) => batch.request_item_id === item.id);
     const availableQuantity = itemBatches.reduce(
-      (total, batch) => total + Number(batch.quantity || 0),
+      (total, batch) => total + Number(batch.recommended_quantity ?? batch.quantity ?? 0),
       0
     );
     const requestedQuantity = Number(item.quantity || 0);
     const maxAllowed = Math.min(requestedQuantity, availableQuantity);
-    const nextQuantity = Math.max(0, Math.min(Number(quantity || 0), maxAllowed));
+    const parsedQty = Math.trunc(Number(quantity || 0));
+    const nextQuantity = Math.max(0, Math.min(Number.isFinite(parsedQty) ? parsedQty : 0, maxAllowed));
     let remainingQuantity = nextQuantity;
     const nextItemAllocations = [];
 
@@ -489,11 +486,12 @@ export default function ChoRequestsModule() {
         break;
       }
 
-      const allocatedQuantity = Math.min(remainingQuantity, Number(batch.quantity || 0));
+      const batchLimit = Number(batch.recommended_quantity ?? batch.quantity ?? 0);
+      const allocatedQuantity = Math.min(remainingQuantity, batchLimit);
       if (allocatedQuantity > 0) {
         nextItemAllocations.push({
           request_item_id: item.id,
-          source_inventory_id: batch.source_inventory_id,
+          source_inventory_id: batch.source_inventory_id || batch.id,
           quantity: allocatedQuantity,
         });
         remainingQuantity -= allocatedQuantity;
@@ -511,24 +509,26 @@ export default function ChoRequestsModule() {
       return;
     }
 
+    if (!remarks || !remarks.trim()) {
+      setReviewError(
+        "Please provide a reason in CHO Remarks before rejecting this requisition (e.g. Out of stock at CHO)."
+      );
+      return;
+    }
+
     setIsSaving(true);
     setReviewError("");
 
     try {
-      const requestEntries = selectedRequestDetails.requests || [selectedRequestDetails];
-      await Promise.all(
-        requestEntries.map((request) =>
-          reviewMedicineRequest({
-            allocations: [],
-            profileId: profile.id,
-            remarks,
-            requestId: request.id,
-            status: "REJECTED",
-          })
-        )
-      );
+      await reviewMedicineRequest({
+        allocations: [],
+        profileId: profile.id,
+        remarks: remarks.trim(),
+        requestId: selectedRequestDetails.id,
+        status: "REJECTED",
+      });
       setNotice(
-        `Requisition ${getRequestDisplayNumber(selectedRequestDetails)} has been rejected.`
+        `Requisition ${getRequestDisplayNumber(selectedRequestDetails)} has been rejected with reason recorded.`
       );
       await loadRequests();
       resetFlow();
@@ -549,43 +549,31 @@ export default function ChoRequestsModule() {
       return;
     }
 
+    const zeroAllocatedItems = (selectedRequestDetails.items || []).filter(
+      (item) => getAllocatedQuantityForItem(item.id, activeAllocations) === 0
+    );
+
+    if (zeroAllocatedItems.length > 0 && (!remarks || !remarks.trim())) {
+      const itemNames = zeroAllocatedItems
+        .map((i) => i.medicine?.generic_name || "requested medicine")
+        .join(", ");
+      setReviewError(
+        `Please provide a reason in CHO Remarks explaining why ${itemNames} was allocated 0 units (e.g. Out of stock at CHO) so the requesting health center is informed.`
+      );
+      return;
+    }
+
     setIsSaving(true);
     setReviewError("");
 
     try {
-      const requestEntries = selectedRequestDetails.requests || [selectedRequestDetails];
-      const targetRequestEntries = requestEntries.filter((request) => {
-        if (selectedRequestDetails.isGrouped) {
-          return activeAllocations.some((allocation) => {
-            const item = (selectedRequestDetails.items || []).find(
-              (requestItem) => requestItem.id === allocation.request_item_id
-            );
-            return (item?.request_id || selectedRequestDetails.id) === request.id;
-          });
-        }
-        return true;
+      await reviewMedicineRequest({
+        allocations: activeAllocations,
+        profileId: profile.id,
+        remarks: remarks.trim(),
+        requestId: selectedRequestDetails.id,
+        status: "APPROVED",
       });
-
-      const updatedRequests = [];
-
-      for (const request of targetRequestEntries) {
-        const allocationsForRequest = activeAllocations.filter((allocation) => {
-          const item = (selectedRequestDetails.items || []).find(
-            (requestItem) => requestItem.id === allocation.request_item_id
-          );
-          return (item?.request_id || selectedRequestDetails.id) === request.id;
-        });
-
-        updatedRequests.push(
-          await reviewMedicineRequest({
-            allocations: selectedRequestDetails.isGrouped ? allocationsForRequest : activeAllocations,
-            profileId: profile.id,
-            remarks,
-            requestId: request.id,
-            status: "APPROVED",
-          })
-        );
-      }
 
       setNotice(
         `Requisition ${getRequestDisplayNumber(selectedRequestDetails)} has been approved and released successfully.`
@@ -606,13 +594,7 @@ export default function ChoRequestsModule() {
     setReviewError("");
 
     try {
-      const targetRequestEntries = selectedRequestDetails.isGrouped
-        ? selectedRequestDetails.requests || []
-        : [selectedRequestDetails];
-
-      for (const request of targetRequestEntries) {
-        await confirmRequestReceived({ requestId: request.id });
-      }
+      await confirmRequestReceived({ requestId: selectedRequestDetails.id });
 
       setNotice(
         `Requisition ${getRequestDisplayNumber(selectedRequestDetails)} has been marked as Completed successfully.`
@@ -697,6 +679,7 @@ export default function ChoRequestsModule() {
           request={selectedRequestDetails}
           reviewError={reviewError}
           setRemarks={setRemarks}
+          setReviewError={setReviewError}
           stockMap={stockMap}
         />
       )}
@@ -1038,7 +1021,7 @@ function RequestRow({
           {getRequestDisplayNumber(request)}
         </span>
         <span className="mt-1 block w-fit rounded-full bg-neutral-100 px-2 py-0.5 text-[10px] font-black uppercase tracking-wide text-neutral-600">
-          {getGroupedSourceLabel(request)}
+          {getRequestSourceLabel(request)}
         </span>
       </td>
       {showFacilityColumn && (
@@ -1071,7 +1054,6 @@ function RequestRow({
 
 function ChoReviewModal({
   allocationError,
-  approverName,
   forecastDemandMap,
   isLoadingBatches,
   isSaving,
@@ -1087,15 +1069,17 @@ function ChoReviewModal({
   request,
   reviewError,
   setRemarks,
+  setReviewError,
   stockMap,
 }) {
   const [isConfirmingReject, setIsConfirmingReject] = useState(false);
+  const remarksTextareaRef = useRef(null);
   const isPending = request.status === "PENDING";
   const isCompleted = request.status === "COMPLETED";
   const isRejected = request.status === "REJECTED";
 
   const priority = getRequestPriority(request, stockMap, forecastDemandMap);
-  const items = request.items || [];
+  const items = useMemo(() => request.items || [], [request.items]);
   const itemCount = items.length;
   const totalRequestedQty = getRequestTotalQuantity(request);
 
@@ -1109,14 +1093,21 @@ function ChoReviewModal({
     return isRejected ? 0 : totalRequestedQty;
   }, [isPending, releaseAllocations, request.fulfillments, isRejected, totalRequestedQty]);
 
+  const zeroAllocatedItems = useMemo(() => {
+    if (!isPending) return [];
+    return items.filter((item) => getAllocatedQuantityForItem(item.id, releaseAllocations) === 0);
+  }, [isPending, items, releaseAllocations]);
+  const hasZeroAllocatedItem = zeroAllocatedItems.length > 0;
+
   return (
-    <ModalShell
-      labelledBy="cho-review-modal-title"
-      onClose={onClose}
-      overlayClassName="bg-slate-950/40 backdrop-blur-sm"
-      panelClassName="max-w-3xl w-full p-0 overflow-hidden rounded-2xl bg-white shadow-2xl border border-neutral-100"
-    >
-      <div className="w-full flex max-h-[90vh] flex-col overflow-hidden">
+    <>
+      <ModalShell
+        labelledBy="cho-review-modal-title"
+        onClose={onClose}
+        overlayClassName="bg-slate-950/40 backdrop-blur-sm"
+        panelClassName="max-w-3xl w-full p-0 overflow-hidden rounded-2xl bg-white shadow-2xl border border-neutral-100"
+      >
+        <div className="w-full flex max-h-[90vh] flex-col overflow-hidden">
         {/* Modal Header */}
         <header className="flex items-center justify-between border-b border-neutral-100 px-6 py-4 bg-neutral-50/40">
           <div className="flex items-center gap-3">
@@ -1139,13 +1130,6 @@ function ChoReviewModal({
 
         {/* Modal Body */}
         <div className="prds-modal-scrollbar flex-1 space-y-4 overflow-y-auto px-6 py-5">
-          {/* Error & Warning Banners */}
-          {reviewError && (
-            <div className="flex items-start gap-2.5 rounded-xl border border-red-200 bg-red-50 p-3.5 text-xs font-semibold text-red-700">
-              <AlertTriangle className="h-4 w-4 shrink-0 text-red-600 mt-0.5" />
-              <p className="flex-1">{reviewError}</p>
-            </div>
-          )}
           {releaseError && (
             <div className="flex items-start gap-2.5 rounded-xl border border-orange-200 bg-orange-50 p-3.5 text-xs font-semibold text-orange-700">
               <AlertTriangle className="h-4 w-4 shrink-0 text-orange-600 mt-0.5" />
@@ -1158,7 +1142,7 @@ function ChoReviewModal({
             <div className="rounded-xl border border-neutral-200/80 bg-white p-3 shadow-2xs flex flex-col justify-between">
               <div>
                 <p className="text-[10px] font-black uppercase tracking-wider text-neutral-400">
-                  Requesting Station
+                  Requesting Center
                 </p>
                 <p className="mt-1 text-xs sm:text-[13px] font-black text-neutral-900 leading-snug break-words" title={request.facility?.facility_name}>
                   {request.facility?.facility_name || "Health Center"}
@@ -1193,7 +1177,7 @@ function ChoReviewModal({
                 </div>
               </div>
               <p className="mt-1.5 text-[11px] font-medium text-neutral-500">
-                {request.isGrouped ? getGroupedSourceLabel(request) : getRequestSourceLabel(request)}
+                {getRequestSourceLabel(request)}
               </p>
             </div>
 
@@ -1224,7 +1208,7 @@ function ChoReviewModal({
             <div className="flex items-center gap-2.5 rounded-xl border border-emerald-200 bg-emerald-50/70 p-3 text-xs text-emerald-900">
               <Check className="h-4 w-4 text-emerald-700 shrink-0" />
               <span>
-                <strong>Requisition Fulfilled & Released.</strong> Medicines have been released from City Health Office to {request.facility?.facility_name || "the requesting station"}.
+                <strong>Requisition Fulfilled & Released.</strong> Medicines have been released from City Health Office to {request.facility?.facility_name || "the requesting center"}.
               </span>
             </div>
           ) : isRejected ? (
@@ -1282,7 +1266,7 @@ function ChoReviewModal({
                   const requestedQuantity = Number(item.quantity || 0);
 
                   let availableQuantity = 0;
-                  let releasedQuantity = 0;
+                  let releasedQuantity;
                   let remainingStock = 0;
                   let maxAllowed = 0;
 
@@ -1414,13 +1398,17 @@ function ChoReviewModal({
                                 type="number"
                                 min="0"
                                 max={maxAllowed}
-                                value={releasedQuantity === 0 ? "" : releasedQuantity}
+                                value={releasedQuantity}
                                 onChange={(e) => onReleaseQuantityChange(item, e.target.value)}
-                                placeholder="0"
                                 className="h-8.5 w-24 rounded-lg border border-neutral-300 px-2 text-right text-sm font-black text-neutral-900 outline-none transition focus:border-emerald-500 focus:ring-2 focus:ring-emerald-100"
                               />
                               <span className="text-xs font-bold text-neutral-600">{unit}</span>
                             </div>
+                            {releasedQuantity === 0 && (
+                              <p className="mt-0.5 text-[10px] font-bold text-red-600">
+                                0 {unit} allocated (Not supplied)
+                              </p>
+                            )}
                           </div>
                         ) : (
                           <div className="sm:text-right">
@@ -1446,13 +1434,27 @@ function ChoReviewModal({
             )}
           </section>
 
-          {/* Allocation Validation Error */}
-          {allocationError && (
+          {/* Allocation Validation & Guidance Banners */}
+          {isPending && totalAllocatedQty === 0 ? (
+            <div className="flex items-center gap-2 rounded-xl border border-amber-200 bg-amber-50 px-3.5 py-2.5 text-xs text-amber-900 shadow-2xs">
+              <AlertTriangle className="h-4 w-4 shrink-0 text-amber-600" />
+              <p className="font-medium">
+                0 units allocated. If stock is unavailable at CHO, click <strong className="font-bold text-amber-950">&quot;Reject Request&quot;</strong>.
+              </p>
+            </div>
+          ) : isPending && hasZeroAllocatedItem && totalAllocatedQty > 0 ? (
+            <div className="flex items-center gap-2 rounded-xl border border-blue-200 bg-blue-50/70 px-3.5 py-2.5 text-xs text-blue-900 shadow-2xs">
+              <Info className="h-4 w-4 shrink-0 text-blue-600" />
+              <p className="font-medium text-blue-950">
+                Partial Allocation: <strong>{zeroAllocatedItems.length} of {items.length} item(s)</strong> allocated 0 units. Please note the reason in CHO Remarks.
+              </p>
+            </div>
+          ) : allocationError ? (
             <div className="flex items-start gap-2.5 rounded-xl border border-orange-200 bg-orange-50 p-3 text-xs font-bold text-orange-700">
               <AlertTriangle className="h-4 w-4 shrink-0 text-orange-600 mt-0.5" />
               <p>{allocationError}</p>
             </div>
-          )}
+          ) : null}
 
           {/* Releasing Units Summary Bar */}
           {isPending ? (
@@ -1476,21 +1478,32 @@ function ChoReviewModal({
           {isPending ? (
             <div className="space-y-1.5 pt-2 border-t border-neutral-100">
               <div className="flex items-center justify-between">
-                <label className="text-[10px] font-black uppercase tracking-wider text-neutral-500 block">
-                  CHO Remarks & Handling Notes (optional)
+                <label className="text-[10px] font-black uppercase tracking-wider text-neutral-700">
+                  CHO Remarks &amp; Handling Notes
                 </label>
-                {items.some((item) => getAllocatedQuantityForItem(item.id, releaseAllocations) === 0) && (
-                  <span className="text-[11px] font-semibold text-amber-700">
-                    Note reason for items allocated 0 quantity
+                {hasZeroAllocatedItem && totalAllocatedQty > 0 ? (
+                  <span className="text-[11px] font-bold text-amber-700">
+                    * Reason required for 0-allocated item(s)
                   </span>
+                ) : (
+                  <span className="text-[10px] font-normal text-neutral-400">(Optional)</span>
                 )}
               </div>
               <textarea
+                ref={remarksTextareaRef}
                 value={remarks}
                 onChange={(e) => setRemarks(e.target.value)}
                 rows="2"
-                placeholder="Optional approval notes, reason for 0 or partial quantity released, pickup instructions..."
-                className="w-full resize-none rounded-xl border border-neutral-300 px-3.5 py-2 text-xs font-medium text-neutral-800 outline-none placeholder:text-neutral-400 transition focus:border-emerald-500 focus:ring-1 focus:ring-emerald-500"
+                placeholder={
+                  hasZeroAllocatedItem && totalAllocatedQty > 0
+                    ? "Explain why item(s) were allocated 0 units..."
+                    : "Optional approval notes, release instructions, or handling notes..."
+                }
+                className={`w-full resize-none rounded-xl border px-3.5 py-2 text-xs font-medium text-neutral-800 outline-none transition focus:ring-2 ${
+                  hasZeroAllocatedItem && totalAllocatedQty > 0 && !remarks.trim()
+                    ? "border-amber-300 bg-amber-50/20 focus:border-amber-500 focus:ring-amber-100"
+                    : "border-neutral-300 focus:border-emerald-500 focus:ring-emerald-100"
+                }`}
               />
             </div>
           ) : remarks ? (
@@ -1507,35 +1520,25 @@ function ChoReviewModal({
         <footer className="flex flex-wrap items-center justify-between gap-3 border-t border-neutral-100 px-6 py-3.5 bg-neutral-50/50">
           <div>
             {isPending && (
-              isConfirmingReject ? (
-                <div className="flex items-center gap-2">
-                  <span className="text-xs font-bold text-red-700">Reject this requisition?</span>
-                  <button
-                    type="button"
-                    onClick={() => setIsConfirmingReject(false)}
-                    className="h-8.5 rounded-lg bg-neutral-100 px-3 text-xs font-bold text-neutral-700 hover:bg-neutral-200 transition cursor-pointer"
-                  >
-                    No, Cancel
-                  </button>
-                  <button
-                    type="button"
-                    disabled={isSaving}
-                    onClick={onReject}
-                    className="h-8.5 rounded-lg bg-red-600 px-3.5 text-xs font-bold text-white hover:bg-red-700 transition disabled:opacity-50 cursor-pointer"
-                  >
-                    {isSaving ? "Rejecting..." : "Confirm Reject"}
-                  </button>
-                </div>
-              ) : (
-                <button
-                  type="button"
-                  disabled={isSaving}
-                  onClick={() => setIsConfirmingReject(true)}
-                  className="h-8.5 rounded-lg border border-red-200 bg-red-50 px-3.5 text-xs font-bold text-red-700 hover:bg-red-100 transition disabled:opacity-50 cursor-pointer"
-                >
-                  Reject Request
-                </button>
-              )
+              <button
+                type="button"
+                disabled={isSaving}
+                onClick={() => {
+                  if (!remarks || !remarks.trim()) {
+                    if (setReviewError) {
+                      setReviewError(
+                        "Please provide a reason in CHO Remarks before rejecting this requisition (e.g. Out of stock at CHO)."
+                      );
+                    }
+                    return;
+                  }
+                  if (setReviewError) setReviewError("");
+                  setIsConfirmingReject(true);
+                }}
+                className="h-8.5 rounded-lg border border-red-200 bg-red-50 px-3.5 text-xs font-bold text-red-700 hover:bg-red-100 transition disabled:opacity-50 cursor-pointer"
+              >
+                Reject Request
+              </button>
             )}
           </div>
 
@@ -1553,6 +1556,13 @@ function ChoReviewModal({
                   type="submit"
                   disabled={isSaving || isLoadingBatches || Boolean(allocationError)}
                   onClick={onRelease}
+                  title={
+                    totalAllocatedQty === 0
+                      ? "Cannot release 0 units. If no stock is available, enter a reason in Remarks and click 'Reject Request'."
+                      : allocationError
+                        ? allocationError
+                        : ""
+                  }
                   className="inline-flex items-center gap-1.5 h-8.5 rounded-lg bg-emerald-600 px-4 text-xs font-bold text-white shadow-xs hover:bg-emerald-700 transition disabled:cursor-not-allowed disabled:bg-neutral-300 cursor-pointer"
                 >
                   <Check className="h-4 w-4" />
@@ -1591,20 +1601,110 @@ function ChoReviewModal({
         </footer>
       </div>
     </ModalShell>
+
+    {/* Rejection Confirmation Modal */}
+    {isConfirmingReject && (
+      <ModalShell
+        labelledBy="reject-confirm-title"
+        onClose={() => {
+          if (!isSaving) {
+            setIsConfirmingReject(false);
+          }
+        }}
+        panelClassName="w-full max-w-md px-4 sm:px-0"
+      >
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="reject-confirm-title"
+          className="w-full rounded-2xl border border-[#CFDDE0] bg-[#F9FBFB] p-5 sm:p-6 shadow-2xl space-y-4"
+        >
+          <div className="flex items-start justify-between gap-3">
+            <div className="flex items-center gap-3">
+              <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-red-100 text-red-600">
+                <AlertTriangle className="h-5 w-5" />
+              </div>
+              <div>
+                <h4 id="reject-confirm-title" className="text-sm font-black text-neutral-900 tracking-tight">
+                  Reject Requisition
+                </h4>
+                <p className="text-xs text-neutral-500 font-semibold truncate max-w-[260px]">
+                  {getRequestDisplayNumber(request)} · {request.facility?.facility_name || "Health Center"}
+                </p>
+              </div>
+            </div>
+            <button
+              type="button"
+              disabled={isSaving}
+              onClick={() => setIsConfirmingReject(false)}
+              className="rounded-lg p-1 text-neutral-400 hover:bg-neutral-100 hover:text-neutral-600 transition cursor-pointer"
+              aria-label="Close"
+            >
+              <X className="h-4 w-4" />
+            </button>
+          </div>
+
+          <p className="text-xs text-neutral-600 leading-relaxed">
+            Are you sure you want to reject this requisition? This action will mark the request as rejected and notify the requesting health center.
+          </p>
+
+          {remarks?.trim() ? (
+            <div className="rounded-xl border border-neutral-200 bg-white p-3 text-xs">
+              <span className="text-[10px] font-bold uppercase tracking-wider text-neutral-500 block mb-0.5">
+                Rejection Reason:
+              </span>
+              <p className="font-semibold text-neutral-800 italic">&ldquo;{remarks.trim()}&rdquo;</p>
+            </div>
+          ) : null}
+
+          <div className="flex items-center justify-end gap-2 pt-2 border-t border-neutral-200/80">
+            <button
+              type="button"
+              disabled={isSaving}
+              onClick={() => setIsConfirmingReject(false)}
+              className="h-8.5 rounded-lg bg-neutral-200/70 px-3.5 text-xs font-bold text-neutral-700 hover:bg-neutral-200 transition cursor-pointer"
+            >
+              Cancel
+            </button>
+            <button
+              type="button"
+              disabled={isSaving}
+              onClick={onReject}
+              className="inline-flex items-center gap-1.5 h-8.5 rounded-lg bg-red-600 px-4 text-xs font-bold text-white shadow-xs hover:bg-red-700 transition disabled:opacity-50 cursor-pointer"
+            >
+              {isSaving ? "Rejecting..." : "Confirm Reject"}
+            </button>
+          </div>
+        </div>
+      </ModalShell>
+    )}
+
+    {/* Validation / Reason Warning Popup Modal - Aligns with PRDS NotificationModal */}
+    {reviewError && (
+      <NotificationModal
+        notice={{
+          title: reviewError.toLowerCase().includes("reason") ? "Reason Required" : "Action Required",
+          message: reviewError,
+          type: "warning",
+          eyebrow: "Attention Required",
+        }}
+        onClose={() => {
+          if (setReviewError) setReviewError("");
+          setTimeout(() => remarksTextareaRef.current?.focus(), 50);
+        }}
+      />
+    )}
+  </>
   );
 }
 
 function ManualMedicineSearchDropdown({
-  bhsStockMap,
   disabled = false,
-  facilityId = "",
   medicines = [],
   onChange,
   otherSelectedIds = new Set(),
   placeholder = "Search medicine generic name, dosage, or brand...",
-  stationName,
   value,
-  warehouseStockMap,
 }) {
   const [isOpen, setIsOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState("");
@@ -1862,11 +1962,6 @@ function ManualPaperRequestModal({
     [medicines]
   );
 
-  const selectedFacility = useMemo(
-    () => facilities.find((facility) => facility.id === form.facility_id),
-    [facilities, form.facility_id]
-  );
-
   const choFacility = useMemo(
     () => facilities.find((facility) => facility.facility_type === "CHO"),
     [facilities]
@@ -1881,6 +1976,9 @@ function ManualPaperRequestModal({
     const map = new Map();
     if (!form.facility_id) return map;
     for (const row of inventoryRows) {
+      if (isDisposedLot(row) || isLotExpired(row) || !isCommercialInventoryRow(row)) {
+        continue;
+      }
       if (row.facility_id === form.facility_id) {
         map.set(row.medicine_id, (map.get(row.medicine_id) || 0) + Number(row.quantity || 0));
       }
@@ -1892,6 +1990,9 @@ function ManualPaperRequestModal({
     const map = new Map();
     const choId = choFacility?.id;
     for (const row of inventoryRows) {
+      if (isDisposedLot(row) || isLotExpired(row) || !isCommercialInventoryRow(row)) {
+        continue;
+      }
       if (choId ? row.facility_id === choId : row.facility_id !== form.facility_id) {
         map.set(row.medicine_id, (map.get(row.medicine_id) || 0) + Number(row.quantity || 0));
       }
@@ -1905,10 +2006,6 @@ function ManualPaperRequestModal({
 
   const totalRequestedUnits = useMemo(() => {
     return form.items.reduce((sum, item) => sum + (Number(item.quantity) || 0), 0);
-  }, [form.items]);
-
-  const totalConsumedUnits = useMemo(() => {
-    return form.items.reduce((sum, item) => sum + (Number(item.consumed_quantity) || 0), 0);
   }, [form.items]);
 
   const todayDateString = useMemo(() => new Date().toISOString().split("T")[0], []);
@@ -1937,7 +2034,7 @@ function ManualPaperRequestModal({
                 </span>
               </div>
               <p className="text-[11px] font-medium text-neutral-500 mt-0.5">
-                Record physical RIS requisitions from barangay stations and log consumed stock.
+                Record physical RIS requisitions from barangay centers. Center stock consumption is reconciled monthly.
               </p>
             </div>
           </div>
@@ -1962,14 +2059,14 @@ function ManualPaperRequestModal({
             <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
               <div>
                 <label className="block text-[11px] font-bold text-neutral-700 mb-1">
-                  Requesting Station <span className="text-red-500">*</span>
+                  Requesting Center <span className="text-red-500">*</span>
                 </label>
                 <select
                   value={form.facility_id}
                   onChange={(event) => onChange("facility_id", event.target.value)}
                   className="w-full h-8.5 rounded-lg border border-neutral-200 bg-white px-2.5 text-xs font-semibold text-neutral-800 outline-none focus:border-emerald-500 focus:ring-2 focus:ring-emerald-500/20 transition truncate"
                 >
-                  <option value="">Select barangay station...</option>
+                  <option value="">Select barangay center...</option>
                   {healthCenterFacilities.map((facility) => (
                     <option key={facility.id} value={facility.id}>
                       {facility.facility_name} ({facility.facility_code || "BHC"})
@@ -2047,10 +2144,9 @@ function ManualPaperRequestModal({
                   <tr className="border-b border-neutral-200/80 text-[10.5px] font-bold uppercase tracking-wider text-neutral-500">
                     <th className="w-8 py-2 px-1 text-center font-bold">#</th>
                     <th className="py-2 px-2 font-bold min-w-[380px]">Medicine Description <span className="text-red-500">*</span></th>
-                    <th className="w-24 py-2 px-2 text-center font-bold">CHO Stock</th>
-                    <th className="w-24 py-2 px-2 text-center font-bold">Station Stock</th>
-                    <th className="w-20 py-2 px-2 text-right font-bold">Consumed</th>
-                    <th className="w-20 py-2 px-2 text-right font-bold">Requested <span className="text-red-500">*</span></th>
+                    <th className="w-28 py-2 px-2 text-center font-bold">CHO Stock</th>
+                    <th className="w-28 py-2 px-2 text-center font-bold">Center Stock</th>
+                    <th className="w-24 py-2 px-2 text-right font-bold">Requested <span className="text-red-500">*</span></th>
                     <th className="w-8 py-2 px-1 text-center font-bold"></th>
                   </tr>
                 </thead>
@@ -2084,7 +2180,7 @@ function ManualPaperRequestModal({
                         </td>
 
                         {/* CHO Stock */}
-                        <td className="w-24 py-2.5 px-2 text-center align-middle whitespace-nowrap">
+                        <td className="w-28 py-2.5 px-2 text-center align-middle whitespace-nowrap">
                           {selectedMed ? (
                             <span
                               className={`inline-flex items-center justify-center px-2 py-0.5 rounded text-[11px] font-bold ${
@@ -2100,10 +2196,10 @@ function ManualPaperRequestModal({
                           )}
                         </td>
 
-                        {/* Station Stock */}
-                        <td className="w-24 py-2.5 px-2 text-center align-middle whitespace-nowrap">
+                        {/* Center Stock */}
+                        <td className="w-28 py-2.5 px-2 text-center align-middle whitespace-nowrap">
                           {!form.facility_id ? (
-                            <span className="text-neutral-400 text-[10.5px] italic">Select station</span>
+                            <span className="text-neutral-400 text-[10.5px] italic">Select center</span>
                           ) : selectedMed ? (
                             <span
                               className={`inline-flex items-center justify-center px-2 py-0.5 rounded text-[11px] font-bold ${
@@ -2119,21 +2215,8 @@ function ManualPaperRequestModal({
                           )}
                         </td>
 
-                        {/* Consumed Quantity */}
-                        <td className="w-20 py-2.5 px-2 align-middle">
-                          <input
-                            type="number"
-                            min="0"
-                            disabled={!item.medicine_id}
-                            value={item.consumed_quantity ?? ""}
-                            onChange={(event) => onUpdateItem(index, "consumed_quantity", event.target.value)}
-                            placeholder="0"
-                            className="w-full h-8.5 rounded-lg border border-neutral-200 bg-white px-2 text-xs font-bold text-neutral-800 text-right outline-none focus:border-purple-500 focus:ring-2 focus:ring-purple-500/20 transition disabled:bg-neutral-50 disabled:text-neutral-300 placeholder:text-neutral-300"
-                          />
-                        </td>
-
                         {/* Requested Quantity */}
-                        <td className="w-20 py-2.5 px-2 align-middle">
+                        <td className="w-24 py-2.5 px-2 align-middle">
                           <input
                             type="number"
                             min="1"
@@ -2165,7 +2248,7 @@ function ManualPaperRequestModal({
               </table>
             </div>
 
-            {/* Total Requested & Consumed Bar */}
+            {/* Total Requested Bar */}
             <div className="flex flex-wrap items-center justify-between gap-3 border-t border-neutral-100 px-4 py-2.5 bg-neutral-50/50 rounded-b-xl text-xs font-bold text-neutral-700">
               <div className="flex items-center gap-2">
                 <Package className="h-4 w-4 text-emerald-600" />
@@ -2173,13 +2256,6 @@ function ManualPaperRequestModal({
                   Total Requested: <strong className="text-emerald-700 font-black">{totalRequestedUnits.toLocaleString()} units</strong>
                 </span>
               </div>
-              {totalConsumedUnits > 0 && (
-                <div className="flex items-center gap-1.5 text-purple-800">
-                  <span>
-                    Total Consumed: <strong className="font-bold">{totalConsumedUnits.toLocaleString()} units</strong>
-                  </span>
-                </div>
-              )}
             </div>
           </div>
 

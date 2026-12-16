@@ -1,0 +1,464 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 850 1100" width="8.5in" height="11in">
+<style>
+    text { font-family: Arial, Helvetica, sans-serif; }
+    .table-box { fill: #ffffff; stroke: #000000; stroke-width: 1.2; }
+    .table-header { fill: #fcfcfc; stroke: #000000; stroke-width: 1.0; }
+    .table-title { font-size: 11px; font-weight: bold; fill: #000000; text-anchor: middle; }
+    .cell-line { stroke: #000000; stroke-width: 0.8; }
+    .pk-fk { font-size: 9.5px; font-weight: bold; fill: #000000; text-anchor: middle; }
+    .pk-name { font-size: 10px; font-weight: bold; fill: #000000; text-decoration: underline; }
+    .col-name { font-size: 10px; fill: #000000; }
+    .rel-line { fill: none; stroke: #000000; stroke-width: 1.2; stroke-linejoin: round; }
+    .crows-foot { fill: none; stroke: #000000; stroke-width: 1.2; }
+    .card-label { font-size: 8.5px; font-weight: bold; fill: #000000; }
+  </style>
+<rect x="10" y="8" width="830" height="1084" fill="#ffffff" stroke="#999999" stroke-width="0.8" />
+<path d="M 119 210 L 119 245" class="rel-line" />
+<line x1="113" y1="215" x2="125" y2="215" class="crows-foot" />
+<line x1="113" y1="220" x2="125" y2="220" class="crows-foot" />
+<text x="128" y="219" class="card-label">1..1</text>
+<line x1="112" y1="245" x2="119" y2="234" class="crows-foot" />
+<line x1="126" y1="245" x2="119" y2="234" class="crows-foot" />
+<line x1="113" y1="230" x2="125" y2="230" class="crows-foot" />
+<text x="128" y="241" class="card-label">1..*</text>
+<path d="M 119 437 L 119 645" class="rel-line" />
+<line x1="113" y1="442" x2="125" y2="442" class="crows-foot" />
+<line x1="113" y1="447" x2="125" y2="447" class="crows-foot" />
+<text x="128" y="446" class="card-label">1..1</text>
+<line x1="112" y1="645" x2="119" y2="634" class="crows-foot" />
+<line x1="126" y1="645" x2="119" y2="634" class="crows-foot" />
+<line x1="113" y1="630" x2="125" y2="630" class="crows-foot" />
+<text x="128" y="641" class="card-label">1..*</text>
+<path d="M 28 346 L 16 346 L 16 914 L 28 914" class="rel-line" />
+<line x1="23" y1="340" x2="23" y2="352" class="crows-foot" />
+<line x1="18" y1="340" x2="18" y2="352" class="crows-foot" />
+<text x="2" y="338" class="card-label">1..1</text>
+<line x1="28" y1="907" x2="17" y2="914" class="crows-foot" />
+<line x1="28" y1="921" x2="17" y2="914" class="crows-foot" />
+<line x1="13" y1="908" x2="13" y2="920" class="crows-foot" />
+<text x="6" y="906" class="card-label">1..*</text>
+<path d="M 325 159 L 325 195" class="rel-line" />
+<line x1="319" y1="164" x2="331" y2="164" class="crows-foot" />
+<line x1="319" y1="169" x2="331" y2="169" class="crows-foot" />
+<text x="334" y="168" class="card-label">1..1</text>
+<line x1="318" y1="195" x2="325" y2="184" class="crows-foot" />
+<line x1="332" y1="195" x2="325" y2="184" class="crows-foot" />
+<line x1="319" y1="180" x2="331" y2="180" class="crows-foot" />
+<text x="334" y="191" class="card-label">1..*</text>
+<path d="M 325 319 L 325 355" class="rel-line" />
+<line x1="319" y1="324" x2="331" y2="324" class="crows-foot" />
+<line x1="319" y1="329" x2="331" y2="329" class="crows-foot" />
+<text x="334" y="328" class="card-label">1..1</text>
+<line x1="318" y1="355" x2="325" y2="344" class="crows-foot" />
+<line x1="332" y1="355" x2="325" y2="344" class="crows-foot" />
+<line x1="319" y1="340" x2="331" y2="340" class="crows-foot" />
+<text x="334" y="351" class="card-label">1..*</text>
+<path d="M 325 598 L 325 645" class="rel-line" />
+<line x1="319" y1="603" x2="331" y2="603" class="crows-foot" />
+<line x1="319" y1="608" x2="331" y2="608" class="crows-foot" />
+<text x="334" y="607" class="card-label">1..1</text>
+<line x1="318" y1="645" x2="325" y2="634" class="crows-foot" />
+<line x1="332" y1="645" x2="325" y2="634" class="crows-foot" />
+<line x1="319" y1="630" x2="331" y2="630" class="crows-foot" />
+<text x="334" y="641" class="card-label">1..*</text>
+<path d="M 325 905 L 325 945" class="rel-line" />
+<line x1="319" y1="910" x2="331" y2="910" class="crows-foot" />
+<line x1="319" y1="915" x2="331" y2="915" class="crows-foot" />
+<text x="334" y="914" class="card-label">1..1</text>
+<line x1="318" y1="945" x2="325" y2="934" class="crows-foot" />
+<line x1="332" y1="945" x2="325" y2="934" class="crows-foot" />
+<line x1="319" y1="930" x2="331" y2="930" class="crows-foot" />
+<text x="334" y="941" class="card-label">1..*</text>
+<path d="M 210 160 L 221 160 L 221 220 L 232 220" class="rel-line" />
+<line x1="215" y1="154" x2="215" y2="166" class="crows-foot" />
+<line x1="220" y1="154" x2="220" y2="166" class="crows-foot" />
+<text x="213" y="152" class="card-label">1..1</text>
+<line x1="232" y1="213" x2="221" y2="220" class="crows-foot" />
+<line x1="232" y1="227" x2="221" y2="220" class="crows-foot" />
+<line x1="217" y1="214" x2="217" y2="226" class="crows-foot" />
+<text x="210" y="212" class="card-label">1..*</text>
+<path d="M 210 200 L 222 200 L 222 406 L 232 406" class="rel-line" />
+<line x1="215" y1="194" x2="215" y2="206" class="crows-foot" />
+<line x1="220" y1="194" x2="220" y2="206" class="crows-foot" />
+<text x="213" y="192" class="card-label">1..1</text>
+<line x1="232" y1="399" x2="221" y2="406" class="crows-foot" />
+<line x1="232" y1="413" x2="221" y2="406" class="crows-foot" />
+<line x1="217" y1="400" x2="217" y2="412" class="crows-foot" />
+<text x="210" y="398" class="card-label">1..*</text>
+<path d="M 535 193 L 535 235" class="rel-line" />
+<line x1="529" y1="198" x2="541" y2="198" class="crows-foot" />
+<line x1="529" y1="203" x2="541" y2="203" class="crows-foot" />
+<text x="544" y="202" class="card-label">1..1</text>
+<line x1="528" y1="235" x2="535" y2="224" class="crows-foot" />
+<line x1="542" y1="235" x2="535" y2="224" class="crows-foot" />
+<line x1="529" y1="220" x2="541" y2="220" class="crows-foot" />
+<text x="544" y="231" class="card-label">1..*</text>
+<path d="M 535 342 L 535 380" class="rel-line" />
+<line x1="529" y1="347" x2="541" y2="347" class="crows-foot" />
+<line x1="529" y1="352" x2="541" y2="352" class="crows-foot" />
+<text x="544" y="351" class="card-label">1..1</text>
+<line x1="528" y1="380" x2="535" y2="369" class="crows-foot" />
+<line x1="542" y1="380" x2="535" y2="369" class="crows-foot" />
+<line x1="529" y1="365" x2="541" y2="365" class="crows-foot" />
+<text x="544" y="376" class="card-label">1..*</text>
+<path d="M 418 100 L 428 100 L 428 291 L 440 291" class="rel-line" />
+<line x1="423" y1="94" x2="423" y2="106" class="crows-foot" />
+<line x1="428" y1="94" x2="428" y2="106" class="crows-foot" />
+<text x="421" y="92" class="card-label">1..1</text>
+<line x1="440" y1="284" x2="429" y2="291" class="crows-foot" />
+<line x1="440" y1="298" x2="429" y2="291" class="crows-foot" />
+<line x1="425" y1="285" x2="425" y2="297" class="crows-foot" />
+<text x="418" y="283" class="card-label">1..*</text>
+<path d="M 418 430 L 440 430" class="rel-line" />
+<line x1="423" y1="424" x2="423" y2="436" class="crows-foot" />
+<line x1="428" y1="424" x2="428" y2="436" class="crows-foot" />
+<text x="421" y="422" class="card-label">1..1</text>
+<line x1="440" y1="423" x2="429" y2="430" class="crows-foot" />
+<line x1="440" y1="437" x2="429" y2="430" class="crows-foot" />
+<line x1="425" y1="424" x2="425" y2="436" class="crows-foot" />
+<text x="418" y="422" class="card-label">1..*</text>
+<path d="M 535 724 L 535 765" class="rel-line" />
+<line x1="529" y1="729" x2="541" y2="729" class="crows-foot" />
+<line x1="529" y1="734" x2="541" y2="734" class="crows-foot" />
+<text x="544" y="733" class="card-label">1..1</text>
+<line x1="528" y1="765" x2="535" y2="754" class="crows-foot" />
+<line x1="542" y1="765" x2="535" y2="754" class="crows-foot" />
+<line x1="529" y1="750" x2="541" y2="750" class="crows-foot" />
+<text x="544" y="761" class="card-label">1..*</text>
+<path d="M 210 53 L 220 53 L 220 20 L 430 20 L 430 639 L 440 639" class="rel-line" />
+<line x1="215" y1="47" x2="215" y2="59" class="crows-foot" />
+<line x1="220" y1="47" x2="220" y2="59" class="crows-foot" />
+<text x="213" y="45" class="card-label">1..1</text>
+<line x1="440" y1="632" x2="429" y2="639" class="crows-foot" />
+<line x1="440" y1="646" x2="429" y2="639" class="crows-foot" />
+<line x1="425" y1="633" x2="425" y2="645" class="crows-foot" />
+<text x="418" y="631" class="card-label">1..*</text>
+<path d="M 137 35 L 137 15 L 738 15 L 738 35" class="rel-line" />
+<line x1="131" y1="30" x2="143" y2="30" class="crows-foot" />
+<line x1="131" y1="25" x2="143" y2="25" class="crows-foot" />
+<text x="146" y="29" class="card-label">1..1</text>
+<line x1="731" y1="35" x2="738" y2="24" class="crows-foot" />
+<line x1="745" y1="35" x2="738" y2="24" class="crows-foot" />
+<line x1="732" y1="20" x2="744" y2="20" class="crows-foot" />
+<text x="747" y="31" class="card-label">1..*</text>
+<path d="M 738 210 L 738 255" class="rel-line" />
+<line x1="732" y1="215" x2="744" y2="215" class="crows-foot" />
+<line x1="732" y1="220" x2="744" y2="220" class="crows-foot" />
+<text x="747" y="219" class="card-label">1..1</text>
+<line x1="731" y1="255" x2="738" y2="244" class="crows-foot" />
+<line x1="745" y1="255" x2="738" y2="244" class="crows-foot" />
+<line x1="732" y1="240" x2="744" y2="240" class="crows-foot" />
+<text x="747" y="251" class="card-label">1..*</text>
+<path d="M 738 447 L 738 495" class="rel-line" />
+<line x1="732" y1="452" x2="744" y2="452" class="crows-foot" />
+<line x1="732" y1="457" x2="744" y2="457" class="crows-foot" />
+<text x="747" y="456" class="card-label">1..1</text>
+<line x1="731" y1="495" x2="738" y2="484" class="crows-foot" />
+<line x1="745" y1="495" x2="738" y2="484" class="crows-foot" />
+<line x1="732" y1="480" x2="744" y2="480" class="crows-foot" />
+<text x="747" y="491" class="card-label">1..*</text>
+<path d="M 418 534 L 636 534 L 636 336 L 652 336" class="rel-line" />
+<line x1="423" y1="528" x2="423" y2="540" class="crows-foot" />
+<line x1="428" y1="528" x2="428" y2="540" class="crows-foot" />
+<text x="421" y="526" class="card-label">1..1</text>
+<line x1="652" y1="329" x2="641" y2="336" class="crows-foot" />
+<line x1="652" y1="343" x2="641" y2="336" class="crows-foot" />
+<line x1="637" y1="330" x2="637" y2="342" class="crows-foot" />
+<text x="630" y="328" class="card-label">1..*</text>
+<g id="table_facilities">
+<rect x="28" y="35" width="182" height="175" class="table-box" />
+<rect x="28" y="35" width="182" height="26" class="table-header" />
+<text x="119" y="52" class="table-title">Facilities</text>
+<line x1="28" y1="85" x2="210" y2="85" class="cell-line" />
+<line x1="60" y1="61" x2="60" y2="210" class="cell-line" />
+<text x="44" y="77" class="pk-fk">PK</text>
+<text x="66" y="77" class="pk-name">id</text>
+<text x="66" y="99" class="col-name">facility_name</text>
+<text x="66" y="116" class="col-name">facility_code</text>
+<text x="66" y="133" class="col-name">facility_type</text>
+<text x="66" y="150" class="col-name">address</text>
+<text x="66" y="167" class="col-name">status</text>
+<text x="66" y="184" class="col-name">latitude</text>
+<text x="66" y="201" class="col-name">longitude</text>
+</g>
+<g id="table_profiles">
+<rect x="28" y="245" width="182" height="192" class="table-box" />
+<rect x="28" y="245" width="182" height="26" class="table-header" />
+<text x="119" y="262" class="table-title">Profiles</text>
+<line x1="28" y1="295" x2="210" y2="295" class="cell-line" />
+<line x1="60" y1="271" x2="60" y2="437" class="cell-line" />
+<text x="44" y="287" class="pk-fk">PK</text>
+<text x="66" y="287" class="pk-name">id</text>
+<text x="44" y="309" class="pk-fk">FK</text>
+<text x="44" y="326" class="pk-fk">FK</text>
+<text x="66" y="309" class="col-name">facility_id</text>
+<text x="66" y="326" class="col-name">approved_by</text>
+<text x="66" y="343" class="col-name">first_name</text>
+<text x="66" y="360" class="col-name">last_name</text>
+<text x="66" y="377" class="col-name">email</text>
+<text x="66" y="394" class="col-name">role</text>
+<text x="66" y="411" class="col-name">status</text>
+<text x="66" y="428" class="col-name">created_at</text>
+</g>
+<g id="table_activity_logs">
+<rect x="28" y="645" width="182" height="141" class="table-box" />
+<rect x="28" y="645" width="182" height="26" class="table-header" />
+<text x="119" y="662" class="table-title">Activity Logs</text>
+<line x1="28" y1="695" x2="210" y2="695" class="cell-line" />
+<line x1="60" y1="671" x2="60" y2="786" class="cell-line" />
+<text x="44" y="687" class="pk-fk">PK</text>
+<text x="66" y="687" class="pk-name">id</text>
+<text x="44" y="709" class="pk-fk">FK</text>
+<text x="66" y="709" class="col-name">user_id</text>
+<text x="66" y="726" class="col-name">action</text>
+<text x="66" y="743" class="col-name">module</text>
+<text x="66" y="760" class="col-name">details</text>
+<text x="66" y="777" class="col-name">created_at</text>
+</g>
+<g id="table_notifications">
+<rect x="28" y="840" width="182" height="141" class="table-box" />
+<rect x="28" y="840" width="182" height="26" class="table-header" />
+<text x="119" y="857" class="table-title">Notifications</text>
+<line x1="28" y1="890" x2="210" y2="890" class="cell-line" />
+<line x1="60" y1="866" x2="60" y2="981" class="cell-line" />
+<text x="44" y="882" class="pk-fk">PK</text>
+<text x="66" y="882" class="pk-name">id</text>
+<text x="44" y="904" class="pk-fk">FK</text>
+<text x="66" y="904" class="col-name">user_id</text>
+<text x="66" y="921" class="col-name">title</text>
+<text x="66" y="938" class="col-name">message</text>
+<text x="66" y="955" class="col-name">is_read</text>
+<text x="66" y="972" class="col-name">created_at</text>
+</g>
+<g id="table_medicines">
+<rect x="232" y="35" width="186" height="124" class="table-box" />
+<rect x="232" y="35" width="186" height="26" class="table-header" />
+<text x="325" y="52" class="table-title">Medicines</text>
+<line x1="232" y1="85" x2="418" y2="85" class="cell-line" />
+<line x1="264" y1="61" x2="264" y2="159" class="cell-line" />
+<text x="248" y="77" class="pk-fk">PK</text>
+<text x="270" y="77" class="pk-name">id</text>
+<text x="270" y="99" class="col-name">generic_name</text>
+<text x="270" y="116" class="col-name">unit_of_measure</text>
+<text x="270" y="133" class="col-name">dosage</text>
+<text x="270" y="150" class="col-name">categories</text>
+</g>
+<g id="table_facility_thresholds">
+<rect x="232" y="195" width="186" height="124" class="table-box" />
+<rect x="232" y="195" width="186" height="26" class="table-header" />
+<text x="325" y="212" class="table-title">Facility Thresholds</text>
+<line x1="232" y1="245" x2="418" y2="245" class="cell-line" />
+<line x1="264" y1="221" x2="264" y2="319" class="cell-line" />
+<text x="248" y="237" class="pk-fk">PK</text>
+<text x="270" y="237" class="pk-name">id</text>
+<text x="248" y="259" class="pk-fk">FK</text>
+<text x="248" y="276" class="pk-fk">FK</text>
+<text x="270" y="259" class="col-name">facility_id</text>
+<text x="270" y="276" class="col-name">medicine_id</text>
+<text x="270" y="293" class="col-name">threshold</text>
+<text x="270" y="310" class="col-name">is_custom</text>
+</g>
+<g id="table_inventory">
+<rect x="232" y="355" width="186" height="243" class="table-box" />
+<rect x="232" y="355" width="186" height="26" class="table-header" />
+<text x="325" y="372" class="table-title">Inventory</text>
+<line x1="232" y1="405" x2="418" y2="405" class="cell-line" />
+<line x1="264" y1="381" x2="264" y2="598" class="cell-line" />
+<text x="248" y="397" class="pk-fk">PK</text>
+<text x="270" y="397" class="pk-name">id</text>
+<text x="248" y="419" class="pk-fk">FK</text>
+<text x="248" y="436" class="pk-fk">FK</text>
+<text x="270" y="419" class="col-name">facility_id</text>
+<text x="270" y="436" class="col-name">medicine_id</text>
+<text x="270" y="453" class="col-name">batch_number</text>
+<text x="270" y="470" class="col-name">brand_name</text>
+<text x="270" y="487" class="col-name">po_number</text>
+<text x="270" y="504" class="col-name">unit_cost</text>
+<text x="270" y="521" class="col-name">quantity</text>
+<text x="270" y="538" class="col-name">threshold</text>
+<text x="270" y="555" class="col-name">date_received</text>
+<text x="270" y="572" class="col-name">expiration_date</text>
+<text x="270" y="589" class="col-name">status</text>
+</g>
+<g id="table_stock_returns">
+<rect x="232" y="645" width="186" height="260" class="table-box" />
+<rect x="232" y="645" width="186" height="26" class="table-header" />
+<text x="325" y="662" class="table-title">Stock Returns</text>
+<line x1="232" y1="695" x2="418" y2="695" class="cell-line" />
+<line x1="264" y1="671" x2="264" y2="905" class="cell-line" />
+<text x="248" y="687" class="pk-fk">PK</text>
+<text x="270" y="687" class="pk-name">id</text>
+<text x="248" y="709" class="pk-fk">FK</text>
+<text x="248" y="726" class="pk-fk">FK</text>
+<text x="248" y="743" class="pk-fk">FK</text>
+<text x="248" y="760" class="pk-fk">FK</text>
+<text x="270" y="709" class="col-name">medicine_id</text>
+<text x="270" y="726" class="col-name">facility_id</text>
+<text x="270" y="743" class="col-name">submitted_by_id</text>
+<text x="270" y="760" class="col-name">verified_by_id</text>
+<text x="270" y="777" class="col-name">lot_no</text>
+<text x="270" y="794" class="col-name">medicine_name</text>
+<text x="270" y="811" class="col-name">brand_name</text>
+<text x="270" y="828" class="col-name">quantity</text>
+<text x="270" y="845" class="col-name">unit_cost</text>
+<text x="270" y="862" class="col-name">expiration_date</text>
+<text x="270" y="879" class="col-name">reason</text>
+<text x="270" y="896" class="col-name">status</text>
+</g>
+<g id="table_forecasting">
+<rect x="232" y="945" width="186" height="141" class="table-box" />
+<rect x="232" y="945" width="186" height="26" class="table-header" />
+<text x="325" y="962" class="table-title">Forecasting</text>
+<line x1="232" y1="995" x2="418" y2="995" class="cell-line" />
+<line x1="264" y1="971" x2="264" y2="1086" class="cell-line" />
+<text x="248" y="987" class="pk-fk">PK</text>
+<text x="270" y="987" class="pk-name">id</text>
+<text x="248" y="1009" class="pk-fk">FK</text>
+<text x="248" y="1026" class="pk-fk">FK</text>
+<text x="270" y="1009" class="col-name">medicine_id</text>
+<text x="270" y="1026" class="col-name">facility_id</text>
+<text x="270" y="1043" class="col-name">forecast_month</text>
+<text x="270" y="1060" class="col-name">predicted_quantity</text>
+<text x="270" y="1077" class="col-name">generated_at</text>
+</g>
+<g id="table_medicine_requests">
+<rect x="440" y="35" width="190" height="158" class="table-box" />
+<rect x="440" y="35" width="190" height="26" class="table-header" />
+<text x="535" y="52" class="table-title">Medicine Requests</text>
+<line x1="440" y1="85" x2="630" y2="85" class="cell-line" />
+<line x1="472" y1="61" x2="472" y2="193" class="cell-line" />
+<text x="456" y="77" class="pk-fk">PK</text>
+<text x="478" y="77" class="pk-name">id</text>
+<text x="456" y="99" class="pk-fk">FK</text>
+<text x="456" y="116" class="pk-fk">FK</text>
+<text x="456" y="133" class="pk-fk">FK</text>
+<text x="478" y="99" class="col-name">requested_by</text>
+<text x="478" y="116" class="col-name">facility_id</text>
+<text x="478" y="133" class="col-name">approved_by</text>
+<text x="478" y="150" class="col-name">request_date</text>
+<text x="478" y="167" class="col-name">status</text>
+<text x="478" y="184" class="col-name">request_source</text>
+</g>
+<g id="table_medicine_request_items">
+<rect x="440" y="235" width="190" height="107" class="table-box" />
+<rect x="440" y="235" width="190" height="26" class="table-header" />
+<text x="535" y="252" class="table-title">Medicine Request Items</text>
+<line x1="440" y1="285" x2="630" y2="285" class="cell-line" />
+<line x1="472" y1="261" x2="472" y2="342" class="cell-line" />
+<text x="456" y="277" class="pk-fk">PK</text>
+<text x="478" y="277" class="pk-name">id</text>
+<text x="456" y="299" class="pk-fk">FK</text>
+<text x="456" y="316" class="pk-fk">FK</text>
+<text x="478" y="299" class="col-name">request_id</text>
+<text x="478" y="316" class="col-name">medicine_id</text>
+<text x="478" y="333" class="col-name">quantity</text>
+</g>
+<g id="table_request_fulfillments">
+<rect x="440" y="380" width="190" height="175" class="table-box" />
+<rect x="440" y="380" width="190" height="26" class="table-header" />
+<text x="535" y="397" class="table-title">Request Fulfillments</text>
+<line x1="440" y1="430" x2="630" y2="430" class="cell-line" />
+<line x1="472" y1="406" x2="472" y2="555" class="cell-line" />
+<text x="456" y="422" class="pk-fk">PK</text>
+<text x="478" y="422" class="pk-name">id</text>
+<text x="456" y="444" class="pk-fk">FK</text>
+<text x="456" y="461" class="pk-fk">FK</text>
+<text x="456" y="478" class="pk-fk">FK</text>
+<text x="456" y="495" class="pk-fk">FK</text>
+<text x="456" y="512" class="pk-fk">FK</text>
+<text x="478" y="444" class="col-name">request_id</text>
+<text x="478" y="461" class="col-name">request_item_id</text>
+<text x="478" y="478" class="col-name">source_inventory_id</text>
+<text x="478" y="495" class="col-name">destination_inventory_id</text>
+<text x="478" y="512" class="col-name">fulfilled_by</text>
+<text x="478" y="529" class="col-name">quantity</text>
+<text x="478" y="546" class="col-name">fulfilled_at</text>
+</g>
+<g id="table_other_programs">
+<rect x="440" y="600" width="190" height="124" class="table-box" />
+<rect x="440" y="600" width="190" height="26" class="table-header" />
+<text x="535" y="617" class="table-title">Other Programs</text>
+<line x1="440" y1="650" x2="630" y2="650" class="cell-line" />
+<line x1="472" y1="626" x2="472" y2="724" class="cell-line" />
+<text x="456" y="642" class="pk-fk">PK</text>
+<text x="478" y="642" class="pk-name">id</text>
+<text x="456" y="664" class="pk-fk">FK</text>
+<text x="478" y="664" class="col-name">facility_id</text>
+<text x="478" y="681" class="col-name">program_name</text>
+<text x="478" y="698" class="col-name">program_date</text>
+<text x="478" y="715" class="col-name">status</text>
+</g>
+<g id="table_program_medicines">
+<rect x="440" y="765" width="190" height="107" class="table-box" />
+<rect x="440" y="765" width="190" height="26" class="table-header" />
+<text x="535" y="782" class="table-title">Program Medicines</text>
+<line x1="440" y1="815" x2="630" y2="815" class="cell-line" />
+<line x1="472" y1="791" x2="472" y2="872" class="cell-line" />
+<text x="456" y="807" class="pk-fk">PK</text>
+<text x="478" y="807" class="pk-name">id</text>
+<text x="456" y="829" class="pk-fk">FK</text>
+<text x="456" y="846" class="pk-fk">FK</text>
+<text x="478" y="829" class="col-name">program_id</text>
+<text x="478" y="846" class="col-name">medicine_id</text>
+<text x="478" y="863" class="col-name">quantity_used</text>
+</g>
+<g id="table_patients">
+<rect x="652" y="35" width="172" height="175" class="table-box" />
+<rect x="652" y="35" width="172" height="26" class="table-header" />
+<text x="738" y="52" class="table-title">Patients</text>
+<line x1="652" y1="85" x2="824" y2="85" class="cell-line" />
+<line x1="684" y1="61" x2="684" y2="210" class="cell-line" />
+<text x="668" y="77" class="pk-fk">PK</text>
+<text x="690" y="77" class="pk-name">id</text>
+<text x="668" y="99" class="pk-fk">FK</text>
+<text x="690" y="99" class="col-name">facility_id</text>
+<text x="690" y="116" class="col-name">patient_code</text>
+<text x="690" y="133" class="col-name">first_name</text>
+<text x="690" y="150" class="col-name">last_name</text>
+<text x="690" y="167" class="col-name">gender</text>
+<text x="690" y="184" class="col-name">date_of_birth</text>
+<text x="690" y="201" class="col-name">address</text>
+</g>
+<g id="table_medicine_dispensing">
+<rect x="652" y="255" width="172" height="192" class="table-box" />
+<rect x="652" y="255" width="172" height="26" class="table-header" />
+<text x="738" y="272" class="table-title">Medicine Dispensing</text>
+<line x1="652" y1="305" x2="824" y2="305" class="cell-line" />
+<line x1="684" y1="281" x2="684" y2="447" class="cell-line" />
+<text x="668" y="297" class="pk-fk">PK</text>
+<text x="690" y="297" class="pk-name">id</text>
+<text x="668" y="319" class="pk-fk">FK</text>
+<text x="668" y="336" class="pk-fk">FK</text>
+<text x="668" y="353" class="pk-fk">FK</text>
+<text x="668" y="370" class="pk-fk">FK</text>
+<text x="668" y="387" class="pk-fk">FK</text>
+<text x="690" y="319" class="col-name">patient_id</text>
+<text x="690" y="336" class="col-name">facility_id</text>
+<text x="690" y="353" class="col-name">medicine_id</text>
+<text x="690" y="370" class="col-name">inventory_id</text>
+<text x="690" y="387" class="col-name">dispensed_by</text>
+<text x="690" y="404" class="col-name">quantity</text>
+<text x="690" y="421" class="col-name">needed_quantity</text>
+<text x="690" y="438" class="col-name">dispense_date</text>
+</g>
+<g id="table_patient_medicine_records">
+<rect x="652" y="495" width="172" height="158" class="table-box" />
+<rect x="652" y="495" width="172" height="26" class="table-header" />
+<text x="738" y="512" class="table-title">Patient Medicine Records</text>
+<line x1="652" y1="545" x2="824" y2="545" class="cell-line" />
+<line x1="684" y1="521" x2="684" y2="653" class="cell-line" />
+<text x="668" y="537" class="pk-fk">PK</text>
+<text x="690" y="537" class="pk-name">id</text>
+<text x="668" y="559" class="pk-fk">FK</text>
+<text x="668" y="576" class="pk-fk">FK</text>
+<text x="668" y="593" class="pk-fk">FK</text>
+<text x="668" y="610" class="pk-fk">FK</text>
+<text x="690" y="559" class="col-name">patient_id</text>
+<text x="690" y="576" class="col-name">medicine_dispensing_id</text>
+<text x="690" y="593" class="col-name">medicine_id</text>
+<text x="690" y="610" class="col-name">dispensed_by</text>
+<text x="690" y="627" class="col-name">medicine_quantity</text>
+<text x="690" y="644" class="col-name">date_stamp</text>
+</g>
+</svg>

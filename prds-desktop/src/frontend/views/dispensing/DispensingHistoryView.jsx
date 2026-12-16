@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import {
   Calendar,
   CheckCircle2,
@@ -25,8 +25,8 @@ import {
   sortTransactions,
 } from "@shared/utils/dispensingUtils";
 import { formatPatientName } from "@shared/utils/patientUtils";
-import { downloadExportFile } from "@frontend/services/downloadManager";
 import { exportMonthlyDispensingExcel } from "@shared/utils/dispensingExportUtils";
+import { PatientCategoryBadge } from "../patients/patientComponents";
 import DispensingTransactionModal from "./DispensingTransactionModal";
 
 export default function DispensingHistoryView({
@@ -40,15 +40,16 @@ export default function DispensingHistoryView({
   const [error, setError] = useState("");
   const [searchKeyword, setSearchKeyword] = useState("");
   const [statusFilter, setStatusFilter] = useState("ALL");
+  const [categoryFilter, setCategoryFilter] = useState("ALL");
   const [dateFilter, setDateFilter] = useState("ALL"); // ALL | TODAY | THIS_WEEK | THIS_MONTH
   const [customStartDate, setCustomStartDate] = useState("");
   const [customEndDate, setCustomEndDate] = useState("");
   const [selectedFacilityId, setSelectedFacilityId] = useState(isCho ? "ALL" : facilityId || "ALL");
   const [selectedTransaction, setSelectedTransaction] = useState(null);
-  const [sortOrder, setSortOrder] = useState("newest"); // newest | oldest
+  const sortOrder = "newest"; // newest | oldest
 
   // Load Dispensing History
-  const loadHistory = async () => {
+  const loadHistory = useCallback(async () => {
     setIsLoading(true);
     setError("");
     try {
@@ -61,11 +62,14 @@ export default function DispensingHistoryView({
     } finally {
       setIsLoading(false);
     }
-  };
+  }, [facilityId, isCho, selectedFacilityId]);
 
   useEffect(() => {
-    loadHistory();
-  }, [facilityId, selectedFacilityId]);
+    const timer = setTimeout(() => {
+      loadHistory();
+    }, 0);
+    return () => clearTimeout(timer);
+  }, [loadHistory]);
 
   // Group raw rows into transaction objects
   const allTransactions = useMemo(() => {
@@ -113,8 +117,15 @@ export default function DispensingHistoryView({
     const startOfMonthStr = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-01`;
 
     return allTransactions.filter((tx) => {
-      // 1. Status and Keyword filter
-      if (!matchesHistoryFilters({ keyword: searchKeyword, status: statusFilter, transaction: tx })) {
+      // 1. Status, Category, and Keyword filter
+      if (
+        !matchesHistoryFilters({
+          category: categoryFilter,
+          keyword: searchKeyword,
+          status: statusFilter,
+          transaction: tx,
+        })
+      ) {
         return false;
       }
 
@@ -136,7 +147,7 @@ export default function DispensingHistoryView({
 
       return true;
     });
-  }, [allTransactions, searchKeyword, statusFilter, dateFilter, customStartDate, customEndDate]);
+  }, [allTransactions, searchKeyword, statusFilter, categoryFilter, dateFilter, customStartDate, customEndDate]);
 
   // Pagination with 10 rows per page
   const {
@@ -190,6 +201,7 @@ export default function DispensingHistoryView({
   const clearFilters = () => {
     setSearchKeyword("");
     setStatusFilter("ALL");
+    setCategoryFilter("ALL");
     setDateFilter("ALL");
     setCustomStartDate("");
     setCustomEndDate("");
@@ -266,7 +278,7 @@ export default function DispensingHistoryView({
                   setSearchKeyword(e.target.value);
                   setCurrentPage(1);
                 }}
-                placeholder="Search patient code, name, dispensing ID (TX-...), medicine..."
+                placeholder="Search patient code, name, dispensing ID (TXN-...), medicine..."
                 className="w-full h-10 rounded-xl border border-[#CFDDE0] bg-white pl-9.5 pr-8 text-xs font-medium text-[#1B2B30] outline-none placeholder:text-[#5B7077]/70 focus:border-[#34769B] focus:ring-2 focus:ring-[#34769B]/15 transition"
               />
               {searchKeyword && (
@@ -341,27 +353,48 @@ export default function DispensingHistoryView({
               })}
             </div>
 
-            {/* Date Filter Dropdown */}
-            <div className="flex items-center gap-1 ml-auto">
-              <Calendar className="h-3.5 w-3.5 text-[#5B7077]" />
+            {/* Dropdown Filters (Category, Date, Facility) */}
+            <div className="flex items-center gap-1.5 ml-auto flex-wrap">
+              {/* Category Filter Dropdown */}
               <select
-                value={dateFilter}
+                value={categoryFilter}
                 onChange={(e) => {
-                  setDateFilter(e.target.value);
+                  setCategoryFilter(e.target.value);
                   setCurrentPage(1);
                 }}
                 className="h-8 rounded-lg border border-[#CFDDE0] bg-white px-2 text-xs font-bold text-[#1B2B30] outline-none focus:border-[#34769B] cursor-pointer"
+                aria-label="Filter by patient category"
               >
-                <option value="ALL">All Time</option>
-                <option value="TODAY">Today</option>
-                <option value="THIS_WEEK">Past 7 Days</option>
-                <option value="THIS_MONTH">This Month</option>
-                <option value="CUSTOM">Custom Range</option>
+                <option value="ALL">Patient Category</option>
+                <option value="REGULAR">None / Regular</option>
+                <option value="PWD">PWD</option>
+                <option value="PREGNANT">Pregnant</option>
+                <option value="SENIOR_CITIZEN">Senior Citizen</option>
+                <option value="OTHER">Other</option>
               </select>
+
+              {/* Date Filter Dropdown */}
+              <div className="flex items-center gap-1">
+                <Calendar className="h-3.5 w-3.5 text-[#5B7077]" />
+                <select
+                  value={dateFilter}
+                  onChange={(e) => {
+                    setDateFilter(e.target.value);
+                    setCurrentPage(1);
+                  }}
+                  className="h-8 rounded-lg border border-[#CFDDE0] bg-white px-2 text-xs font-bold text-[#1B2B30] outline-none focus:border-[#34769B] cursor-pointer"
+                >
+                  <option value="ALL">All Time</option>
+                  <option value="TODAY">Today</option>
+                  <option value="THIS_WEEK">Past 7 Days</option>
+                  <option value="THIS_MONTH">This Month</option>
+                  <option value="CUSTOM">Custom Range</option>
+                </select>
+              </div>
 
               {/* Facility Filter (if CHO has facilities) */}
               {isCho && facilities.length > 0 && (
-                <div className="flex items-center gap-1 ml-2">
+                <div className="flex items-center gap-1">
                   <Building2 className="h-3.5 w-3.5 text-[#5B7077]" />
                   <select
                     value={selectedFacilityId}
@@ -434,12 +467,12 @@ export default function DispensingHistoryView({
                 No dispensing transactions found
               </h3>
               <p className="mt-1 text-xs text-[#5B7077]">
-                {searchKeyword || statusFilter !== "ALL" || dateFilter !== "ALL"
+                {searchKeyword || statusFilter !== "ALL" || dateFilter !== "ALL" || categoryFilter !== "ALL"
                   ? "Try adjusting your search terms or filters."
                   : "No medicines have been dispensed from this facility yet."}
               </p>
             </div>
-            {(searchKeyword || statusFilter !== "ALL" || dateFilter !== "ALL") && (
+            {(searchKeyword || statusFilter !== "ALL" || dateFilter !== "ALL" || categoryFilter !== "ALL") && (
               <button
                 type="button"
                 onClick={clearFilters}
@@ -497,7 +530,13 @@ export default function DispensingHistoryView({
                             {patient?.last_name?.[0] || "T"}
                           </div>
                           <div>
-                            <p className="font-black text-[#1B2B30]">{patientName}</p>
+                            <div className="flex items-center gap-1.5 flex-wrap">
+                              <p className="font-black text-[#1B2B30]">{patientName}</p>
+                              <PatientCategoryBadge
+                                category={patient?.patient_category}
+                                otherText={patient?.patient_category_other}
+                              />
+                            </div>
                             <p className="text-[11px] font-semibold text-[#5B7077]">
                               {patientSubtitle || "—"}
                             </p>
