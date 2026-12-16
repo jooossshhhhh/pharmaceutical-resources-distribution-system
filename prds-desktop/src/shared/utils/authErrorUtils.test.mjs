@@ -93,3 +93,14 @@ test("maps weak_password or complexity error accurately", () => {
   );
 });
 
+test("maps rate limit and SMTP send errors with clear password reset guidance", () => {
+  assert.equal(
+    getAuthErrorMessage({ status: 429, message: "For security purposes, you can only request this after 60 seconds." }),
+    "Too many requests. Please wait 2 minutes before requesting another reset link."
+  );
+  assert.equal(
+    getAuthErrorMessage({ status: 500, message: "Error sending recovery email" }),
+    "Unable to send the password reset email right now. Please try again later or contact your administrator."
+  );
+});
+

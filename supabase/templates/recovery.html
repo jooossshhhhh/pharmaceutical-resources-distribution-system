@@ -1,0 +1,84 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Reset Your PRDS Password</title>
+  <style>
+    body, table, td, a { -webkit-text-size-adjust: 100%; -ms-text-size-adjust: 100%; }
+    table, td { mso-table-lspace: 0pt; mso-table-rspace: 0pt; }
+    img { -ms-interpolation-mode: bicubic; border: 0; outline: none; text-decoration: none; }
+    body { height: 100% !important; margin: 0 !important; padding: 0 !important; width: 100% !important; background-color: #f4f6fb; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; }
+  </style>
+</head>
+<body style="margin: 0; padding: 0; background-color: #f4f6fb; -webkit-font-smoothing: antialiased;">
+  <table role="presentation" width="100%" border="0" cellspacing="0" cellpadding="0" style="background-color: #f4f6fb; padding: 36px 16px;">
+    <tr>
+      <td align="center">
+        <table role="presentation" width="100%" border="0" cellspacing="0" cellpadding="0" style="max-width: 560px; background-color: #ffffff; border-radius: 16px; overflow: hidden; box-shadow: 0 4px 24px rgba(13, 17, 23, 0.08); border: 1px solid #e2e8f0;">
+          <tr>
+            <td style="background: linear-gradient(135deg, #1d3f8c 0%, #254fa8 55%, #0e1f47 100%); padding: 34px 28px; text-align: center;">
+              <div style="display: inline-block; background-color: #ffffff; padding: 6px 14px; border-radius: 24px; margin-bottom: 12px;">
+                <span style="color: #1d3f8c; font-size: 11px; font-weight: 800; letter-spacing: 1.5px; text-transform: uppercase;">City Health Office &bull; City of Naga</span>
+              </div>
+              <h1 style="color: #ffffff; font-size: 22px; font-weight: 800; margin: 0; letter-spacing: -0.5px; line-height: 1.3;">
+                Pharmaceutical Resources<br>
+                <span style="color: #dc8939;">Distribution System (PRDS)</span>
+              </h1>
+            </td>
+          </tr>
+          <tr>
+            <td style="height: 4px; background: linear-gradient(90deg, #dc8939 0%, #008f68 100%); font-size: 0; line-height: 0;">&nbsp;</td>
+          </tr>
+          <tr>
+            <td style="padding: 36px 32px 28px 32px; color: #1e293b;">
+              <h2 style="color: #0f172a; font-size: 19px; font-weight: 800; margin: 0 0 12px 0;">
+                Reset Your Password
+              </h2>
+              <p style="color: #475569; font-size: 14px; line-height: 1.6; margin: 0 0 24px 0;">
+                Hello,<br><br>
+                We received a request to reset the password for your PRDS account associated with <strong>{{ .Email }}</strong>. Click the button below to choose a new password:
+              </p>
+              <table role="presentation" width="100%" border="0" cellspacing="0" cellpadding="0" style="margin: 0 0 24px 0;">
+                <tr>
+                  <td align="center">
+                    <a href="{{ .SiteURL }}/reset-password?token_hash={{ .TokenHash }}&type=recovery" target="_blank" style="display: inline-block; background: linear-gradient(135deg, #1F4E5A 0%, #286575 100%); color: #ffffff; font-size: 14px; font-weight: 800; text-decoration: none; padding: 14px 34px; border-radius: 12px; letter-spacing: 0.3px;">
+                      Reset Password
+                    </a>
+                  </td>
+                </tr>
+              </table>
+              <table role="presentation" width="100%" border="0" cellspacing="0" cellpadding="0" style="background-color: #fef3c7; border-left: 4px solid #f59e0b; border-radius: 6px; margin: 0 0 20px 0;">
+                <tr>
+                  <td style="padding: 12px 16px;">
+                    <p style="color: #92400e; font-size: 12px; line-height: 1.5; margin: 0; font-weight: 500;">
+                      <strong>Expires in 2 Minutes:</strong> For your account security, this reset link is only valid for <strong>2 minutes</strong>. If it expires, open the <strong>PRDS Naga Desktop</strong> application and request a new link from the Forgot Password screen.
+                    </p>
+                  </td>
+                </tr>
+              </table>
+              <p style="color: #94a3b8; font-size: 12px; line-height: 1.5; margin: 0;">
+                If you did not request a password reset, you can safely ignore this email. Your password will remain unchanged.
+              </p>
+            </td>
+          </tr>
+          <tr>
+            <td style="background-color: #f8fafc; border-top: 1px solid #e2e8f0; padding: 24px 32px; text-align: center;">
+              <p style="color: #64748b; font-size: 12px; font-weight: 700; margin: 0 0 4px 0;">
+                City Health Office &bull; City of Naga, Cebu
+              </p>
+              <p style="color: #94a3b8; font-size: 11px; margin: 0 0 8px 0;">
+                Naga Atong Garbo &bull; Pharmaceutical Resources Distribution System
+              </p>
+              <p style="color: #cbd5e1; font-size: 10px; margin: 0;">
+                &copy; 2026 PRDS Naga. Automated security notification.
+              </p>
+            </td>
+          </tr>
+        </table>
+      </td>
+    </tr>
+  </table>
+</body>
+</html>
+

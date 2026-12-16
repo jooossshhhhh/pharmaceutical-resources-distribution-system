@@ -112,11 +112,11 @@ export const getAuthErrorMessage = (error) => {
   }
 
   if (msgLower.includes("rate limit") || status === 429) {
-    return "Too many requests. Please wait a moment before trying again.";
+    return "Too many requests. Please wait 2 minutes before requesting another reset link.";
   }
 
   if (msgLower.includes("error sending") || status === 500) {
-    return "Unable to send verification code. Please check your network connection or contact your administrator.";
+    return "Unable to send the password reset email right now. Please try again later or contact your administrator.";
   }
 
   if (isDuplicateProfileEmailError(error)) {
