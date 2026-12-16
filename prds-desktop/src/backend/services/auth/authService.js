@@ -4,17 +4,20 @@ import {
   getCachedUserSession,
   getLastLoginTimestamp,
   getTerminalPasscodeAccount,
-  getTerminalPasscodeAccounts,
   recordLoginTimestamp,
   removeTerminalPasscodeAccount,
   restoreSnapshotsFromSqlite,
   saveTerminalPasscodeAccount,
   saveUserSession,
 } from "../../database/snapshotStore.js";
-import { getSqliteDb, isTauriEnvironment } from "../../database/sqliteClient.js";
 import { getAuthErrorMessage as getAuthErrorMessageFromUtils } from "@shared/utils/authErrorUtils";
 import { isPhilippineMobileNumber } from "@shared/utils/authRegistrationUtils";
 import { signOutCurrentSession } from "./authSessionUtils.js";
+import {
+  clearRestoredSession,
+  seedRestoredSession,
+} from "./authSessionRestore.js";
+import { syncTerminalPasscodeFromAuth } from "./passcodeSessionSync.js";
 import { isTauri } from "@tauri-apps/api/core";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import {
@@ -22,24 +25,43 @@ import {
   normalizeGoogleOAuthReturnPath,
 } from "./googleOAuthUtils.js";
 import {
+  clearUnlockedPasscodeRuntime,
+  encryptPasscodeSessionEnvelope,
   hashPasscode,
-  verifyPasscodeHash,
   isDifferentFromCurrentPasscode,
+  reencryptSessionWithDek,
+  setUnlockedPasscodeRuntime,
+  unwrapPasscodeSessionEnvelope,
+  verifyPasscodeHash,
 } from "@shared/utils/passcodeUtils";
 import { isCurrentNetworkOnline } from "../../sync/networkStatus.js";
+import { isConnectivityError } from "../../client/networkErrorUtils.js";
 
 export { isPhilippineMobileNumber };
+
+const withShortAuthTimeout = (promise, timeoutMs = 4000) => {
+  let timer;
+  return Promise.race([
+    promise,
+    new Promise((_, reject) => {
+      timer = setTimeout(() => reject(new Error("Network request timed out")), timeoutMs);
+    }),
+  ]).finally(() => clearTimeout(timer));
+};
 
 const recordAuthActivity = async (action, details = null) => {
   if (!isCurrentNetworkOnline()) return;
   // Database record_activity_log only accepts 'User Signed In' and 'User Signed Out' for Authentication module
   if (action !== "User Signed In" && action !== "User Signed Out") return;
   try {
-    await supabaseAuth.rpc("record_activity_log", {
-      p_action: action,
-      p_module: "Authentication",
-      p_details: details || `${action}.`,
-    });
+    await withShortAuthTimeout(
+      supabaseAuth.rpc("record_activity_log", {
+        p_action: action,
+        p_module: "Authentication",
+        p_details: details || `${action}.`,
+      }),
+      2500
+    );
   } catch (err) {
     console.warn("Authentication activity log failed:", err);
   }
@@ -104,9 +126,55 @@ export const sendEmailOtp = async (
 };
 
 export const sendPasswordResetEmail = async (email) => {
-  const publicBaseUrl = (import.meta.env.VITE_PUBLIC_SITE_URL || window.location.origin).replace(/\/+$/, '');
+  const publicBaseUrl = (import.meta.env.VITE_PUBLIC_SITE_URL || window.location.origin).replace(/\/+$/, "");
+  const redirectTo = `${publicBaseUrl}/reset-password`;
+  const supabaseUrl = (supabaseAuth?.supabaseUrl || import.meta.env.VITE_SUPABASE_URL || "").replace(/\/+$/, "");
+  const supabaseAnonKey = supabaseAuth?.supabaseKey || import.meta.env.VITE_SUPABASE_ANON_KEY || "";
+
+  // Call /auth/v1/recover without a PKCE code_challenge so reset links requested
+  // from PRDS Desktop (WebView2) can be opened and verified in any external browser
+  // (Chrome, Brave, Edge, mobile) without failing due to a missing local code_verifier.
+  if (supabaseUrl && supabaseAnonKey && typeof fetch === "function") {
+    const response = await fetch(
+      `${supabaseUrl}/auth/v1/recover?redirect_to=${encodeURIComponent(redirectTo)}`,
+      {
+        method: "POST",
+        headers: {
+          apikey: supabaseAnonKey,
+          Authorization: `Bearer ${supabaseAnonKey}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({ email }),
+      }
+    );
+
+    if (!response.ok) {
+      let payload = {};
+      try {
+        payload = await response.json();
+      } catch {
+        // ignore non-JSON error body
+      }
+      const err = new Error(
+        payload?.msg ||
+          payload?.error_description ||
+          payload?.message ||
+          `Password reset request failed (${response.status})`
+      );
+      err.status = response.status;
+      err.code = payload?.error_code || payload?.code;
+      throw err;
+    }
+
+    try {
+      return await response.json();
+    } catch {
+      return {};
+    }
+  }
+
   const { data, error } = await supabaseAuth.auth.resetPasswordForEmail(email, {
-    redirectTo: `${publicBaseUrl}/reset-password`,
+    redirectTo,
   });
 
   if (error) {
@@ -132,23 +200,6 @@ export const signUpWithPhonePassword = async ({
   return data;
 };
 
-const syncTerminalPasscodeFromAuth = (data) => {
-  try {
-    if (data?.user?.user_metadata?.has_passcode && data?.user?.user_metadata?.passcode_hash) {
-      const identifier = data.user.email || data.user.phone || data.user.id;
-      const existing = getTerminalPasscodeAccount(identifier);
-      saveTerminalPasscodeAccount({
-        user: data.user,
-        profile: existing?.profile || null,
-        passcodeHash: data.user.user_metadata.passcode_hash,
-        session: data.session || null,
-      });
-    }
-  } catch (err) {
-    console.warn("Failed to auto-register terminal passcode from auth:", err);
-  }
-};
-
 export const signInWithPhonePassword = async ({
   phoneNumber,
   password,
@@ -162,12 +213,13 @@ export const signInWithPhonePassword = async ({
     throw error;
   }
 
+  seedRestoredSession(data?.session);
   const now = new Date().toISOString();
   recordLoginTimestamp(now, data?.user?.id);
   if (data?.user) {
     data.user.last_sign_in_at = now;
   }
-  syncTerminalPasscodeFromAuth(data);
+  await syncTerminalPasscodeFromAuth(data);
   await recordAuthActivity("User Signed In");
   return data;
 };
@@ -185,52 +237,20 @@ export const signInWithEmailPassword = async ({
     throw error;
   }
 
+  seedRestoredSession(data?.session);
   const now = new Date().toISOString();
   recordLoginTimestamp(now, data?.user?.id);
   if (data?.user) {
     data.user.last_sign_in_at = now;
   }
-  syncTerminalPasscodeFromAuth(data);
+  await syncTerminalPasscodeFromAuth(data);
   await recordAuthActivity("User Signed In");
   return data;
 };
 
 export const signInWithUnifiedPassword = async ({ identifier, password }) => {
-  const cleanIdentifier = (identifier || "").trim();
-  const isEmail = cleanIdentifier.includes("@");
-
-  if (isEmail) {
-    const cleanEmail = cleanIdentifier.toLowerCase();
-    return await signInWithEmailPassword({ email: cleanEmail, password });
-  } else {
-    // Cross-identifier bridge: check if this phone number belongs to a profile with a registered email
-    const normalizedPhone = normalizePhoneNumber(cleanIdentifier);
-    try {
-      const { data: resolvedEmail, error: rpcError } = await supabaseAuth.rpc(
-        "resolve_login_email_by_phone",
-        { p_phone_number: normalizedPhone }
-      );
-      if (!rpcError && resolvedEmail) {
-        return await signInWithEmailPassword({
-          email: String(resolvedEmail).toLowerCase(),
-          password,
-        });
-      }
-
-      const { data: profile } = await supabaseAuth
-        .from("profiles")
-        .select("email")
-        .eq("phone_number", normalizedPhone)
-        .maybeSingle();
-
-      if (profile?.email) {
-        return await signInWithEmailPassword({ email: profile.email.toLowerCase(), password });
-      }
-    } catch (fallbackErr) {
-      console.warn("Cross-identifier email fallback skipped:", fallbackErr);
-    }
-    return await signInWithEmailPassword({ email: cleanIdentifier, password });
-  }
+  const cleanEmail = (identifier || "").trim().toLowerCase();
+  return await signInWithEmailPassword({ email: cleanEmail, password });
 };
 
 
@@ -248,12 +268,13 @@ export const verifyPhoneOtp = async ({
     throw error;
   }
 
+  seedRestoredSession(data?.session);
   const now = new Date().toISOString();
   recordLoginTimestamp(now, data?.user?.id);
   if (data?.user) {
     data.user.last_sign_in_at = now;
   }
-  syncTerminalPasscodeFromAuth(data);
+  await syncTerminalPasscodeFromAuth(data);
   await recordAuthActivity("User Signed In");
   return data;
 };
@@ -272,12 +293,13 @@ export const verifyEmailOtp = async ({
     throw error;
   }
 
+  seedRestoredSession(data?.session);
   const now = new Date().toISOString();
   recordLoginTimestamp(now, data?.user?.id);
   if (data?.user) {
     data.user.last_sign_in_at = now;
   }
-  syncTerminalPasscodeFromAuth(data);
+  await syncTerminalPasscodeFromAuth(data);
   await recordAuthActivity("User Signed In");
   return data;
 };
@@ -344,6 +366,72 @@ export const logOwnPasswordChange = async () => {
   }
 };
 
+const PASSCODE_MAX_ATTEMPTS = 5;
+const PASSCODE_LOCKOUT_MS = 60 * 1000;
+const PASSCODE_LOCKOUT_STORAGE_KEY = "prds_passcode_lockouts_v1";
+const passcodeAttemptTracker = new Map();
+
+function readPersistedLockouts() {
+  if (typeof localStorage === "undefined") return {};
+  try {
+    const raw = localStorage.getItem(PASSCODE_LOCKOUT_STORAGE_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === "object" ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+function writePersistedLockouts(mapObj) {
+  if (typeof localStorage === "undefined") return;
+  try {
+    localStorage.setItem(PASSCODE_LOCKOUT_STORAGE_KEY, JSON.stringify(mapObj));
+  } catch {
+    // Ignore storage quota errors on lockout metadata
+  }
+}
+
+function getAttemptState(attemptKey) {
+  const persisted = readPersistedLockouts()[attemptKey] || null;
+  const inMemory = passcodeAttemptTracker.get(attemptKey) || null;
+  if (!persisted && !inMemory) return null;
+  if (persisted && inMemory) {
+    const lockedUntil = Math.max(persisted.lockedUntil || 0, inMemory.lockedUntil || 0) || null;
+    const count = Math.max(persisted.count || 0, inMemory.count || 0);
+    return { count, lockedUntil };
+  }
+  return persisted || inMemory;
+}
+
+function saveAttemptState(attemptKey, state) {
+  passcodeAttemptTracker.set(attemptKey, state);
+  const all = readPersistedLockouts();
+  all[attemptKey] = state;
+  writePersistedLockouts(all);
+}
+
+export const resetPasscodeLockout = (identifier = null) => {
+  if (!identifier) {
+    passcodeAttemptTracker.clear();
+    if (typeof localStorage !== "undefined") {
+      try {
+        localStorage.removeItem(PASSCODE_LOCKOUT_STORAGE_KEY);
+      } catch {
+        // Storage unavailable — ignore.
+      }
+    }
+    return;
+  }
+  const key = String(identifier).trim().toLowerCase();
+  passcodeAttemptTracker.delete(key);
+  const all = readPersistedLockouts();
+  if (Object.prototype.hasOwnProperty.call(all, key)) {
+    delete all[key];
+    writePersistedLockouts(all);
+  }
+};
+
 export const signInWithPasscode = async ({ identifier, passcode }) => {
   const cleanPasscode = (passcode || "").trim();
   if (!cleanPasscode || !/^\d{6}$/.test(cleanPasscode)) {
@@ -355,8 +443,17 @@ export const signInWithPasscode = async ({ identifier, passcode }) => {
     throw new Error("Please enter your Phone Number or Email address.");
   }
 
-  // Look up registered terminal account
+  // Resolve account first and key lockouts by immutable userId so cycling aliases
+  // (email vs 09xx vs +63xx) cannot bypass brute-force throttling.
   const account = getTerminalPasscodeAccount(cleanIdentifier);
+  const attemptKey = account?.userId || cleanIdentifier.toLowerCase();
+  const attemptState = getAttemptState(attemptKey);
+  if (attemptState && attemptState.lockedUntil && Date.now() < attemptState.lockedUntil) {
+    const remainingSec = Math.max(1, Math.ceil((attemptState.lockedUntil - Date.now()) / 1000));
+    throw new Error(
+      `Too many failed passcode attempts. Please wait ${remainingSec} seconds or sign in using Password or OTP.`
+    );
+  }
 
   if (!account || !account.passcodeHash) {
     throw new Error(
@@ -366,7 +463,33 @@ export const signInWithPasscode = async ({ identifier, passcode }) => {
 
   const isValid = await verifyPasscodeHash(cleanPasscode, account.passcodeHash);
   if (!isValid) {
+    const priorCount =
+      attemptState?.lockedUntil && Date.now() >= attemptState.lockedUntil
+        ? 0
+        : attemptState?.count || 0;
+    const nextCount = priorCount + 1;
+    if (nextCount >= PASSCODE_MAX_ATTEMPTS) {
+      saveAttemptState(attemptKey, {
+        count: nextCount,
+        lockedUntil: Date.now() + PASSCODE_LOCKOUT_MS,
+      });
+      throw new Error(
+        "Too many failed passcode attempts. Passcode sign-in is locked for 60 seconds. Please wait or sign in using Password or OTP."
+      );
+    }
+    saveAttemptState(attemptKey, { count: nextCount, lockedUntil: null });
     throw new Error("Incorrect passcode. Please check your digits or sign in using Password or OTP.");
+  }
+
+  resetPasscodeLockout(attemptKey);
+  if (attemptKey !== cleanIdentifier.toLowerCase()) {
+    resetPasscodeLockout(cleanIdentifier);
+  }
+
+  // Transparently upgrade legacy non-PBKDF2 hashes upon successful verification
+  let activePasscodeHash = account.passcodeHash;
+  if (!String(activePasscodeHash).startsWith("pbkdf2$")) {
+    activePasscodeHash = await hashPasscode(cleanPasscode);
   }
 
   if (
@@ -380,6 +503,44 @@ export const signInWithPasscode = async ({ identifier, passcode }) => {
     throw new Error("Your PRDS account is not yet active. Please sign in with Password or OTP.");
   }
 
+  const targetUserId = account.userId || account.user?.id || "";
+  let decryptedSession = null;
+  let candidateSessions = [];
+  let activeDek = null;
+  let needsEnvelopeUpgrade = false;
+  if (account.encryptedSession) {
+    try {
+      const unwrapped = await unwrapPasscodeSessionEnvelope(
+        cleanPasscode,
+        account.encryptedSession,
+        {
+          userId: targetUserId,
+          passcodeHash: account.passcodeHash || "",
+        }
+      );
+      if (unwrapped) {
+        activeDek = unwrapped.dekKey || null;
+        decryptedSession = unwrapped.session || null;
+        candidateSessions =
+          Array.isArray(unwrapped.candidates) && unwrapped.candidates.length > 0
+            ? unwrapped.candidates
+            : decryptedSession
+              ? [decryptedSession]
+              : [];
+        needsEnvelopeUpgrade = Boolean(unwrapped.needsUpgrade);
+      }
+    } catch (unwrapErr) {
+      console.warn("Unable to unwrap encrypted passcode session:", unwrapErr);
+    }
+  }
+
+  if (targetUserId && (activeDek || decryptedSession)) {
+    setUnlockedPasscodeRuntime(targetUserId, {
+      dekKey: activeDek,
+      session: decryptedSession,
+    });
+  }
+
   const now = new Date().toISOString();
   recordLoginTimestamp(now, account.user?.id);
 
@@ -388,63 +549,151 @@ export const signInWithPasscode = async ({ identifier, passcode }) => {
     : { last_sign_in_at: now };
 
   let activeProfile = account.profile;
+  let nextEncryptedSession = account.encryptedSession || null;
+  let activeSession = decryptedSession;
 
-  // Restore Supabase Auth session only when online to prevent network errors from triggering SIGNED_OUT
-  if (isCurrentNetworkOnline() && account.session?.refresh_token) {
+  // Restore Supabase Auth session when online; never drop an online user into a zombie dashboard without a session
+  if (isCurrentNetworkOnline()) {
+    let onlineSession = null;
+    let offlineNetworkFallback = false;
+
     try {
-      const { data: refreshedData, error: refreshError } =
-        await supabaseAuth.auth.setSession({
-          access_token: account.session.access_token,
-          refresh_token: account.session.refresh_token,
-        });
+      for (const candidate of candidateSessions) {
+        if (!candidate?.refresh_token) continue;
+        const { data: refreshedData, error: refreshError } =
+          await withShortAuthTimeout(
+            supabaseAuth.auth.setSession({
+              access_token: candidate.access_token || "",
+              refresh_token: candidate.refresh_token,
+            }),
+            5000
+          );
 
-      if (!refreshError && refreshedData?.session) {
+        if (!refreshError && refreshedData?.session?.access_token) {
+          onlineSession = refreshedData.session;
+          break;
+        }
+        if (refreshError && isConnectivityError(refreshError)) {
+          offlineNetworkFallback = true;
+          break;
+        }
+      }
+
+      if (!onlineSession && !offlineNetworkFallback) {
+        const { data: existingData } = await withShortAuthTimeout(
+          supabaseAuth.auth.getSession(),
+          4000
+        ).catch(() => ({ data: { session: null } }));
+        const existingSession = existingData?.session;
+        if (
+          existingSession?.access_token &&
+          (!targetUserId || existingSession.user?.id === targetUserId)
+        ) {
+          onlineSession = existingSession;
+        }
+      }
+
+      if (onlineSession) {
+        activeSession = onlineSession;
+        seedRestoredSession(activeSession);
         if (updatedUser?.id) {
-          const { data: freshProfile } = await supabaseAuth
-            .from("profiles")
-            .select("*")
-            .eq("id", updatedUser.id)
-            .maybeSingle();
+          const { data: freshProfile } = await withShortAuthTimeout(
+            supabaseAuth
+              .from("profiles")
+              .select("*")
+              .eq("id", updatedUser.id)
+              .maybeSingle(),
+            4000
+          );
           if (freshProfile) {
             if (String(freshProfile.status).toUpperCase() === "DEACTIVATED") {
               removeTerminalPasscodeAccount(updatedUser.id);
+              clearUnlockedPasscodeRuntime(updatedUser.id);
               await signOutCurrentSession(supabaseAuth.auth);
               throw new Error("Your PRDS account has been deactivated. Contact an administrator for assistance.");
             }
             activeProfile = { ...activeProfile, ...freshProfile };
           }
         }
-        saveTerminalPasscodeAccount({
-          user: updatedUser,
-          profile: activeProfile,
-          passcodeHash: account.passcodeHash,
-          session: refreshedData.session,
-        });
+
+        const shouldCreateFreshEnvelope =
+          needsEnvelopeUpgrade ||
+          !activeDek ||
+          !nextEncryptedSession?.publicSealJwk ||
+          !nextEncryptedSession?.wrappedSealPrivateKey ||
+          Boolean(nextEncryptedSession?.pendingUpdate) ||
+          Boolean(nextEncryptedSession?.sealedUpdate);
+
+        if (!shouldCreateFreshEnvelope && activeDek && nextEncryptedSession) {
+          nextEncryptedSession =
+            (await reencryptSessionWithDek(activeDek, nextEncryptedSession, onlineSession)) ||
+            nextEncryptedSession;
+        } else {
+          const sealed = await encryptPasscodeSessionEnvelope(cleanPasscode, onlineSession);
+          if (sealed) {
+            activeDek = sealed.dekKey;
+            nextEncryptedSession = sealed.envelope;
+          }
+        }
+
+        if (targetUserId) {
+          setUnlockedPasscodeRuntime(targetUserId, {
+            dekKey: activeDek,
+            session: onlineSession,
+          });
+        }
+      } else if (!offlineNetworkFallback) {
+        if (targetUserId) {
+          clearUnlockedPasscodeRuntime(targetUserId);
+        }
+        throw new Error(
+          "Your quick passcode's online session has expired or was signed out. Please sign in once using your Password or Gmail OTP to restore online access."
+        );
       }
     } catch (sessionErr) {
-      if (String(sessionErr?.message || "").includes("deactivated")) {
+      if (isConnectivityError(sessionErr)) {
+        console.warn("Passcode session restore offline fallback:", sessionErr);
+      } else {
         throw sessionErr;
       }
-      console.warn("Passcode session restore online fallback:", sessionErr);
     }
-  } else {
-    saveTerminalPasscodeAccount({
-      user: updatedUser,
-      profile: activeProfile,
-      passcodeHash: account.passcodeHash,
-      session: account.session,
-    });
+  } else if (needsEnvelopeUpgrade && decryptedSession?.refresh_token) {
+    const upgradedOffline = await encryptPasscodeSessionEnvelope(cleanPasscode, decryptedSession).catch(
+      () => null
+    );
+    if (upgradedOffline) {
+      activeDek = upgradedOffline.dekKey;
+      nextEncryptedSession = upgradedOffline.envelope;
+      if (targetUserId) {
+        setUnlockedPasscodeRuntime(targetUserId, {
+          dekKey: activeDek,
+          session: decryptedSession,
+        });
+      }
+    }
   }
+
+  saveTerminalPasscodeAccount({
+    user: updatedUser,
+    profile: activeProfile,
+    passcodeHash: activePasscodeHash,
+    encryptedSession: nextEncryptedSession,
+  });
 
   // Restore active user session locally with current login time
   saveUserSession(updatedUser, activeProfile);
   await recordAuthActivity("User Signed In", "Signed in with 6-digit terminal passcode.");
-  await restoreSnapshotsFromSqlite(activeProfile?.facility_id, activeProfile?.role).catch(() => {});
+  if (!isCurrentNetworkOnline()) {
+    await restoreSnapshotsFromSqlite(activeProfile?.facility_id, activeProfile?.role).catch(() => {});
+  } else {
+    // Hydrate L1 cache non-blockingly so dashboard boots immediately while sync refreshes live data.
+    restoreSnapshotsFromSqlite(activeProfile?.facility_id, activeProfile?.role).catch(() => {});
+  }
 
   return {
     user: updatedUser,
     profile: activeProfile,
-    session: account.session,
+    session: activeSession,
   };
 };
 
@@ -498,12 +747,35 @@ export const setupUserPasscode = async ({ passcode, existingPasscodeHash = "" })
   const { data: sessionData } = await supabaseAuth.auth.getSession().catch(() => ({ data: { session: null } }));
   const activeSession = sessionData?.session || null;
 
+  let sealedEnvelope = null;
+  if (activeSession?.refresh_token) {
+    const sealed = await encryptPasscodeSessionEnvelope(passcode, activeSession).catch(() => null);
+    if (sealed) {
+      sealedEnvelope = sealed.envelope;
+      if (activeUser?.id) {
+        setUnlockedPasscodeRuntime(activeUser.id, {
+          dekKey: sealed.dekKey,
+          session: activeSession,
+        });
+      }
+    }
+  }
+
   saveTerminalPasscodeAccount({
     user: activeUser,
     profile: updatedProfile,
     passcodeHash: hashedPasscode,
-    session: activeSession,
+    encryptedSession: sealedEnvelope,
   });
+
+  if (isCurrentNetworkOnline()) {
+    const { error: statusRpcError } = await supabaseAuth.rpc("set_own_passcode_status", {
+      p_has_passcode: true,
+    });
+    if (statusRpcError) {
+      throw statusRpcError;
+    }
+  }
 
   await recordAuthActivity("Passcode Configured");
   return {
@@ -542,7 +814,17 @@ export const removeUserPasscode = async () => {
   saveUserSession(activeUser, updatedProfile);
 
   if (activeUser?.id) {
+    clearUnlockedPasscodeRuntime(activeUser.id);
     removeTerminalPasscodeAccount(activeUser.id);
+  }
+
+  if (isCurrentNetworkOnline()) {
+    const { error: statusRpcError } = await supabaseAuth.rpc("set_own_passcode_status", {
+      p_has_passcode: false,
+    });
+    if (statusRpcError) {
+      throw statusRpcError;
+    }
   }
 
   await recordAuthActivity("Passcode Removed");
@@ -613,7 +895,6 @@ export const getUserIdentities = async () => {
   const identities = [];
   const profile = cached?.profile || terminalAccount?.profile || null;
   const primaryEmail = sourceUser?.email || profile?.email || terminalAccount?.email || "";
-  const phoneNumber = sourceUser?.phone || profile?.phone_number || terminalAccount?.phoneNumber || "";
   const providers =
     sourceUser?.app_metadata?.providers ||
     (sourceUser?.app_metadata?.provider ? [sourceUser.app_metadata.provider] : []);
@@ -723,7 +1004,28 @@ export const signOutOtherSessions = async () => {
 
 // LOGOUT
 export const logoutUser = async () => {
+  // Snapshot and seal the latest active refresh_token into any terminal passcode account
+  // BEFORE local Supabase auth storage is cleared, so subsequent Log In with PIN has the fresh token.
+  try {
+    const [{ data: sessionData }, cached] = await Promise.all([
+      supabaseAuth.auth.getSession().catch(() => ({ data: { session: null } })),
+      Promise.resolve(getCachedUserSession()),
+    ]);
+    const liveSession = sessionData?.session;
+    const activeUser = liveSession?.user || cached?.user;
+    if (liveSession?.refresh_token && activeUser?.id) {
+      await syncTerminalPasscodeFromAuth(
+        { user: activeUser, session: liveSession },
+        cached?.profile || null
+      );
+    }
+  } catch (syncErr) {
+    console.warn("Failed to flush passcode session before sign out:", syncErr);
+  }
+
   await recordAuthActivity("User Signed Out");
+  clearRestoredSession();
+  clearUnlockedPasscodeRuntime();
   await clearUserSession();
   await signOutCurrentSession(supabaseAuth.auth);
 };
