@@ -74,7 +74,7 @@ export default function LoginPage() {
   const [, setFailedLoginAttempts] = useState(0);
   const [lockoutRemainingSeconds, setLockoutRemainingSeconds] = useState(0);
   const [isUpdateModalOpen, setIsUpdateModalOpen] = useState(false);
-  const [appVersion, setAppVersion] = useState("1.0.4");
+  const [appVersion, setAppVersion] = useState("1.2.0");
   const [pendingUpdateInfo, setPendingUpdateInfo] = useState(() =>
     typeof window !== "undefined" ? window.__PRDS_PENDING_UPDATE__ || null : null
   );

@@ -115,7 +115,7 @@ function generateLatestManifest() {
 
     const manifest = {
       version,
-      notes: `PRDS Naga Desktop v${version} — Dual-location split prescription follow-up & barangay referral dispensing, exact search filtering, single-sheet BHS & default CHO RIS reports, patient list export fixes, PKCE desktop OAuth, offline procurement & shared-terminal outbox hardening, DB indexing, and coalesced realtime updates.`,
+      notes: `PRDS Naga Desktop v${version} — Real-time cross-module auto-refresh, 2-minute non-PKCE password reset with Brevo SMTP, pre-login App Update checker, BHW facility-scoped follow-up updates with audit trail, duplicate Gmail/phone guard, PHT notification deduplication, and sidebar/UI polish.`,
       pub_date: new Date().toISOString(),
       platforms: {
         "windows-x86_64": {
