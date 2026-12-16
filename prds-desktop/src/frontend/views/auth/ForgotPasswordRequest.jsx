@@ -1,6 +1,6 @@
 import { useState, useEffect } from "react";
 import { Link, useNavigate } from "react-router-dom";
-import { ArrowLeft, Mail, CheckCircle2, Clock, Monitor } from "lucide-react";
+import { ArrowLeft, Mail, CheckCircle2, Monitor } from "lucide-react";
 
 import {
   getAuthErrorMessage,
@@ -104,11 +104,13 @@ export default function ForgotPasswordRequest() {
     return () => clearInterval(timer);
   }, [expiresAt]);
 
-  const startTwoMinuteWindow = (email) => {
-    const nextExpiresAt = Date.now() + RESET_LINK_LIFETIME_SECONDS * 1000;
+  const startTwoMinuteWindow = (email, startedAtMs = Date.now()) => {
+    const nextExpiresAt = startedAtMs + RESET_LINK_LIFETIME_SECONDS * 1000;
     setSentEmail(email);
     setExpiresAt(nextExpiresAt);
-    setRemainingSeconds(RESET_LINK_LIFETIME_SECONDS);
+    setRemainingSeconds(
+      Math.max(0, Math.ceil((nextExpiresAt - Date.now()) / 1000))
+    );
     writeStoredCooldown(email, nextExpiresAt);
   };
 
@@ -167,9 +169,10 @@ export default function ForgotPasswordRequest() {
     }
 
     setIsSubmitting(true);
+    const requestStartedAt = Date.now();
     try {
       await sendPasswordResetEmail(clean);
-      startTwoMinuteWindow(clean);
+      startTwoMinuteWindow(clean, requestStartedAt);
     } catch (err) {
       setErrorMessage(getAuthErrorMessage(err));
     } finally {
@@ -181,9 +184,10 @@ export default function ForgotPasswordRequest() {
     if (remainingSeconds > 0 || !sentEmail || isSubmitting) return;
     setIsSubmitting(true);
     setErrorMessage("");
+    const requestStartedAt = Date.now();
     try {
       await sendPasswordResetEmail(sentEmail);
-      startTwoMinuteWindow(sentEmail);
+      startTwoMinuteWindow(sentEmail, requestStartedAt);
     } catch (err) {
       setErrorMessage(getAuthErrorMessage(err));
     } finally {
@@ -193,7 +197,6 @@ export default function ForgotPasswordRequest() {
 
   // Case 1: Email Reset Link Sent
   if (sentEmail) {
-    const isExpired = remainingSeconds <= 0;
     const formattedTime = formatCountdown(remainingSeconds);
 
     return (
@@ -218,26 +221,7 @@ export default function ForgotPasswordRequest() {
             <strong className="font-bold text-[#1B2B30]">{sentEmail}</strong>
           </p>
 
-          {/* Synchronized 2-minute link validity countdown */}
-          <div
-            className={`mt-4 flex items-center justify-center gap-2 rounded-xl border px-3.5 py-2.5 text-xs font-bold ${
-              isExpired
-                ? "border-amber-200 bg-amber-50 text-amber-800"
-                : "border-[#CFDDE0] bg-[#F4F8F8] text-[#1F4E5A]"
-            }`}
-          >
-            <Clock className="h-4 w-4 shrink-0" />
-            {isExpired ? (
-              <span>This reset link has expired (2-minute limit reached). Request a new link below.</span>
-            ) : (
-              <span>
-                Reset link valid for{" "}
-                <strong className="font-mono text-sm tabular-nums">{formattedTime}</strong>
-              </span>
-            )}
-          </div>
-
-          <div className="mt-4 rounded-xl border border-emerald-200 bg-emerald-50/80 p-4 text-left text-xs sm:text-sm text-emerald-900 leading-relaxed font-medium">
+          <div className="mt-5 rounded-xl border border-emerald-200 bg-emerald-50/80 p-4 text-left text-xs sm:text-sm text-emerald-900 leading-relaxed font-medium">
             <p className="font-bold mb-1">Next steps:</p>
             <ol className="list-decimal pl-4 space-y-1">
               <li>Open your Gmail inbox in your browser (check <strong>Spam</strong> if not in Inbox).</li>
