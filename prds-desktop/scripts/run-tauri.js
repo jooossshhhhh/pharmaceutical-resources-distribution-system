@@ -115,7 +115,7 @@ function generateLatestManifest() {
 
     const manifest = {
       version,
-      notes: `PRDS Naga Desktop v${version} — Real-time cross-module auto-refresh, 2-minute non-PKCE password reset with Brevo SMTP, pre-login App Update checker, BHW facility-scoped follow-up updates with audit trail, duplicate Gmail/phone guard, PHT notification deduplication, and sidebar/UI polish.`,
+      notes: `PRDS Naga Desktop v${version} — Minor stability fixes and production maintenance update.`,
       pub_date: new Date().toISOString(),
       platforms: {
         "windows-x86_64": {
