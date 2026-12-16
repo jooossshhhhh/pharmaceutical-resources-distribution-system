@@ -1,20 +1,23 @@
 import { FieldIcon, GoogleIcon } from "./ProfileIcons";
 
-export function ProfileField({ icon, label, value, className = "", readOnly, children, ...props }) {
+export function ProfileField({ icon, label, value, action = null, className = "", children, ...props }) {
   const displayValue = (value !== undefined && value !== null && value !== "") ? value : (children || "—");
 
   return (
     <div
       {...props}
-      className={`flex flex-col justify-center rounded-xl border border-slate-100 bg-[#faf9f7] px-4 py-3 min-h-[4.25rem] ${className}`.trim()}
+      className={`flex flex-col justify-center rounded-lg border border-[#E5EFF1] bg-[#F9FBFB] px-3.5 py-2.5 ${className}`.trim()}
     >
-      <div className="flex items-center gap-2 text-xs font-black uppercase tracking-wide text-neutral-500">
-        <FieldIcon type={icon} />
-        <span>{label}</span>
+      <div className="flex items-center justify-between gap-2">
+        <div className="flex items-center gap-1.5 text-[10.5px] font-bold uppercase tracking-wider text-[#5B7077]">
+          <FieldIcon type={icon} />
+          <span>{label}</span>
+        </div>
+        {action}
       </div>
       <div
         title={typeof displayValue === "string" ? displayValue : undefined}
-        className="mt-2 text-sm font-semibold text-slate-900 break-words whitespace-normal leading-relaxed select-text"
+        className="mt-1 text-xs font-bold text-[#1B2B30] break-words whitespace-normal leading-relaxed select-text"
       >
         {displayValue}
       </div>

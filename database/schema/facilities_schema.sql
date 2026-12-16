@@ -10,6 +10,8 @@ create table facilities (
 
     status facility_status not null default 'ACTIVE',
 
+    connectivity_mode text not null default 'ONLINE_SYSTEM',
+
     latitude numeric(10,7)
         check (
             latitude is null

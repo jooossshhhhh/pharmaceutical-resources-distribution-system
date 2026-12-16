@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import {
+  allocateWalkInInventoryFefo,
   buildDispensingClaimCycles,
   buildDispensingCsv,
   buildFefoPreview,
@@ -26,7 +27,9 @@ import {
   groupHistoryByTransaction,
   getPatientMonthlyClaimsBreakdown,
   getPatientDispensingStatus,
+  getScopedSearchOverviewItems,
   matchesHistoryFilters,
+  partitionPendingClaimItems,
   sortTransactions,
 } from "./dispensingUtils.js";
 
@@ -428,6 +431,69 @@ test("matchesHistoryFilters searches across transaction fields and honours statu
   assert.equal(matchesHistoryFilters({ keyword: "", status: "VOIDED", transaction: juan }), false);
   assert.equal(matchesHistoryFilters({ keyword: "", status: "VOIDED", transaction: ana }), true);
   assert.equal(matchesHistoryFilters({ keyword: "", status: "ACTIVE", transaction: ana }), false);
+
+  // Searching a patient name must NOT match another patient's record solely because the dispenser shares that name
+  const differentPatientSameDispenserTx = {
+    transactionId: "dadd7836-1111-2222-3333-444455556666",
+    patient: { first_name: "MaThea", last_name: "Maurin", patient_code: "PRD-0018" },
+    dispenser: { first_name: "Jherico", last_name: "Maurin" },
+    rows: [{ medicine: { generic_name: "Acetylcysteine", brand_name: "Ritemed" } }],
+  };
+  assert.equal(
+    matchesHistoryFilters({
+      keyword: "jherico maurin",
+      transaction: differentPatientSameDispenserTx,
+    }),
+    false
+  );
+  assert.equal(
+    matchesHistoryFilters({
+      keyword: "TXN-DADD7836",
+      transaction: differentPatientSameDispenserTx,
+    }),
+    true
+  );
+});
+
+test("matchesHistoryFilters filters by patient category and supports category search in keyword", () => {
+  const pwdTx = {
+    patient: { first_name: "Maria", last_name: "Clara", patient_category: "PWD" },
+    rows: [],
+  };
+  const pregnantTx = {
+    patient: { first_name: "Juana", last_name: "Bautista", patient_category: "PREGNANT" },
+    rows: [],
+  };
+  const seniorTx = {
+    patient: { first_name: "Pedro", last_name: "Penduko", patient_category: "SENIOR_CITIZEN" },
+    rows: [],
+  };
+  const regularTx = {
+    patient: { first_name: "Juan", last_name: "Dela Cruz", patient_category: "REGULAR" },
+    rows: [],
+  };
+  const otherTx = {
+    patient: { first_name: "Crisostomo", last_name: "Ibarra", patient_category: "OTHER", patient_category_other: "Dialysis Patient" },
+    rows: [],
+  };
+
+  // Category filter tests
+  assert.equal(matchesHistoryFilters({ category: "ALL", transaction: pwdTx }), true);
+  assert.equal(matchesHistoryFilters({ category: "PWD", transaction: pwdTx }), true);
+  assert.equal(matchesHistoryFilters({ category: "PWD", transaction: regularTx }), false);
+  assert.equal(matchesHistoryFilters({ category: "PREGNANT", transaction: pregnantTx }), true);
+  assert.equal(matchesHistoryFilters({ category: "PREGNANT", transaction: pwdTx }), false);
+  assert.equal(matchesHistoryFilters({ category: "SENIOR_CITIZEN", transaction: seniorTx }), true);
+  assert.equal(matchesHistoryFilters({ category: "REGULAR", transaction: regularTx }), true);
+  assert.equal(matchesHistoryFilters({ category: "REGULAR", transaction: pwdTx }), false);
+  assert.equal(matchesHistoryFilters({ category: "OTHER", transaction: otherTx }), true);
+  assert.equal(matchesHistoryFilters({ category: "OTHER", transaction: regularTx }), false);
+
+  // Keyword search tests for category
+  assert.equal(matchesHistoryFilters({ keyword: "PWD", transaction: pwdTx }), true);
+  assert.equal(matchesHistoryFilters({ keyword: "pregnant", transaction: pregnantTx }), true);
+  assert.equal(matchesHistoryFilters({ keyword: "Senior", transaction: seniorTx }), true);
+  assert.equal(matchesHistoryFilters({ keyword: "Dialysis", transaction: otherTx }), true);
 });
 
 test("sortTransactions orders newest or oldest first", () => {
@@ -627,6 +693,7 @@ test("getPatientDispensingStatus returns simple, non-jargon status across all ph
   assert.equal(scheduledFuture.label, "Scheduled for 2026-09-30");
   assert.match(scheduledFuture.description, /7 days left/);
   assert.equal(scheduledFuture.isFutureSchedule, true);
+  assert.equal(scheduledFuture.isBlocked, true);
 
   // 3. Partial scheduled on or after due date (today: 2026-09-30)
   const scheduledDue = getPatientDispensingStatus({
@@ -644,6 +711,7 @@ test("getPatientDispensingStatus returns simple, non-jargon status across all ph
   assert.equal(scheduledDue.code, "PARTIAL_READY");
   assert.equal(scheduledDue.label, "Ready for pickup");
   assert.equal(scheduledDue.isFutureSchedule, false);
+  assert.equal(scheduledDue.isBlocked, false);
 
   // 4. Partial referred to barangay
   const referred = getPatientDispensingStatus({
@@ -660,6 +728,7 @@ test("getPatientDispensingStatus returns simple, non-jargon status across all ph
   });
   assert.equal(referred.code, "PARTIAL_REFERRED");
   assert.match(referred.label, /Inarawan Health Center/);
+  assert.equal(referred.isBlocked, true);
 
   // 5. Fully Completed
   const completed = getPatientDispensingStatus({
@@ -1131,7 +1200,7 @@ test("multi-medicine workflow correctly aggregates completed prior claim and new
   assert.equal(med2.is_completed, false);
   assert.equal(med2.follow_up_action, FOLLOW_UP_ACTIONS.refer);
 
-  // Status for CHO viewer: med2 is referred to Barangay, so patient is not blocked
+  // Status for CHO viewer: all pending medicines are referred to Barangay, so CHO Select is blocked until updated to CHO schedule
   const statusCho = getPatientDispensingStatus({
     claimsBreakdown: breakdown,
     today: "2026-10-22",
@@ -1139,7 +1208,7 @@ test("multi-medicine workflow correctly aggregates completed prior claim and new
     currentFacilityId: "fac-cho",
   });
   assert.equal(statusCho.code, "PARTIAL_REFERRED");
-  assert.equal(statusCho.isBlocked, false);
+  assert.equal(statusCho.isBlocked, true);
   assert.equal(statusCho.pendingMedicines.length, 1);
   assert.equal(statusCho.completedMedicines.length, 1);
 
@@ -1250,6 +1319,219 @@ test("groupHistoryByTransaction accurately links prescription claim lifecycles a
   assert.equal(cycle.visits[0].quantity, 10);
   assert.equal(cycle.visits[1].quantity, 20);
 });
+
+test("allocateWalkInInventoryFefo skips DISPOSED, RETURN, and expired lots while tracking FEFO batch allocations", () => {
+  const { updatedInventory, allocationsByMedicine } = allocateWalkInInventoryFefo({
+    facilityId: "fac-1",
+    today: "2026-10-01",
+    items: [{ medicine_id: "med-1", quantity: 12 }],
+    inventoryRows: [
+      {
+        id: "lot-expired",
+        facility_id: "fac-1",
+        medicine_id: "med-1",
+        batch_number: "EXP-1",
+        quantity: 20,
+        expiration_date: "2026-10-01",
+        status: "ACTIVE",
+      },
+      {
+        id: "lot-disposed",
+        facility_id: "fac-1",
+        medicine_id: "med-1",
+        batch_number: "DISP-1",
+        quantity: 20,
+        expiration_date: "2026-11-01",
+        status: "DISPOSED",
+      },
+      {
+        id: "lot-return",
+        facility_id: "fac-1",
+        medicine_id: "med-1",
+        batch_number: "RET-1",
+        quantity: 20,
+        expiration_date: "2026-11-05",
+        status: "ACTIVE",
+        intake_type: "RETURN",
+      },
+      {
+        id: "lot-active-early",
+        facility_id: "fac-1",
+        medicine_id: "med-1",
+        batch_number: "ACT-1",
+        quantity: 5,
+        date_received: "2026-08-01",
+        expiration_date: "2026-12-01",
+        status: "ACTIVE",
+      },
+      {
+        id: "lot-active-late",
+        facility_id: "fac-1",
+        medicine_id: "med-1",
+        batch_number: "ACT-2",
+        quantity: 10,
+        date_received: "2026-08-15",
+        expiration_date: "2027-01-01",
+        status: "ACTIVE",
+      },
+    ],
+  });
+
+  assert.equal(updatedInventory.find((r) => r.id === "lot-expired").quantity, 20);
+  assert.equal(updatedInventory.find((r) => r.id === "lot-disposed").quantity, 20);
+  assert.equal(updatedInventory.find((r) => r.id === "lot-return").quantity, 20);
+  assert.equal(updatedInventory.find((r) => r.id === "lot-active-early").quantity, 0);
+  assert.equal(updatedInventory.find((r) => r.id === "lot-active-late").quantity, 3);
+
+  const allocationEntry = allocationsByMedicine.get("med-1");
+  assert.deepEqual(allocationEntry, {
+    allocations: [
+      {
+        inventory_id: "lot-active-early",
+        batch_number: "ACT-1",
+        expiration_date: "2026-12-01",
+        quantity: 5,
+      },
+      {
+        inventory_id: "lot-active-late",
+        batch_number: "ACT-2",
+        expiration_date: "2027-01-01",
+        quantity: 7,
+      },
+    ],
+    unallocatedQuantity: 0,
+  });
+
+  const deductedOnly = deductWalkInInventoryFefo({
+    facilityId: "fac-1",
+    today: "2026-10-01",
+    items: [{ medicine_id: "med-1", quantity: 12 }],
+    inventoryRows: updatedInventory.map((r) => ({ ...r })),
+  });
+  assert.equal(deductedOnly.find((r) => r.id === "lot-active-late").quantity, 0);
+  assert.equal(deductedOnly.find((r) => r.id === "lot-return").quantity, 20);
+});
+
+test("partitionPendingClaimItems separates CHO-scheduled items from barangay-referred items for both CHO and BHW", () => {
+  const breakdown = [
+    {
+      medicine_id: "med-folic",
+      is_completed: false,
+      remaining_quantity: 9,
+      follow_up_action: FOLLOW_UP_ACTIONS.refer,
+      referred_facility_id: "fac-inayagan",
+      referred_facility: { id: "fac-inayagan", facility_name: "Inayagan Barangay Health Center" },
+    },
+    {
+      medicine_id: "med-syrup",
+      is_completed: false,
+      remaining_quantity: 7,
+      follow_up_action: FOLLOW_UP_ACTIONS.schedule,
+      follow_up_date: "2026-11-26",
+    },
+    {
+      medicine_id: "med-std",
+      is_completed: false,
+      remaining_quantity: 8,
+      follow_up_action: FOLLOW_UP_ACTIONS.refer,
+      referred_facility_id: "fac-inayagan",
+      referred_facility: { id: "fac-inayagan", facility_name: "Inayagan Barangay Health Center" },
+    },
+    {
+      medicine_id: "med-calcium",
+      is_completed: false,
+      remaining_quantity: 6,
+      follow_up_action: FOLLOW_UP_ACTIONS.schedule,
+      follow_up_date: "2026-11-26",
+    },
+    {
+      medicine_id: "med-done",
+      is_completed: true,
+      remaining_quantity: 0,
+    },
+  ];
+
+  // CHO should only pre-load CHO-scheduled items and exclude barangay-referred items by default
+  const choPartition = partitionPendingClaimItems(breakdown, {
+    isCho: true,
+    currentFacilityId: "fac-cho",
+  });
+  assert.deepEqual(
+    choPartition.claimableItems.map((i) => i.medicine_id),
+    ["med-syrup", "med-calcium"]
+  );
+  assert.deepEqual(
+    choPartition.referredElsewhereItems.map((i) => i.medicine_id),
+    ["med-folic", "med-std"]
+  );
+
+  // Inayagan BHW should only pre-load items referred to Inayagan and block CHO-scheduled items
+  const bhwPartition = partitionPendingClaimItems(breakdown, {
+    isCho: false,
+    currentFacilityId: "fac-inayagan",
+  });
+  assert.deepEqual(
+    bhwPartition.claimableItems.map((i) => i.medicine_id),
+    ["med-folic", "med-std"]
+  );
+  assert.deepEqual(
+    bhwPartition.scheduledAtChoItems.map((i) => i.medicine_id),
+    ["med-syrup", "med-calcium"]
+  );
+
+  // Patient status should NOT block Inayagan BHW when at least one medicine is referred to them
+  const bhwStatus = getPatientDispensingStatus({
+    claimsBreakdown: breakdown,
+    today: "2026-11-20",
+    currentFacilityId: "fac-inayagan",
+    isBhw: true,
+  });
+  assert.equal(bhwStatus.code, "PARTIAL_REFERRED");
+  assert.equal(bhwStatus.isBlocked, false);
+  assert.equal(bhwStatus.referredMedicines.length, 2);
+
+  // CHO status blocks proceeding until due date when CHO items are future-scheduled
+  const choStatus = getPatientDispensingStatus({
+    claimsBreakdown: breakdown,
+    today: "2026-11-20",
+    currentFacilityId: "fac-cho",
+    isBhw: false,
+  });
+  assert.equal(choStatus.code, "PARTIAL_SCHEDULED");
+  assert.equal(choStatus.isBlocked, true);
+  assert.equal(choStatus.referredPendingCount, 2);
+  assert.match(choStatus.description, /2 CHO medicine\(s\) scheduled.*2 referred to barangay/);
+
+  // Step 1 search overview scopes strictly by role/facility (CHO keeps CHO/done items and hides barangay referrals)
+  assert.deepEqual(
+    getScopedSearchOverviewItems(breakdown, { isCho: true, currentFacilityId: "fac-cho" }).map(
+      (i) => i.medicine_id
+    ),
+    ["med-syrup", "med-calcium", "med-done"]
+  );
+  assert.deepEqual(
+    getScopedSearchOverviewItems(breakdown, {
+      isCho: false,
+      currentFacilityId: "fac-inayagan",
+    }).map((i) => i.medicine_id),
+    ["med-folic", "med-std"]
+  );
+
+  // Rescheduling at least one CHO item to today unblocks proceeding to Step 2
+  const mixedDueBreakdown = breakdown.map((item) =>
+    item.medicine_id === "med-syrup" ? { ...item, follow_up_date: "2026-11-20" } : item
+  );
+  const mixedDueStatus = getPatientDispensingStatus({
+    claimsBreakdown: mixedDueBreakdown,
+    today: "2026-11-20",
+    currentFacilityId: "fac-cho",
+    isBhw: false,
+  });
+  assert.equal(mixedDueStatus.code, "PARTIAL_READY");
+  assert.equal(mixedDueStatus.isBlocked, false);
+});
+
+
 
 
 

@@ -4,9 +4,18 @@ import AdminShell from "../../components/layout/AdminShell";
 import { useAuth } from "../../context/useAuth";
 import { logoutUser } from "@backend/services/auth/authService";
 import { usePaginatedRows } from "../../hooks/usePaginatedRows";
+import { useDomainRefresh } from "../../hooks/useDomainRefresh";
+import { emitDomainChange, PRDS_DOMAINS } from "@shared/utils/dataRefreshBus";
 import { supabase } from "@backend/client/supabase";
+import { dataClient } from "@backend/client/dataClient";
+import { isConnectivityError } from "@backend/client/networkErrorUtils";
 import { saveSnapshot, getSnapshot, STORAGE_KEYS } from "@backend/database/snapshotStore";
 import { isCurrentNetworkOnline } from "@backend/sync/networkStatus";
+import {
+  createOfflineInsertPayload,
+  enqueueMutation,
+  getProtectedOutboxRecordIds,
+} from "@backend/sync/outboxQueue";
 import MedicineCatalogTable from "./components/MedicineCatalogTable";
 import MedicineFormModal from "./components/MedicineFormModal";
 import MedicineToolbar from "./components/MedicineToolbar";
@@ -20,7 +29,6 @@ import {
   parseMedicineCategories,
   sortMedicines,
 } from "@shared/utils/medicineUtils";
-import { exportMedicinesList } from "@shared/utils/medicineExportUtils";
 
 const fetchMedicineRows = async () => {
   if (!isCurrentNetworkOnline()) {
@@ -38,7 +46,17 @@ const fetchMedicineRows = async () => {
     }
 
     if (data) {
-      saveSnapshot(STORAGE_KEYS.MEDICINES, data);
+      const protectedIds = await getProtectedOutboxRecordIds();
+      const cached = getSnapshot(STORAGE_KEYS.MEDICINES, []);
+      const dataIds = new Set(data.map((m) => String(m.id)));
+      const merged = [
+        ...data,
+        ...cached.filter((m) => protectedIds.has(String(m.id)) && !dataIds.has(String(m.id))),
+      ].sort((a, b) =>
+        String(a.generic_name || "").localeCompare(String(b.generic_name || ""))
+      );
+      saveSnapshot(STORAGE_KEYS.MEDICINES, merged);
+      return merged;
     }
     return data || [];
   } catch (err) {
@@ -95,7 +113,8 @@ export default function MedicinesModule() {
     setCurrentPage(1);
   };
 
-  const handleExportMedicines = () => {
+  const handleExportMedicines = async () => {
+    const { exportMedicinesList } = await import("@shared/utils/medicineExportUtils");
     exportMedicinesList({
       medicines: sortedMedicines,
     });
@@ -150,6 +169,8 @@ export default function MedicinesModule() {
 
     return () => window.clearTimeout(timerId);
   }, [notice]);
+
+  useDomainRefresh(PRDS_DOMAINS.MEDICINES, loadMedicines);
 
   const resetModalState = () => {
     setModalMedicine(null);
@@ -292,12 +313,69 @@ export default function MedicinesModule() {
       categories: parseMedicineCategories(formValues.categories),
     };
 
-    const request =
-      modalMode === "edit" && modalMedicine
-        ? supabase.from("medicines").update(payload).eq("id", modalMedicine.id)
-        : supabase.from("medicines").insert(payload).select("id").single();
+    const offlineFallbackSave = async () => {
+      const nowIso = new Date().toISOString();
+      const isEdit = modalMode === "edit" && Boolean(modalMedicine?.id);
+      const offlineRecord = isEdit
+        ? { ...modalMedicine, ...payload, updated_at: nowIso }
+        : createOfflineInsertPayload({ ...payload, created_at: nowIso, updated_at: nowIso });
 
-    const { error } = await request;
+      await enqueueMutation({
+        mutationType: isEdit ? "UPDATE" : "INSERT",
+        target: "medicines",
+        payload: isEdit ? { id: modalMedicine.id, values: payload } : offlineRecord,
+      });
+      await dataClient.upsertLocalRecord("medicines", offlineRecord);
+      setMedicines((prev) => {
+        const next = isEdit
+          ? prev.map((row) =>
+              String(row.id) === String(offlineRecord.id) ? { ...row, ...offlineRecord } : row
+            )
+          : [...prev.filter((row) => String(row.id) !== String(offlineRecord.id)), offlineRecord];
+        return next.sort((a, b) =>
+          String(a.generic_name || "").localeCompare(String(b.generic_name || ""))
+        );
+      });
+      setIsSaving(false);
+      closeModal();
+      emitDomainChange([PRDS_DOMAINS.MEDICINES, PRDS_DOMAINS.INVENTORY], {
+        action: isEdit ? "update" : "create",
+        source: "offline",
+      });
+      setNotice("Medicine saved locally while offline and queued for cloud sync.");
+    };
+
+    if (!isCurrentNetworkOnline()) {
+      try {
+        await offlineFallbackSave();
+      } catch (offlineErr) {
+        setMedicineError(offlineErr?.message || "Unable to save medicine offline.");
+        setIsSaving(false);
+      }
+      return;
+    }
+
+    let error;
+    try {
+      const request =
+        modalMode === "edit" && modalMedicine
+          ? supabase.from("medicines").update(payload).eq("id", modalMedicine.id)
+          : supabase.from("medicines").insert(payload).select("id").single();
+
+      ({ error } = await request);
+    } catch (requestErr) {
+      error = requestErr;
+    }
+
+    if (error && (!isCurrentNetworkOnline() || isConnectivityError(error))) {
+      try {
+        await offlineFallbackSave();
+      } catch (offlineErr) {
+        setMedicineError(offlineErr?.message || "Unable to save medicine offline.");
+        setIsSaving(false);
+      }
+      return;
+    }
 
     if (error) {
       const isUniqueViolation =
@@ -330,6 +408,10 @@ export default function MedicinesModule() {
     setIsSaving(false);
     closeModal();
     await loadMedicines();
+    emitDomainChange([PRDS_DOMAINS.MEDICINES, PRDS_DOMAINS.INVENTORY], {
+      action: modalMode === "edit" ? "update" : "create",
+      source: "online",
+    });
 
     if (sameGenericMatches.length > 0) {
       const existing = sameGenericMatches[0];

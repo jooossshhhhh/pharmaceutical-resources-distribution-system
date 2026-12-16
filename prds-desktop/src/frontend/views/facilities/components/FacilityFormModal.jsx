@@ -12,6 +12,7 @@ const facilityStatuses = [
 ];
 
 export function FacilityFormModal({
+  duplicateCheck = null,
   editingFacility,
   formValues,
   error,
@@ -21,6 +22,13 @@ export function FacilityFormModal({
   onPinChange,
   onSubmit,
 }) {
+  const matchedByField = duplicateCheck?.matchedByField || {};
+  const hasDuplicateConflict = Boolean(duplicateCheck?.hasDuplicate);
+  const nameDuplicate = Boolean(matchedByField.facility_name);
+  const codeDuplicate = Boolean(matchedByField.facility_code);
+  const addressDuplicate = Boolean(matchedByField.address);
+  const coordinateDuplicate = Boolean(matchedByField.coordinates);
+
   return (
     <ModalShell
       labelledBy="facility-form-modal-title"
@@ -43,7 +51,22 @@ export function FacilityFormModal({
         </div>
 
         <div className="prds-modal-scrollbar flex-1 overflow-y-auto bg-[#F4F8F8] px-6 py-5">
-          {error && (
+          {hasDuplicateConflict && (
+            <div
+              role="alert"
+              className="mb-4 flex items-start gap-3 rounded-lg border border-red-300 bg-red-50 px-4 py-3 text-sm text-red-800"
+            >
+              <AlertTriangleIcon />
+              <div>
+                <p className="font-black text-red-900">Facility Already Exists</p>
+                <p className="mt-0.5 font-semibold leading-relaxed">
+                  {duplicateCheck.duplicateMessage}
+                </p>
+              </div>
+            </div>
+          )}
+
+          {error && error !== duplicateCheck?.duplicateMessage && (
             <p className="mb-4 rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm font-semibold text-red-700">
               {error}
             </p>
@@ -59,6 +82,7 @@ export function FacilityFormModal({
                 name="facility_name"
                 value={formValues.facility_name}
                 onChange={onChange}
+                hasError={nameDuplicate}
                 required
               />
               <Field
@@ -66,6 +90,7 @@ export function FacilityFormModal({
                 name="facility_code"
                 value={formValues.facility_code}
                 onChange={onChange}
+                hasError={codeDuplicate}
                 required
               />
               <SelectField
@@ -92,12 +117,20 @@ export function FacilityFormModal({
                 onChange={onChange}
                 rows="4"
                 required
-                className="resize-none rounded-lg border border-[#CFDDE0] bg-[#F9FBFB] px-3 py-3 text-sm font-semibold normal-case tracking-normal text-[#1B2B30] outline-none transition focus:border-[#1F4E5A] focus:ring-2 focus:ring-[#1F4E5A]/20"
+                className={`resize-none rounded-lg border bg-[#F9FBFB] px-3 py-3 text-sm font-semibold normal-case tracking-normal text-[#1B2B30] outline-none transition focus:ring-2 ${
+                  addressDuplicate
+                    ? "border-red-400 focus:border-red-500 focus:ring-red-200"
+                    : "border-[#CFDDE0] focus:border-[#1F4E5A] focus:ring-[#1F4E5A]/20"
+                }`}
               />
             </label>
           </section>
 
-          <div className="mt-4 rounded-xl border border-[#CFDDE0] bg-[#F9FBFB] p-4 shadow-xs">
+          <div
+            className={`mt-4 rounded-xl border bg-[#F9FBFB] p-4 shadow-xs ${
+              coordinateDuplicate ? "border-red-400" : "border-[#CFDDE0]"
+            }`}
+          >
             <p className="mb-3 text-xs font-bold uppercase tracking-[0.14em] text-[#1F4E5A]">
               Map Location (Optional)
             </p>
@@ -120,14 +153,14 @@ export function FacilityFormModal({
           <button
             type="button"
             onClick={onClose}
-            className="h-10 rounded-lg bg-[#E5EFF1] px-6 text-sm font-bold text-[#1B2B30] hover:bg-[#CFDDE0] transition"
+            className="h-10 rounded-lg bg-[#E5EFF1] px-6 text-sm font-bold text-[#1B2B30] hover:bg-[#CFDDE0] transition cursor-pointer"
           >
             Cancel
           </button>
           <button
             type="submit"
-            disabled={isSaving}
-            className="h-10 rounded-lg bg-linear-to-r from-[#1F4E5A] to-[#286575] hover:brightness-105 active:scale-[0.99] border border-[#1F4E5A] px-6 text-sm font-bold text-white shadow-xs transition-all disabled:cursor-not-allowed disabled:opacity-60"
+            disabled={isSaving || hasDuplicateConflict}
+            className="h-10 rounded-lg bg-linear-to-r from-[#1F4E5A] to-[#286575] hover:brightness-105 active:scale-[0.99] border border-[#1F4E5A] px-6 text-sm font-bold text-white shadow-xs transition-all disabled:cursor-not-allowed disabled:opacity-50 cursor-pointer"
           >
             {isSaving ? "Saving..." : "Save Facility"}
           </button>
@@ -137,13 +170,17 @@ export function FacilityFormModal({
   );
 }
 
-function Field({ label, ...props }) {
+function Field({ label, hasError = false, ...props }) {
   return (
     <label className="grid gap-2 text-xs font-bold uppercase tracking-wide text-[#5B7077]">
       {label}
       <input
         {...props}
-        className="h-10 rounded-lg border border-[#CFDDE0] bg-[#F9FBFB] px-3 text-sm font-semibold normal-case tracking-normal text-[#1B2B30] outline-none transition focus:border-[#1F4E5A] focus:ring-2 focus:ring-[#1F4E5A]/20"
+        className={`h-10 rounded-lg border bg-[#F9FBFB] px-3 text-sm font-semibold normal-case tracking-normal text-[#1B2B30] outline-none transition focus:ring-2 ${
+          hasError
+            ? "border-red-400 focus:border-red-500 focus:ring-red-200"
+            : "border-[#CFDDE0] focus:border-[#1F4E5A] focus:ring-[#1F4E5A]/20"
+        }`}
       />
     </label>
   );
@@ -167,10 +204,21 @@ function SelectField({ label, options, ...props }) {
   );
 }
 
-function XIcon() {
+function AlertTriangleIcon() {
   return (
-    <svg className="h-5 w-5" fill="none" stroke="currentColor" strokeLinecap="round" strokeLinejoin="round" strokeWidth="1.9" viewBox="0 0 24 24">
-      <path d="M18 6 6 18M6 6l12 12" />
+    <svg
+      className="mt-0.5 h-5 w-5 shrink-0 text-red-600"
+      fill="none"
+      stroke="currentColor"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      strokeWidth="2"
+      viewBox="0 0 24 24"
+      aria-hidden="true"
+    >
+      <path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3Z" />
+      <path d="M12 9v4" />
+      <path d="M12 17h.01" />
     </svg>
   );
 }

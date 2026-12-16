@@ -122,8 +122,12 @@ export default function ForecastPreviewPanel({
     if (stock === 0) {
       const qty = Math.max(threshold, Math.round(need * 2)) || 100;
       return {
-        title: `Order Needed (+${formatNumber(qty)})`,
-        detail: "Out of stock; request replenishment",
+        title: isBhw
+          ? `Request Needed (+${formatNumber(qty)})`
+          : `Restock Needed (+${formatNumber(qty)})`,
+        detail: isBhw
+          ? "Out of stock; request from CHO"
+          : "Out of stock; Add Stock when supplied",
         tone: "red",
       };
     }
@@ -133,8 +137,12 @@ export default function ForecastPreviewPanel({
     const shortage = targetBuffer - stock;
     if (shortage > 0 && (stock <= threshold || (need > 0 && stock < need))) {
       return {
-        title: `Order +${formatNumber(shortage)} units`,
-        detail: "Stock is low; order more to stay safe",
+        title: isBhw
+          ? `Request +${formatNumber(shortage)} units`
+          : `Restock +${formatNumber(shortage)} units`,
+        detail: isBhw
+          ? "Stock is low; request from CHO"
+          : "Low stock; Add Stock when supplied",
         tone: "orange",
       };
     }
@@ -143,7 +151,9 @@ export default function ForecastPreviewPanel({
     if (need > 0 && stock > need * 3) {
       return {
         title: "Plenty in Stock",
-        detail: "Current stock is enough; no order needed",
+        detail: isBhw
+          ? "Current stock is enough; no request needed"
+          : "Current stock is enough; no restock needed",
         tone: "teal",
       };
     }
@@ -359,22 +369,6 @@ export default function ForecastPreviewPanel({
           </table>
         </div>
       )}
-
-      {/* Simple Explanatory Footer */}
-      <div className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-[#CFDDE0]/60 pt-2 text-[10.5px] text-[#5B7077]">
-        <p>
-          <strong className="font-semibold text-[#1B2B30]">How this works:</strong> PRDS estimates how many medicine units patients will need next month based on recent visits. A supply of <span className="font-semibold text-[#2D7A5D]">1 to 3 months</span> is ideal.
-        </p>
-        {onNavigate && (
-          <button
-            type="button"
-            onClick={onNavigate}
-            className="font-bold text-[#34769B] hover:text-[#1F4A66] hover:underline transition"
-          >
-            Open Full Forecasting Module →
-          </button>
-        )}
-      </div>
     </Panel>
   );
 }

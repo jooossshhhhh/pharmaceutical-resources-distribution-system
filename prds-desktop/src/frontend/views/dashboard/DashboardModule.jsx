@@ -12,6 +12,8 @@ import {
 
 import AdminShell from "../../components/layout/AdminShell";
 import { useAuth } from "../../context/useAuth";
+import { useDomainRefresh } from "../../hooks/useDomainRefresh";
+import { PRDS_DOMAINS } from "@shared/utils/dataRefreshBus";
 import { logoutUser } from "@backend/services/auth/authService";
 import { supabase } from "@backend/client/supabase";
 import { saveSnapshot, getSnapshot, STORAGE_KEYS } from "@backend/database/snapshotStore";
@@ -31,10 +33,11 @@ import {
   aggregateFacilityDistribution,
   aggregateTopMedicines,
 } from "@shared/utils/reportUtils";
-import { buildForecastAnalytics } from "@shared/utils/forecastingUtils";
 import {
+  buildDashboardForecastPreview,
   buildFacilityDemand,
   buildFacilityStockStatus,
+  buildMonthlyDispensingChartRows,
   compileDashboardSnapshot,
   emptyStats,
   formatDateTime,
@@ -48,7 +51,6 @@ import {
   getStockStatus,
 } from "@shared/utils/dashboardUtils";
 import { formatFacilityName } from "@shared/utils/facilityFormat";
-import { reconcileConfirmedReturnsIntoInventory } from "@backend/services/stockReturnsService";
 
 const defaultRequestStatus = {
   APPROVED: 0,
@@ -82,13 +84,13 @@ const getDisplayValue = (value) => {
   return typeof value === "number" ? formatNumber(value) : (value ?? "-");
 };
 
-const getCachedDashboardStats = (snapshot) => {
+const getCachedDashboardStats = (snapshot, facilityId = null) => {
   if (!snapshot) return emptyStats;
   const cachedStats = snapshot.stats || {};
   return {
     ...emptyStats,
     ...cachedStats,
-    ...getDashboardInventoryMetrics(snapshot.inventoryRows || []),
+    ...getDashboardInventoryMetrics(snapshot.inventoryRows || [], { facilityId }),
     dispensedThisMonth: cachedStats.dispensedThisMonth ?? null,
     activePatients: cachedStats.activePatients ?? null,
   };
@@ -102,14 +104,6 @@ const formatRequestStatus = (status) => {
   return status?.charAt(0) + status?.slice(1).toLowerCase();
 };
 
-const daysUntil = (dateString) => {
-  if (!dateString) {
-    return null;
-  }
-
-  return Math.ceil((new Date(dateString) - new Date()) / 86400000);
-};
-
 const formatLocalDate = (date) => {
   const year = date.getFullYear();
   const month = String(date.getMonth() + 1).padStart(2, "0");
@@ -117,24 +111,8 @@ const formatLocalDate = (date) => {
   return `${year}-${month}-${day}`;
 };
 
-const expiringTone = (days) => {
-  if (days == null) {
-    return "bg-[#E5EFF1] text-[#5B7077]";
-  }
-
-  if (days <= 30) {
-    return "bg-[#FBE9E3] text-[#8F3F2B] border border-[#D9826B]/25";
-  }
-
-  if (days <= 60) {
-    return "bg-[#E3EEF5] text-[#1F4A66] border border-[#34769B]/25";
-  }
-
-  return "bg-[#E5EFF1] text-[#5B7077]";
-};
-
 export default function DashboardModule() {
-  const { profile } = useAuth();
+  const { profile, supabaseUser } = useAuth();
   const navigate = useNavigate();
   const isOffline = !useNetworkStatus();
   const isBhw = profile?.role === "BHW";
@@ -143,7 +121,7 @@ export default function DashboardModule() {
 
   const cachedDashboard = useMemo(() => {
     const direct = getSnapshot(STORAGE_KEYS.DASHBOARD, null);
-    if (direct?.stats && (!isBhw || direct.facilityId === myFacilityId)) {
+    if (direct?.stats && (!myFacilityId || direct.facilityId === myFacilityId)) {
       return direct;
     }
     return compileDashboardSnapshot({
@@ -152,26 +130,35 @@ export default function DashboardModule() {
       patients: getSnapshot(STORAGE_KEYS.PATIENTS, []) || [],
       requests: getSnapshot(STORAGE_KEYS.REQUESTS, []) || [],
       dispensing: getSnapshot(STORAGE_KEYS.DISPENSING, []) || [],
+      dispensingSummary: getSnapshot(STORAGE_KEYS.DISPENSING_SUMMARY, []) || [],
+      thresholds: getSnapshot(STORAGE_KEYS.THRESHOLDS, []) || [],
       forecasting: getSnapshot(STORAGE_KEYS.FORECASTING, []) || [],
       users: getSnapshot(STORAGE_KEYS.USERS, []) || [],
       facilityId: myFacilityId,
       role: profile?.role,
     });
-  }, [isBhw, myFacilityId, profile?.role]);
+  }, [myFacilityId, profile?.role]);
 
-  const [stats, setStats] = useState(() => getCachedDashboardStats(cachedDashboard));
+  const [stats, setStats] = useState(() => getCachedDashboardStats(cachedDashboard, myFacilityId));
   const [facilities, setFacilities] = useState(() => cachedDashboard?.facilities || []);
   const [forecastRows, setForecastRows] = useState(() => cachedDashboard?.forecastRows || []);
   const [recentRequests, setRecentRequests] = useState(() => cachedDashboard?.recentRequests || []);
   const [stockAlertRows, setStockAlertRows] = useState(() => cachedDashboard?.stockAlertRows || cachedDashboard?.lowStockRows || []);
-  const [expiringRows, setExpiringRows] = useState(() => cachedDashboard?.expiringRows || []);
-  const [dispensingRows, setDispensingRows] = useState(() => cachedDashboard?.dispensingRows || []);
+  const [, setExpiringRows] = useState(() => cachedDashboard?.expiringRows || []);
+  const [, setDispensingRows] = useState(() => cachedDashboard?.dispensingRows || []);
+  const [dispensingSummaryRows, setDispensingSummaryRows] = useState(
+    () => cachedDashboard?.dispensingSummaryRows || getSnapshot(STORAGE_KEYS.DISPENSING_SUMMARY, []) || []
+  );
+  const [thresholdRows, setThresholdRows] = useState(
+    () => cachedDashboard?.thresholdRows || getSnapshot(STORAGE_KEYS.THRESHOLDS, []) || []
+  );
   const [rawDispensing, setRawDispensing] = useState(() => cachedDashboard?.rawDispensing || getSnapshot(STORAGE_KEYS.DISPENSING, []) || []);
   const [allRequests, setAllRequests] = useState(() => cachedDashboard?.allRequests || getSnapshot(STORAGE_KEYS.REQUESTS, []) || []);
   const [requestStatus, setRequestStatus] = useState(() => cachedDashboard?.requestStatus || defaultRequestStatus);
   const [stockStatusByFacility, setStockStatusByFacility] = useState(() => cachedDashboard?.stockStatusByFacility || {});
   const [inventoryRows, setInventoryRows] = useState(() => cachedDashboard?.inventoryRows || []);
   const [demandByFacility, setDemandByFacility] = useState(() => cachedDashboard?.demandByFacility || {});
+  const [catalogMedicines, setCatalogMedicines] = useState(() => getSnapshot(STORAGE_KEYS.MEDICINES, []) || []);
   const [isLoading, setIsLoading] = useState(() => !cachedDashboard);
   const [dashboardError, setDashboardError] = useState("");
   const [lastRefreshedAt, setLastRefreshedAt] = useState(() => cachedDashboard?.refreshedAt || null);
@@ -197,59 +184,39 @@ export default function DashboardModule() {
       dispensingRows: rawDispensing,
       requestRows: allRequests,
       inventoryRows,
+      medicinesMap: new Map((catalogMedicines || []).map((m) => [String(m.id), m])),
       monthScope: true,
       year: now.getFullYear(),
       month: now.getMonth() + 1,
       limit: 5,
     });
-  }, [rawDispensing, allRequests, inventoryRows]);
+  }, [rawDispensing, allRequests, inventoryRows, catalogMedicines]);
 
   const forecastPreviewData = useMemo(() => {
-    const summaryMap = new Map();
-
-    (rawDispensing || []).forEach((row) => {
-      if (row.voided_at || !row.medicine_id) return;
-      const dateStr = row.dispense_date || row.created_at;
-      if (!dateStr) return;
-      const monthKey = `${String(dateStr).slice(0, 7)}-01`;
-      const key = `${row.medicine_id}:${monthKey}`;
-      const cur = summaryMap.get(key) || {
-        medicine_id: row.medicine_id,
-        month: monthKey,
-        total_dispensed: 0,
-      };
-      cur.total_dispensed += Number(row.quantity || 0);
-      summaryMap.set(key, cur);
-    });
-
-    (allRequests || []).forEach((req) => {
-      if (req.status !== "COMPLETED" && req.status !== "DISPENSED") return;
-      const dateStr = req.approved_at || req.request_date;
-      if (!dateStr) return;
-      const monthKey = `${String(dateStr).slice(0, 7)}-01`;
-      (req.items || []).forEach((item) => {
-        if (!item.medicine_id) return;
-        const key = `${item.medicine_id}:${monthKey}`;
-        const cur = summaryMap.get(key) || {
-          medicine_id: item.medicine_id,
-          month: monthKey,
-          total_dispensed: 0,
-        };
-        cur.total_dispensed += Number(item.quantity || 0);
-        summaryMap.set(key, cur);
-      });
-    });
-
-    const dispensingSummaryRows = Array.from(summaryMap.values());
-
-    return buildForecastAnalytics({
-      dispensingRows: dispensingSummaryRows,
+    return buildDashboardForecastPreview({
+      dispensingSummaryRows,
+      rawDispensing,
+      requestRows: allRequests,
       forecastRows,
       inventoryRows,
+      thresholdRows,
+      medicines: catalogMedicines,
       facilities,
-      monthWindow: 1,
+      facilityId: myFacilityId,
+      isBhw,
     });
-  }, [rawDispensing, allRequests, forecastRows, inventoryRows, facilities]);
+  }, [
+    dispensingSummaryRows,
+    rawDispensing,
+    allRequests,
+    forecastRows,
+    inventoryRows,
+    thresholdRows,
+    catalogMedicines,
+    facilities,
+    myFacilityId,
+    isBhw,
+  ]);
 
   const totalProjectedDemand = useMemo(() => {
     return (forecastPreviewData?.trendingMedicines || []).reduce(
@@ -336,13 +303,15 @@ export default function DashboardModule() {
   const loadDashboardFromLocal = () => {
     const direct = getSnapshot(STORAGE_KEYS.DASHBOARD, null);
     let dashboardData = direct;
-    if (!dashboardData?.stats || (isBhw && dashboardData.facilityId !== myFacilityId)) {
+    if (!dashboardData?.stats || (myFacilityId && dashboardData.facilityId !== myFacilityId)) {
       dashboardData = compileDashboardSnapshot({
         inventory: getSnapshot(STORAGE_KEYS.INVENTORY, []) || [],
         facilities: getSnapshot(STORAGE_KEYS.FACILITIES, []) || [],
         patients: getSnapshot(STORAGE_KEYS.PATIENTS, []) || [],
         requests: getSnapshot(STORAGE_KEYS.REQUESTS, []) || [],
         dispensing: getSnapshot(STORAGE_KEYS.DISPENSING, []) || [],
+        dispensingSummary: getSnapshot(STORAGE_KEYS.DISPENSING_SUMMARY, []) || [],
+        thresholds: getSnapshot(STORAGE_KEYS.THRESHOLDS, []) || [],
         forecasting: getSnapshot(STORAGE_KEYS.FORECASTING, []) || [],
         users: getSnapshot(STORAGE_KEYS.USERS, []) || [],
         facilityId: myFacilityId,
@@ -351,12 +320,22 @@ export default function DashboardModule() {
     }
 
     if (dashboardData) {
-      setStats(getCachedDashboardStats(dashboardData));
+      setStats(getCachedDashboardStats(dashboardData, myFacilityId));
       setFacilities(dashboardData.facilities || []);
       setForecastRows(dashboardData.forecastRows || []);
       setStockAlertRows(dashboardData.stockAlertRows || dashboardData.lowStockRows || []);
       setExpiringRows(dashboardData.expiringRows || []);
       setDispensingRows(dashboardData.dispensingRows || []);
+      setDispensingSummaryRows(
+        dashboardData.dispensingSummaryRows ||
+        getSnapshot(STORAGE_KEYS.DISPENSING_SUMMARY, []) ||
+        []
+      );
+      setThresholdRows(
+        dashboardData.thresholdRows ||
+        getSnapshot(STORAGE_KEYS.THRESHOLDS, []) ||
+        []
+      );
       setRawDispensing(
         dashboardData.rawDispensing ||
         getSnapshot(STORAGE_KEYS.DISPENSING, []) ||
@@ -372,6 +351,7 @@ export default function DashboardModule() {
       setInventoryRows(dashboardData.inventoryRows || []);
       setDemandByFacility(dashboardData.demandByFacility || {});
       setRecentRequests(dashboardData.recentRequests || []);
+      setCatalogMedicines(getSnapshot(STORAGE_KEYS.MEDICINES, []) || []);
       setLastRefreshedAt(dashboardData.refreshedAt || localStorage.getItem(STORAGE_KEYS.LAST_SYNC_TIME) || null);
     }
     setIsLoading(false);
@@ -408,8 +388,10 @@ export default function DashboardModule() {
         requestRowsResult,
         recentRequestsResult,
         dispensingResult,
+        dispensingSummaryResult,
         activePatientsResult,
         thresholdsResult,
+        medicinesResult,
       ] = await Promise.all([
         scope(
           supabase
@@ -418,10 +400,10 @@ export default function DashboardModule() {
             .eq("status", "PENDING")
         ),
         (isBhw && myFacilityId
-          ? supabase.from("facilities").select("id, facility_name, facility_code, facility_type, address, status, latitude, longitude").eq("id", myFacilityId)
+          ? supabase.from("facilities").select("id, facility_name, facility_code, facility_type, address, status, connectivity_mode, latitude, longitude").eq("id", myFacilityId)
           : supabase
           .from("facilities")
-          .select("id, facility_name, facility_code, facility_type, address, status, latitude, longitude")
+          .select("id, facility_name, facility_code, facility_type, address, status, connectivity_mode, latitude, longitude")
           .eq("status", "ACTIVE")
           .order("facility_name", { ascending: true })),
         fetchAllRows(() => scope(
@@ -433,26 +415,35 @@ export default function DashboardModule() {
             batch_number,
             expiration_date,
             unit_cost,
+            intake_type,
+            origin_facility_id,
+            po_number,
+            status,
+            disposed_at,
             medicine:medicines(generic_name, dosage, unit_of_measure),
             facility:facilities!inventory_facility_id_fkey(id, facility_name, facility_code)
           `)
             .order("expiration_date", { ascending: true })
             .order("id", { ascending: true })
         )),
-        scope(
-          supabase
-            .from("forecasting")
-            .select(`
-              id,
-              medicine_id,
-              facility_id,
-              forecast_month,
-              predicted_quantity,
-              medicine:medicines(generic_name, dosage, unit_of_measure)
-            `)
-            .order("forecast_month", { ascending: false })
-            .limit(48)
-        ),
+        fetchAllRows(() =>
+          scope(
+            supabase
+              .from("forecasting")
+              .select(`
+                id,
+                medicine_id,
+                facility_id,
+                forecast_month,
+                predicted_quantity,
+                medicine:medicines(generic_name, dosage, unit_of_measure)
+              `)
+              .order("forecast_month", { ascending: false })
+              .order("id", { ascending: true })
+          )
+        )
+          .then((data) => ({ data, error: null }))
+          .catch((error) => ({ data: [], error })),
         dashboardConfig.canReviewUsers
           ? supabase.from("profiles").select("id", { count: "exact", head: true }).eq("status", "PENDING")
           : Promise.resolve({ data: [], count: 0, error: null }),
@@ -513,6 +504,16 @@ export default function DashboardModule() {
             .order("dispense_date", { ascending: true })
             .order("id", { ascending: true })
         )),
+        fetchAllRows(() => scope(
+          supabase
+            .from("monthly_dispensing_summary")
+            .select("facility_id, medicine_id, month, total_dispensed")
+            .order("month", { ascending: true })
+            .order("facility_id", { ascending: true })
+            .order("medicine_id", { ascending: true })
+        ))
+          .then((data) => ({ data, error: null }))
+          .catch((error) => ({ data: null, error })),
         scope(
           supabase
             .from("patients")
@@ -524,43 +525,74 @@ export default function DashboardModule() {
             .from("facility_medicine_thresholds")
             .select("facility_id, medicine_id, threshold")
         ),
+        supabase
+          .from("medicines")
+          .select("id, generic_name, dosage, unit_of_measure, categories")
+          .order("generic_name", { ascending: true }),
       ]);
 
-      const results = [
-        pendingRequestsResult,
-        facilityRowsResult,
-        inventoryResult,
-        forecastResult,
-        pendingApprovalsResult,
-        requestRowsResult,
-        recentRequestsResult,
-        dispensingResult,
-        activePatientsResult,
-        thresholdsResult,
-      ];
-      const firstError = results.find((result) => result?.error)?.error;
+      if (facilityRowsResult?.error) {
+        throw facilityRowsResult.error;
+      }
+      if (forecastResult?.error) {
+        console.warn("[Dashboard] Optional forecast query warning:", forecastResult.error);
+      }
+      if (dispensingSummaryResult?.error) {
+        console.warn("[Dashboard] Optional dispensing summary query warning:", dispensingSummaryResult.error);
+      }
+      if (thresholdsResult?.error) {
+        console.warn("[Dashboard] Optional thresholds query warning:", thresholdsResult.error);
+      }
+      if (medicinesResult?.error) {
+        console.warn("[Dashboard] Optional medicines query warning:", medicinesResult.error);
+      }
+      if (recentRequestsResult?.error) {
+        console.warn("[Dashboard] Optional recent requests query warning:", recentRequestsResult.error);
+      }
 
-      if (firstError) {
-        throw firstError;
+      if (medicinesResult?.data?.length) {
+        setCatalogMedicines(medicinesResult.data);
+        saveSnapshot(STORAGE_KEYS.MEDICINES, medicinesResult.data);
+      }
+
+      const liveDispensingSummaryData = dispensingSummaryResult?.error
+        ? getSnapshot(STORAGE_KEYS.DISPENSING_SUMMARY, []) || []
+        : (dispensingSummaryResult?.data || []);
+      if (!dispensingSummaryResult?.error && dispensingSummaryResult?.data) {
+        saveSnapshot(STORAGE_KEYS.DISPENSING_SUMMARY, liveDispensingSummaryData);
+      }
+
+      const liveThresholdsData = thresholdsResult?.error
+        ? getSnapshot(STORAGE_KEYS.THRESHOLDS, []) || []
+        : (thresholdsResult?.data || []);
+      if (!isBhw && !thresholdsResult?.error && thresholdsResult?.data) {
+        saveSnapshot(STORAGE_KEYS.THRESHOLDS, liveThresholdsData);
       }
 
       const scopedFacilities = facilityRowsResult.data || [];
       const thresholdMap = new Map();
-      (thresholdsResult?.data || []).forEach((t) => {
+      liveThresholdsData.forEach((t) => {
         if (t.facility_id && t.medicine_id) {
           thresholdMap.set(`${t.facility_id}:${t.medicine_id}`, Number(t.threshold || 0));
         }
       });
-      const rawInventoryData = (inventoryResult || []).map((row) => ({
-        ...row,
-        threshold: thresholdMap.get(`${row.facility_id}:${row.medicine_id}`) ?? 0,
-      }));
-      const inventoryData = await reconcileConfirmedReturnsIntoInventory(rawInventoryData, {
-        facilities: scopedFacilities,
+      const rawInventoryData = (inventoryResult || [])
+        .filter(
+          (row) =>
+            !String(row?.id || "").startsWith("inv_ret_") &&
+            row?.intake_type !== "RETURN" &&
+            !row?.origin_facility_id &&
+            !(typeof row?.po_number === "string" && row.po_number.startsWith("RET-"))
+        )
+        .map((row) => ({
+          ...row,
+          threshold: thresholdMap.get(`${row.facility_id}:${row.medicine_id}`) ?? 0,
+        }));
+      const inventoryData = rawInventoryData;
+      const inventoryMetrics = getDashboardInventoryMetrics(inventoryData, {
+        facilityId: myFacilityId,
       });
-      const inventoryMetrics = getDashboardInventoryMetrics(inventoryData);
       const stockedRows = inventoryData.filter((row) => Number(row.quantity || 0) > 0);
-      const riskRank = { CRITICAL: 0, LOW: 1 };
       const expiringCutoff = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 90);
       const todayDate = formatLocalDate(now);
       const cutoffDate = formatLocalDate(expiringCutoff);
@@ -582,37 +614,59 @@ export default function DashboardModule() {
         },
         { ...defaultRequestStatus }
       );
-      const requestRows = (recentRequestsResult.data || []).map((request) => {
+      const requestRows = (recentRequestsResult?.data || []).map((request) => {
+        if (!request) return null;
         const firstItem = request.items?.[0];
         const medicine = firstItem?.medicine;
 
         const medicineLabel = medicine
           ? `${medicine.generic_name || "Medicine"} ${medicine.dosage || ""}`.trim()
           : "Medicine request";
+
+        let dateStr = "";
+        if (request.request_date) {
+          const rawDate = String(request.request_date).trim();
+          if (/^\d{4}-\d{2}-\d{2}$/.test(rawDate)) {
+            dateStr = rawDate;
+          } else {
+            try {
+              const parsedDate = new Date(rawDate);
+              if (!Number.isNaN(parsedDate.getTime())) {
+                dateStr = formatLocalDate(parsedDate);
+              }
+            } catch {
+              // Unparseable request_date — leave dateStr blank.
+            }
+          }
+        }
+
+        const idStr = String(request.id || "");
+        const shortId = idStr.length >= 8 ? idStr.slice(0, 8).toUpperCase() : idStr.toUpperCase();
+
         return {
-          date: request.request_date ? new Date(request.request_date).toISOString().slice(0, 10) : "",
+          date: dateStr,
           facility: request.facility?.facility_name || "Facility not assigned",
           id: request.id,
-          shortId: request.id.slice(0, 8).toUpperCase(),
+          shortId,
           itemCount: request.items?.length || 0,
           medicine: request.items?.length > 1 ? `${medicineLabel} + ${request.items.length - 1} more` : medicineLabel,
-          quantity: request.items?.reduce((sum, item) => sum + Number(item.quantity || 0), 0),
+          quantity: request.items?.reduce((sum, item) => sum + Number(item?.quantity || 0), 0) || 0,
           status: request.status,
         };
+      }).filter(Boolean);
+
+      const dispensingChartData = buildMonthlyDispensingChartRows({
+        dispensingSummaryRows: liveDispensingSummaryData,
+        rawDispensing: dispensingResult || [],
+        facilityId: myFacilityId,
+        isBhw,
       });
-      const chartMonthRows = new Map();
-      for (const row of dispensingResult || []) {
-        const date = new Date(row.dispense_date);
-        const month = `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-01`;
-        chartMonthRows.set(month, (chartMonthRows.get(month) || 0) + Number(row.quantity || 0));
-      }
-      const dispensingChartData = [...chartMonthRows].map(([month, total_dispensed]) => ({ month, total_dispensed }));
 
       const compiledStats = {
         ...inventoryMetrics,
         dispensedThisMonth: getMonthlyDispensedQuantity(
           dispensingResult || [],
-          requestRowsData,
+          isBhw ? [] : requestRowsData,
           now
         ),
         activePatients: activePatientsResult.count || 0,
@@ -626,6 +680,8 @@ export default function DashboardModule() {
       setStockAlertRows(stockAlertRows);
       setExpiringRows(expiringRows);
       setDispensingRows(dispensingChartData);
+      setDispensingSummaryRows(liveDispensingSummaryData);
+      setThresholdRows(liveThresholdsData);
       setRawDispensing(dispensingResult || []);
       setAllRequests(requestRowsData);
       setRequestStatus(statusSummary);
@@ -643,6 +699,8 @@ export default function DashboardModule() {
         stockAlertRows,
         expiringRows,
         dispensingRows: dispensingChartData,
+        dispensingSummaryRows: liveDispensingSummaryData,
+        thresholdRows: liveThresholdsData,
         rawDispensing: dispensingResult || [],
         allRequests: requestRowsData,
         requestStatus: statusSummary,
@@ -650,10 +708,11 @@ export default function DashboardModule() {
         inventoryRows: inventoryData,
         demandByFacility: buildFacilityDemand(forecastResult.data || []),
         recentRequests: requestRows,
+        facilityId: myFacilityId,
         refreshedAt,
       });
     } catch (error) {
-      console.warn("Dashboard online fetch failed, using snapshot:", error);
+      console.error("[Dashboard] Online load failed:", error);
       const isConnError =
         !isCurrentNetworkOnline() ||
         error?.message?.toLowerCase().includes("failed to fetch") ||
@@ -686,15 +745,32 @@ export default function DashboardModule() {
   };
 
   useEffect(() => {
-    if (isOffline) {
-      loadDashboardFromLocal();
-      return undefined;
-    }
-    const timerId = window.setTimeout(loadDashboard, 0);
+    const loader = isOffline ? loadDashboardFromLocal : loadDashboard;
+    const timerId = window.setTimeout(loader, 0);
     return () => window.clearTimeout(timerId);
-    // Re-fetch when network availability changes; the callback uses current module state.
+    // Re-fetch when network availability or active authenticated user changes; the callback uses current module state.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [isOffline, myFacilityId, profile?.role]);
+  }, [isOffline, myFacilityId, profile?.role, supabaseUser?.id]);
+
+  useDomainRefresh(
+    [
+      PRDS_DOMAINS.MEDICINES,
+      PRDS_DOMAINS.FACILITIES,
+      PRDS_DOMAINS.INVENTORY,
+      PRDS_DOMAINS.REQUESTS,
+      PRDS_DOMAINS.DISPENSING,
+      PRDS_DOMAINS.STOCK_RETURNS,
+      PRDS_DOMAINS.OTHER_PROGRAMS,
+      PRDS_DOMAINS.FORECASTING,
+    ],
+    () => {
+      if (isOffline) {
+        loadDashboardFromLocal();
+      } else {
+        loadDashboard();
+      }
+    }
+  );
 
   return (
     <AdminShell currentDateTime={today} profile={profile} onSignOut={logoutUser}>
@@ -921,23 +997,23 @@ export default function DashboardModule() {
         <DailyTrendChart data={dailyTrendData} monthName={currentMonthName} />
       </section>
 
-      {/* Analytics & Pipeline (Report Module Top Medicines, Facility Distribution, & Request Pipeline) */}
+      {/* Analytics & Pipeline (Report Module Top Medicines, Facility Distribution, & Request Status) */}
       <section className="mt-3 grid gap-3 lg:grid-cols-3">
         <TopMedicinesChart
           data={topMedicinesData}
           title="Top Dispensed Medicines"
-          subtitle={`${currentMonthName} by volume`}
+          subtitle=""
           emptyMessage="No dispensing recorded for this month yet."
         />
         <FacilityDistributionChart
           data={facilityDistributionData}
           title="Distribution by Health Center"
-          subtitle="CHO vs. Barangay Centers"
+          subtitle=""
           emptyMessage="No distribution records for this month yet."
         />
         <RequestStatusChart
           rows={requestStatus}
-          title="Request Status Pipeline"
+          title="Request Status"
           subtitle="All requests"
         />
       </section>
@@ -961,18 +1037,19 @@ export default function DashboardModule() {
             fitToCoverage
             mapClassName="min-h-[26rem] md:min-h-[30rem]"
             demandByFacility={demandByFacility}
-            description="Facility locations, stock health, and coverage across Naga City health network."
+            description="Barangay health center locations, stock health, and forecasted demand across Naga City."
             eyebrow="Geographic Health Network"
             facilities={facilities}
             forecastTotal={forecastTotal}
             inventoryRows={inventoryRows}
             lowStockCount={stats.criticalStock + stats.lowStock}
+            mode="stock"
             previewMode={false}
             showExpand={true}
             showMetrics={true}
             showFacilityDirectory={profile?.role === "PHARMA_II"}
             stockStatusByFacility={stockStatusByFacility}
-            title={dashboardConfig.coverageLabel || "City of Naga Health Center Coverage & Facility Network"}
+            title={dashboardConfig.coverageLabel || "City of Naga Health Center Network"}
           />
         </section>
       )}

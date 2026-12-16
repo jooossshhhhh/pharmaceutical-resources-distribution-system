@@ -6,7 +6,7 @@ import { isProfileRegistrationComplete } from "@backend/services/auth/profileSer
 import { getCachedUserSession } from "@backend/database/snapshotStore";
 
 export default function ProtectedRoutes() {
-  const { isAuthenticated, isProfileApproved, loading, profile } = useAuth();
+  const { isAuthenticated, loading, profile } = useAuth();
   const [maxLoadingReached, setMaxLoadingReached] = useState(false);
 
   useEffect(() => {

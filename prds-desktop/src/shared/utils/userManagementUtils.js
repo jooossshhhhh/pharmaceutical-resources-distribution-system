@@ -163,3 +163,87 @@ export const filterUsers = (
     );
   });
 };
+
+export const hasUserStatusChanged = (currentStatus, nextStatus) => {
+  const current = String(currentStatus || "").trim().toUpperCase();
+  const next = String(nextStatus || "").trim().toUpperCase();
+  return Boolean(next && current !== next);
+};
+
+export const getStatusChangeConfirmationMeta = (nextStatus) => {
+  const normalized = String(nextStatus || "").trim().toUpperCase();
+
+  if (normalized === "DEACTIVATED") {
+    return {
+      status: "DEACTIVATED",
+      title: "Deactivate User Account",
+      description:
+        "Are you sure you want to deactivate this user account? Their access to PRDS will be revoked immediately.",
+      confirmLabel: "Deactivate Account",
+      tone: "danger",
+    };
+  }
+
+  if (normalized === "ACTIVE") {
+    return {
+      status: "ACTIVE",
+      title: "Activate User Account",
+      description:
+        "Are you sure you want to activate this user account? The user will immediately be able to sign in and access their assigned workspace.",
+      confirmLabel: "Activate Account",
+      tone: "emerald",
+    };
+  }
+
+  return {
+    status: "PENDING",
+    title: "Mark Account as Pending",
+    description:
+      "Are you sure you want to mark this user account as Pending? The user will not be able to access operational modules until approved again.",
+    confirmLabel: "Mark as Pending",
+    tone: "amber",
+  };
+};
+
+/**
+ * Validates that an account has all required profile details and an assigned
+ * facility before it can be approved / activated (`status === "ACTIVE"`).
+ */
+export const validateUserApprovalFields = (user, nextValues = {}) => {
+  const targetStatus = String(nextValues.status ?? user?.status ?? "")
+    .trim()
+    .toUpperCase();
+
+  if (targetStatus !== "ACTIVE") {
+    return { valid: true, error: "", missingFields: [] };
+  }
+
+  const firstName = String(nextValues.first_name ?? user?.first_name ?? "").trim();
+  const lastName = String(nextValues.last_name ?? user?.last_name ?? "").trim();
+  const email = String(nextValues.email ?? user?.email ?? "").trim();
+  const phone = String(nextValues.phone_number ?? user?.phone_number ?? "").trim();
+  const role = String(nextValues.role ?? user?.role ?? "").trim();
+  const facilityId = String(nextValues.facility_id ?? user?.facility_id ?? "").trim();
+
+  const missingFields = [];
+  if (!firstName) missingFields.push("First Name");
+  if (!lastName) missingFields.push("Last Name");
+  if (!email && !phone) missingFields.push("Email or Phone Number");
+  if (!role) missingFields.push("Role");
+  if (!facilityId) missingFields.push("Assigned Facility");
+
+  if (missingFields.length === 0) {
+    return { valid: true, error: "", missingFields: [] };
+  }
+
+  const error =
+    missingFields.length === 1 && missingFields[0] === "Assigned Facility"
+      ? "Please assign a facility to this user before approving their account."
+      : `Please fulfill all required fields before approving this account (${missingFields.join(", ")}).`;
+
+  return {
+    valid: false,
+    error,
+    missingFields,
+  };
+};

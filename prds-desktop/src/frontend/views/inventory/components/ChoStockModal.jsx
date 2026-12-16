@@ -20,7 +20,6 @@ import {
 import ModalShell from "../../../components/ModalShell";
 import { Field, InventoryLotTable, PlusIcon, SelectField } from "../inventoryComponents";
 import {
-  calculateDynamicThreshold,
   calculatePoTotals,
   formatCurrency,
   formatDate,
@@ -56,7 +55,6 @@ export function ChoStockModal({
   onAddPoItem,
   onRemovePoItem,
   onSubmit,
-  onEdit,
   onEditLot,
   onDisposeLot,
   onCancelEdit,
@@ -127,13 +125,15 @@ export function ChoStockModal({
   }, [isEditing, mode, selectedItem?.id, step]);
 
   useEffect(() => {
-    setStep("input");
-    setStepError("");
+    queueMicrotask(() => {
+      setStep("input");
+      setStepError("");
+    });
   }, [mode, selectedItem?.id]);
 
   useEffect(() => {
     if (error) {
-      setStepError(error);
+      queueMicrotask(() => setStepError(error));
     }
   }, [error]);
 
@@ -141,14 +141,14 @@ export function ChoStockModal({
 
   const poTotals = useMemo(
     () => calculatePoTotals(formValues?.items || []),
-    [formValues?.items]
+    [formValues]
   );
 
   const editLotSubtotal = useMemo(() => {
     const qty = Number(formValues?.quantity || 0);
     const cost = Number(formValues?.unit_cost || 0);
     return qty > 0 && cost > 0 ? qty * cost : null;
-  }, [formValues?.quantity, formValues?.unit_cost]);
+  }, [formValues]);
 
   const handleProceedToPreview = (e) => {
     if (e && typeof e.preventDefault === "function") {
@@ -1128,11 +1128,9 @@ export function ChoStockModal({
 function StockIntakePreview({
   formValues,
   medicines = [],
-  suppliers = [],
-  facilities = [],
+  _suppliers = [],
   poTotals,
 }) {
-  const selectedSupplier = suppliers.find((s) => s.id === formValues.supplier_id);
   const formattedDate = formValues.date_received
     ? new Date(formValues.date_received).toLocaleDateString("en-US", {
         year: "numeric",
@@ -1368,15 +1366,15 @@ function SearchableMedicinePicker({
 
   // Sync displayed search input whenever selectedMedicine changes
   useEffect(() => {
-    if (selectedMedicine) {
-      setSearchTerm(
-        `${selectedMedicine.generic_name}${
+    const nextSearchTerm = selectedMedicine
+      ? `${selectedMedicine.generic_name}${
           selectedMedicine.dosage ? ` (${selectedMedicine.dosage})` : ""
         }`
-      );
-    } else {
-      setSearchTerm("");
-    }
+      : "";
+    const timer = setTimeout(() => {
+      setSearchTerm(nextSearchTerm);
+    }, 0);
+    return () => clearTimeout(timer);
   }, [selectedMedicine]);
 
   useEffect(() => {
@@ -1774,7 +1772,7 @@ function StockDetailsHeader({ item, lots = [] }) {
           <dd className="mt-1">
             {isExpired ? (
               <span className="inline-flex rounded-full bg-red-100 px-2 py-0.5 text-xs font-black text-red-700">
-                Pending Condemnation
+                Awaiting Disposal
               </span>
             ) : (
               <span

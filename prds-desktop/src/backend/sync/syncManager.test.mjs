@@ -20,6 +20,7 @@ test("dispensing snapshot keeps the actual facility and dispenser", async () => 
 test("history snapshots paginate without fixed row caps", async () => {
   const source = await readFile(new URL("./syncManager.js", import.meta.url), "utf8");
   const historySources = [
+    'from("inventory")',
     'from("medicine_requests")',
     'from("medicine_dispensing")',
     'from("forecasting")',
@@ -33,18 +34,20 @@ test("history snapshots paginate without fixed row caps", async () => {
     assert.ok(query.includes(".order(\"id\""), `${table} should have a stable tie-breaker`);
     assert.ok(!query.includes(".limit("), `${table} should not have a hard row cap`);
   }
-  assert.equal((source.match(/fetchAllRows\(\(\) =>/g) || []).length, 4);
+  assert.equal((source.match(/fetchAllRows\(\(\) =>/g) || []).length, 10);
 });
 
 test("sync reports remaining pending work and retries terminal failures only on manual sync", async () => {
   const source = await readFile(new URL("./syncManager.js", import.meta.url), "utf8");
   const badge = await readFile(new URL("../../frontend/components/common/SyncStatusBadge.jsx", import.meta.url), "utf8");
+  const outboxModal = await readFile(new URL("../../frontend/components/layout/SyncOutboxModal.jsx", import.meta.url), "utf8");
 
   assert.match(source, /getPendingMutations/);
   assert.match(source, /still waiting to sync/);
   assert.match(source, /retryFailedMutations/);
   assert.match(source, /setInterval/);
-  assert.match(badge, /syncAllData\(\{ retryFailed: true \}\)/);
+  assert.match(badge, /<SyncOutboxModal/);
+  assert.match(outboxModal, /syncAllData\(\{ retryFailed: true \}\)/);
 });
 
 test("sync requires a cached owner and rejects results after a session change", async () => {
@@ -124,13 +127,13 @@ test("batchDeleteByIds chunks deletions by ID within parameter limits", async ()
   assert.deepEqual(executions[2].params, ["id-5"]);
 });
 
-test("syncManager includes delta watermark query, sync_tombstones, and stock deficit audits", async () => {
+test("syncManager includes delta watermark query, deleted_items_log, and stock deficit audits", async () => {
   const source = await readFile(new URL("./syncManager.js", import.meta.url), "utf8");
 
   assert.match(source, /getSafeWatermarkWindow/);
   assert.match(source, /getDatasetSyncWatermark/);
   assert.match(source, /setDatasetSyncWatermark/);
-  assert.match(source, /sync_tombstones/);
+  assert.match(source, /deleted_items_log/);
   assert.match(source, /stock_deficit_audits/);
   assert.match(source, /forceFullSync/);
   assert.match(source, /mergeSnapshotDelta/);
@@ -148,5 +151,86 @@ test("sqliteClient exports watermark functions and defines stock_deficit_audits 
   assert.match(source, /CREATE TABLE IF NOT EXISTS stock_deficit_audits/);
   assert.match(source, /idx_stock_deficit_facility/);
   assert.match(source, /idx_stock_deficit_status/);
+  assert.match(source, /PRAGMA journal_mode = WAL/);
+});
+
+test("syncManager initializes watermarks on full sync and enables optional sync tables", async () => {
+  const source = await readFile(new URL("./syncManager.js", import.meta.url), "utf8");
+
+  assert.match(source, /const unsupportedOptionalTables = new Set\(\)/);
+  const wmStart = source.indexOf("const updateWatermarkIfSuccess =");
+  const wmBlock = source.slice(wmStart, wmStart + 450);
+  assert.doesNotMatch(wmBlock, /usedWatermark !== null/);
+  assert.match(wmBlock, /setDatasetSyncWatermark\(datasetName, effectiveWatermarkIso/);
+});
+
+test("syncAllData aborts cloud pull when pending outbox mutations fail to drain", async () => {
+  const { syncAllData } = await import("./syncManager.js");
+  const { supabase, supabaseAuth } = await import("../client/supabase.js");
+  const { setNetworkOnlineState } = await import("./networkStatus.js");
+
+  const originalStorage = globalThis.localStorage;
+  const originalGetSession = supabaseAuth.auth.getSession;
+  const originalFrom = supabase.from;
+  const originalRpc = supabase.rpc;
+
+  const stored = new Map([
+    ["prds_desktop_user_session", JSON.stringify({ id: "usr-sync-1", email: "bhw@naga.gov.ph" })],
+    [
+      "prds_offline_outbox_queue",
+      JSON.stringify([
+        {
+          id: "mut-pending-1",
+          user_id: "usr-sync-1",
+          status: "PENDING",
+          mutation_type: "RPC",
+          target: "dispense_walk_in",
+          payload_json: JSON.stringify({ p_operation_id: "op-1" }),
+          retry_count: 0,
+          created_at: "2026-11-15T10:00:00Z",
+        },
+      ]),
+    ],
+  ]);
+
+  let fromCalled = false;
+  globalThis.localStorage = {
+    getItem: (key) => stored.get(key) ?? null,
+    setItem: (key, val) => stored.set(key, String(val)),
+    removeItem: (key) => stored.delete(key),
+    get length() { return stored.size; },
+    key: (idx) => [...stored.keys()][idx] ?? null,
+  };
+
+  setNetworkOnlineState(true);
+  supabaseAuth.auth.getSession = async () => ({
+    data: {
+      session: {
+        access_token: "valid-jwt",
+        expires_at: Math.floor(Date.now() / 1000) + 3600,
+        user: { id: "usr-sync-1" },
+      },
+    },
+    error: null,
+  });
+  supabase.rpc = async () => {
+    throw new TypeError("Failed to fetch");
+  };
+  supabase.from = () => {
+    fromCalled = true;
+    throw new Error("syncAllData must not pull cloud tables while outbox is non-empty");
+  };
+
+  try {
+    const result = await syncAllData();
+    assert.equal(result, false);
+    assert.equal(fromCalled, false);
+  } finally {
+    setNetworkOnlineState(true);
+    supabaseAuth.auth.getSession = originalGetSession;
+    supabase.from = originalFrom;
+    supabase.rpc = originalRpc;
+    globalThis.localStorage = originalStorage;
+  }
 });
 

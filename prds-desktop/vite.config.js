@@ -28,29 +28,26 @@ export default defineConfig({
     },
   },
   build: {
-    chunkSizeWarningLimit: 1000,
+    chunkSizeWarningLimit: 600,
     rollupOptions: {
       output: {
         manualChunks(id) {
-          if (id.includes("node_modules")) {
-            if (id.includes("recharts")) {
-              return "vendor-charts";
-            }
-            if (id.includes("leaflet") || id.includes("react-leaflet")) {
-              return "vendor-maps";
-            }
-            if (id.includes("lucide-react")) {
-              return "vendor-icons";
-            }
-            if (id.includes("@supabase")) {
-              return "vendor-supabase";
-            }
-            if (id.includes("xlsx")) {
-              return "vendor-xlsx";
-            }
-            if (id.includes("react-router-dom") || id.includes("react") || id.includes("react-dom")) {
-              return "vendor-react";
-            }
+          if (id.includes("node_modules/xlsx")) return "vendor-xlsx";
+          if (id.includes("node_modules/jspdf")) return "vendor-pdf";
+          if (id.includes("node_modules/recharts") || id.includes("node_modules/d3-")) {
+            return "vendor-charts";
+          }
+          if (id.includes("node_modules/@supabase")) return "vendor-supabase";
+          if (id.includes("node_modules/leaflet") || id.includes("node_modules/react-leaflet")) {
+            return "vendor-maps";
+          }
+          if (id.includes("node_modules/@tauri-apps")) return "vendor-tauri";
+          if (
+            id.includes("node_modules/react/") ||
+            id.includes("node_modules/react-dom/") ||
+            id.includes("node_modules/react-router")
+          ) {
+            return "vendor-react";
           }
         },
       },

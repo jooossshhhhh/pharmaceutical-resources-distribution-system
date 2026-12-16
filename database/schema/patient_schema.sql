@@ -11,6 +11,9 @@ create table patients (
     contact_number text,
     address text,
 
+    patient_category text not null default 'REGULAR',
+    patient_category_other text,
+
     facility_id uuid not null
         references facilities(id),
     created_by uuid default auth.uid()

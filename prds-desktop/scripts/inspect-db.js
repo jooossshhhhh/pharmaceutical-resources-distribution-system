@@ -20,7 +20,9 @@ try {
   const db = new DatabaseSync(dbPath);
   try {
     db.prepare("PRAGMA wal_checkpoint(PASSIVE)").get();
-  } catch {}
+  } catch {
+    // Checkpoint may fail if WAL is locked — safe to continue reading.
+  }
 
   const tables = db
     .prepare("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'")

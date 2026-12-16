@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef, useMemo } from "react";
+import { useState, useEffect, useRef } from "react";
 import { ChevronLeft, ChevronRight, ChevronDown, RotateCcw, Check } from "lucide-react";
 
 const MONTHS = [
@@ -28,7 +28,7 @@ export default function ReportCalendarWidget({ selectedDate, onSelectDate }) {
   // Synchronize viewDate when selectedDate changes externally
   useEffect(() => {
     if (selectedDate) {
-      setViewDate(new Date(selectedDate));
+      queueMicrotask(() => setViewDate(new Date(selectedDate)));
     }
   }, [selectedDate]);
 
@@ -67,13 +67,10 @@ export default function ReportCalendarWidget({ selectedDate, onSelectDate }) {
   const minYear = 2000;
 
   // Year options: from current year down to year 2000
-  const yearOptions = useMemo(() => {
-    const list = [];
-    for (let y = todayYear; y >= minYear; y--) {
-      list.push(y);
-    }
-    return list;
-  }, [todayYear]);
+  const yearOptions = [];
+  for (let y = todayYear; y >= minYear; y--) {
+    yearOptions.push(y);
+  }
 
   const prevMonth = () => {
     const nextDate = new Date(year, month - 1, 1);

@@ -30,7 +30,7 @@ function persistRecentExports(exportsList) {
   try {
     if (typeof localStorage === "undefined") return;
     const serializable = (exportsList || []).map((item) => {
-      const { blob, ...rest } = item;
+      const { blob: _blob, ...rest } = item;
       return rest;
     });
     localStorage.setItem(RECENT_EXPORTS_STORAGE_KEY, JSON.stringify(serializable));
@@ -132,7 +132,7 @@ export function saveDownloadPreferences(nextPreferences) {
 
 /**
  * Builds an export payload (Blob, normalized filename, and format).
- * Always standardizes on Microsoft Excel (.xlsx) format.
+ * Supports PDF blobs directly when requested, and standardizes table/data exports on Excel (.xlsx).
  */
 export function buildExportPayload({
   filename = "prds-export",
@@ -142,10 +142,32 @@ export function buildExportPayload({
   rows = [],
   buffer = null,
   blob = null,
-  format,
+  format = null,
 } = {}) {
+  const normalizedFormat = typeof format === "string" ? format.trim().toUpperCase() : "";
+  const isPdfExport =
+    normalizedFormat === "PDF" ||
+    /\.pdf$/i.test(String(filename || "").trim()) ||
+    blob?.type === "application/pdf";
+
+  if (isPdfExport && (blob || buffer)) {
+    const cleanPdfBase = String(filename || "prds-export").replace(/\.(csv|xlsx|xls|pdf)$/i, "");
+    const pdfBlob =
+      blob instanceof Blob
+        ? blob.type === "application/pdf"
+          ? blob
+          : new Blob([blob], { type: "application/pdf" })
+        : new Blob([buffer], { type: "application/pdf" });
+    return {
+      filename: `${cleanPdfBase}.pdf`,
+      format: "PDF",
+      blob: pdfBlob,
+      size: pdfBlob.size,
+    };
+  }
+
   const rawCsv = csv || (typeof data === "string" ? data : "");
-  const cleanBase = filename.replace(/\.(csv|xlsx|xls)$/i, "");
+  const cleanBase = filename.replace(/\.(csv|xlsx|xls|pdf)$/i, "");
   const finalFilename = `${cleanBase}.xlsx`;
 
   if (buffer) {
@@ -485,12 +507,16 @@ export async function viewExport(exportItem, { forceOpenWith = false } = {}) {
         }
       }
 
+      const isPdfFile = exportItem.format === "PDF" || /\.pdf$/i.test(exportItem.filename || "");
+
       setOpeningExportState({
         exportItem,
         status: "launching",
         progress: 75,
         message: forceOpenWith
           ? "Launching Windows application selector..."
+          : isPdfFile
+          ? "Opening PDF document..."
           : "Detecting Microsoft Excel & launching...",
         forceOpenWith,
         error: null,
@@ -511,6 +537,8 @@ export async function viewExport(exportItem, { forceOpenWith = false } = {}) {
           progress: 100,
           message: forceOpenWith
             ? "Application selector opened."
+            : isPdfFile
+            ? "PDF opened in default viewer."
             : "File opened in spreadsheet application.",
           forceOpenWith,
           error: null,
@@ -584,6 +612,37 @@ export async function openWithExport(exportItem) {
   return viewExport(exportItem, { forceOpenWith: true });
 }
 
+/**
+ * Opens the configured export directory in the native desktop file explorer.
+ */
+export async function openDownloadsFolder(customFolder = null) {
+  const prefs = getDownloadPreferences();
+  const targetFolder =
+    (typeof customFolder === "string" && customFolder.trim()) ||
+    prefs.downloadPath ||
+    "Downloads\\PRDS_Exports";
+
+  if (!isTauriEnvironment()) {
+    return {
+      opened: false,
+      unsupported: true,
+      folder: targetFolder,
+      message: "Opening the downloads folder in File Explorer is only available in the PRDS desktop app.",
+    };
+  }
+
+  const { invoke } = await import("@tauri-apps/api/core");
+  const resolvedPath = await invoke("open_export_folder", {
+    customFolder: targetFolder,
+  });
+
+  return {
+    opened: true,
+    folder: targetFolder,
+    resolvedPath,
+  };
+}
+
 
 export function reDownloadExport(exportItem) {
   if (!exportItem) return;
@@ -640,6 +699,7 @@ if (typeof window !== "undefined") {
   window.__prdsRegisterExport = registerExport;
   window.__prdsDownloadExportFile = downloadExportFile;
   window.__prdsViewExport = viewExport;
+  window.__prdsOpenDownloadsFolder = openDownloadsFolder;
   window.__prdsClearOpeningExportState = clearOpeningExportState;
   window.__prdsGetNextAvailableFilename = getNextAvailableFilename;
   window.addEventListener("prds:register-export", (event) => {

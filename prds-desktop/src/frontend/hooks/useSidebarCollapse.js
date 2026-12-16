@@ -18,11 +18,15 @@ export function setSidebarCollapsedGlobally(collapsed) {
     if (typeof localStorage !== "undefined") {
       localStorage.setItem(STORAGE_KEY, String(globalSidebarCollapsed));
     }
-  } catch {}
+  } catch {
+    // Storage unavailable — ignore.
+  }
   listeners.forEach((listener) => {
     try {
       listener(globalSidebarCollapsed);
-    } catch {}
+    } catch {
+      // Listener failed — ignore.
+    }
   });
 }
 
@@ -38,8 +42,11 @@ export function useSidebarCollapse() {
       setIsCollapsed(val);
     };
     listeners.add(handleChange);
-    setIsCollapsed(globalSidebarCollapsed);
+    const timer = setTimeout(() => {
+      setIsCollapsed(globalSidebarCollapsed);
+    }, 0);
     return () => {
+      clearTimeout(timer);
       listeners.delete(handleChange);
     };
   }, []);

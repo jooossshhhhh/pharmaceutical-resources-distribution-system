@@ -220,7 +220,7 @@ export const getLoginMethodAction = ({ hasGmailLogin }) => {
   return null;
 };
 
-export const canRemoveLoginMethod = ({ hasGmailLogin, method }) => {
+export const canRemoveLoginMethod = () => {
   // Gmail is the sole authentication method and cannot be removed
   return false;
 };

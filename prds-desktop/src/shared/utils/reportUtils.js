@@ -3,6 +3,8 @@
  * Pure helper functions for calculations, aggregations, and chart data formatting.
  */
 
+import { getSnapshot, STORAGE_KEYS } from "../../backend/database/snapshotStore.js";
+
 /**
  * Formats a currency value to Philippine Peso (PHP / ₱)
  */
@@ -98,7 +100,9 @@ export const createInventoryIndex = (inventoryRows = []) => {
           rows = parsed;
         }
       }
-    } catch {}
+    } catch {
+      // Snapshot cache unavailable — continue without cached inventory.
+    }
   }
 
   rows.forEach((inv) => {
@@ -198,16 +202,15 @@ export const resolveItemUnitCost = (
 
   // 7. Resolve from medicinesMap or snapshot
   let resolvedMedsMap = medicinesMap;
-  if (!resolvedMedsMap && typeof localStorage !== "undefined") {
+  if (!resolvedMedsMap) {
     try {
-      const raw = localStorage.getItem("prds_snapshot_medicines");
-      if (raw) {
-        const list = JSON.parse(raw);
-        if (Array.isArray(list)) {
-          resolvedMedsMap = new Map(list.map((m) => [String(m.id), m]));
-        }
+      const list = getSnapshot(STORAGE_KEYS.MEDICINES, []);
+      if (Array.isArray(list) && list.length > 0) {
+        resolvedMedsMap = new Map(list.map((m) => [String(m.id), m]));
       }
-    } catch {}
+    } catch {
+      // Snapshot cache unavailable — continue without cached inventory.
+    }
   }
 
   const medId = String(item.medicine_id || item.medicine?.id || "");
@@ -298,7 +301,6 @@ export const extractCompletedRequestItems = (
 export const calculateReportKpis = ({
   dispensingRows = [],
   requestRows = [],
-  otherProgramsRows = [],
   inventoryRows = [],
   selectedDate = new Date(),
   medicinesMap = null,
@@ -323,9 +325,9 @@ export const calculateReportKpis = ({
     }
   }
 
-  // 1. Walk-in dispensing on selected date
+  // 1. Walk-in dispensing on selected date (exclude backfilled chart history rows)
   const todaysWalkIns = dispensingRows.filter((row) => {
-    if (row.voided_at) return false;
+    if (row.voided_at || row.record_type === "HISTORY_ONLY") return false;
     const rowDate = toDateKey(row.dispense_date || row.created_at);
     return rowDate === targetDateKey;
   });
@@ -356,6 +358,14 @@ export const calculateReportKpis = ({
   const now = new Date();
 
   inventoryRows.forEach((item) => {
+    if (
+      !item ||
+      String(item.status || "ACTIVE").toUpperCase() === "DISPOSED" ||
+      item.disposed_at ||
+      String(item.intake_type || "PROCUREMENT").toUpperCase() === "RETURN"
+    ) {
+      return;
+    }
     const qty = Number(item.quantity) || 0;
     const threshold = Number(item.threshold) || 10;
     const unitCost = resolveItemUnitCost(item, { inventoryIndex, medicinesMap: resolvedMedsMap });
@@ -464,12 +474,14 @@ export const aggregateTopMedicines = ({
           resolvedMedsMap = new Map(list.map((m) => [String(m.id), m]));
         }
       }
-    } catch { }
+    } catch {
+      // Snapshot medicines cache unavailable — continue without fallback map.
+    }
   }
 
-  // Combine walk-ins
+  // Combine walk-ins (exclude backfilled chart history rows)
   dispensingRows.forEach((r) => {
-    if (r.voided_at) return false;
+    if (r.voided_at || r.record_type === "HISTORY_ONLY") return false;
     const rowKey = toDateKey(r.dispense_date || r.created_at);
     if (monthScope ? !rowKey.startsWith(targetMonthPrefix) : rowKey !== targetDateKey) return;
     const med = r.medicine || {};
@@ -503,9 +515,10 @@ export const aggregateTopMedicines = ({
     map.set(name, existing);
   });
 
-  // Combine other programs
+  // Combine other programs (exclude CANCELLED and unstarted UPCOMING reservations)
   (otherProgramsRows || []).forEach((prog) => {
-    if (String(prog.status || "").toUpperCase() === "CANCELLED") return;
+    const progStatus = String(prog.status || "").toUpperCase();
+    if (progStatus === "CANCELLED" || progStatus === "UPCOMING") return;
     const rawTime =
       prog.completed_at ||
       prog.distribution_date ||
@@ -573,7 +586,7 @@ export const aggregateFacilityDistribution = ({
   // 1. In-house walk-ins belong to "Pharmacy Dispensing (CHO)"
   let choWalkInUnits = 0;
   dispensingRows.forEach((r) => {
-    if (r.voided_at) return;
+    if (r.voided_at || r.record_type === "HISTORY_ONLY") return;
     const rowKey = toDateKey(r.dispense_date || r.created_at);
     if (monthScope ? !rowKey.startsWith(targetMonthPrefix) : rowKey !== targetDateKey) return;
     choWalkInUnits += Number(r.quantity) || 0;
@@ -596,7 +609,8 @@ export const aggregateFacilityDistribution = ({
 
   // 3. Other Health Programs / Outreach allocations
   (otherProgramsRows || []).forEach((prog) => {
-    if (String(prog.status || "").toUpperCase() === "CANCELLED") return;
+    const progStatus = String(prog.status || "").toUpperCase();
+    if (progStatus === "CANCELLED" || progStatus === "UPCOMING") return;
     const rawTime =
       prog.completed_at ||
       prog.distribution_date ||
@@ -666,7 +680,9 @@ export const aggregateDailyDispensingTrend = ({
           resolvedMedsMap = new Map(list.map((m) => [String(m.id), m]));
         }
       }
-    } catch { }
+    } catch {
+      // Snapshot medicines cache unavailable — continue without fallback map.
+    }
   }
 
   for (let d = 1; d <= daysInMonth; d++) {
@@ -682,7 +698,7 @@ export const aggregateDailyDispensingTrend = ({
 
   // Add dispensing
   dispensingRows.forEach((r) => {
-    if (r.voided_at) return;
+    if (r.voided_at || r.record_type === "HISTORY_ONLY") return;
     const rawDate = r.dispense_date || r.created_at;
     if (!isMatchingMonth(rawDate)) return;
     const d = new Date(rawDate).getDate();
@@ -707,7 +723,8 @@ export const aggregateDailyDispensingTrend = ({
 
   // Add other programs
   (otherProgramsRows || []).forEach((prog) => {
-    if (String(prog.status || "").toUpperCase() === "CANCELLED") return;
+    const progStatus = String(prog.status || "").toUpperCase();
+    if (progStatus === "CANCELLED" || progStatus === "UPCOMING") return;
     const rawTime =
       prog.completed_at ||
       prog.distribution_date ||
@@ -773,14 +790,16 @@ export const aggregateMonthlyDispensingDistribution = ({
           resolvedMedsMap = new Map(list.map((m) => [String(m.id), m]));
         }
       }
-    } catch { }
+    } catch {
+      // Snapshot medicines cache unavailable — continue without fallback map.
+    }
   }
 
   // 1. Walk-in in the CHO
   let walkInUnits = 0;
   let walkInCost = 0;
   dispensingRows.forEach((r) => {
-    if (r.voided_at) return;
+    if (r.voided_at || r.record_type === "HISTORY_ONLY") return;
     const dateKey = toDateKey(r.dispense_date || r.created_at);
     if (!dateKey.startsWith(targetMonthPrefix)) return;
     const qty = Number(r.quantity) || 0;
@@ -811,7 +830,8 @@ export const aggregateMonthlyDispensingDistribution = ({
   let otherProgramUnits = 0;
   let otherProgramCost = 0;
   otherProgramsRows.forEach((prog) => {
-    if (prog.status === "CANCELLED") return;
+    const progStatus = String(prog.status || "").toUpperCase();
+    if (progStatus === "CANCELLED" || progStatus === "UPCOMING") return;
     const dateKey = toDateKey(
       prog.program_date || prog.completed_at || prog.created_at
     );
@@ -896,7 +916,7 @@ export const aggregateHourlyDispensingFlow = ({
 
   // 1. Process Walk-ins
   dispensingRows.forEach((row) => {
-    if (row.voided_at) return;
+    if (row.voided_at || row.record_type === "HISTORY_ONLY") return;
     const rawTime = row.dispense_date || row.created_at;
     if (!rawTime) return;
     if (toDateKey(rawTime) !== targetDateKey) return;
@@ -1116,7 +1136,9 @@ export const resolveDispenserName = (
           }
         }
       }
-    } catch {}
+    } catch {
+      // Snapshot cache unavailable — continue without cached inventory.
+    }
   }
 
   return "Pharmacist on Duty";
@@ -1146,7 +1168,7 @@ export const getDailyDispensingTransactions = ({
 
   // 1. Walk-in rows
   dispensingRows.forEach((row) => {
-    if (row.voided_at) return;
+    if (row.voided_at || row.record_type === "HISTORY_ONLY") return;
     const rawTime = row.dispense_date || row.created_at;
     if (!rawTime) return;
     if (toDateKey(rawTime) !== targetDateKey) return;
@@ -1154,6 +1176,7 @@ export const getDailyDispensingTransactions = ({
     const p = row.patient || {};
     const patientName = [p.first_name, p.last_name].filter(Boolean).join(" ") || "Walk-in Patient";
     const patientCode = p.patient_code || "";
+    const patientCategory = p.category || p.patient_category || row.patient_category || "";
     const med = row.medicine || {};
     const generic = (med.generic_name || row.generic_name || "").trim();
     const dosage = (med.dosage || row.dosage || "").trim();
@@ -1174,6 +1197,7 @@ export const getDailyDispensingTransactions = ({
       channelType: "walk_in",
       recipient: patientName,
       recipientSub: patientCode,
+      patientCategory,
       medicineName: desc,
       brandName: brand,
       quantity: qty,
@@ -1200,8 +1224,11 @@ export const getDailyDispensingTransactions = ({
       "Barangay Health Station"
     ).toUpperCase();
 
-    const items = req.items || [];
-    items.forEach((item, idx) => {
+    const rawItems = req.items || [];
+    let reqTotalQty = 0;
+    let reqTotalCost = 0;
+
+    const parsedItems = rawItems.map((item, idx) => {
       const med =
         item.medicine ||
         (medicinesMap?.get ? medicinesMap.get(item.medicine_id) : null) ||
@@ -1212,36 +1239,68 @@ export const getDailyDispensingTransactions = ({
       const desc = formatItemDescription(generic, dosage);
       const qty = Number(item.quantity) || 0;
       const unitCost = resolveItemUnitCost(item, { inventoryIndex, medicinesMap });
+      const itemTotalCost = qty * unitCost;
 
-      const reqNumber = req.request_number || (req.id ? `RQ-${String(req.id).slice(0, 8).toUpperCase()}` : "RIS Request");
-      const requesterName = req.requester
-        ? [req.requester.first_name, req.requester.last_name].filter(Boolean).join(" ")
-        : req.manual_requested_by || "Requisition Slip";
-      const approverName = req.approver
-        ? [req.approver.first_name, req.approver.last_name].filter(Boolean).join(" ")
-        : "CHO Pharmacist";
+      reqTotalQty += qty;
+      reqTotalCost += itemTotalCost;
 
-      transactions.push({
-        id: `bhw-${req.id}-${item.id || idx}`,
-        rawTime,
-        timeFormatted: formatTime(rawTime),
-        channel: "Barangay Request",
-        channelType: "requests",
-        recipient: facilityName,
-        recipientSub: reqNumber,
+      return {
+        id: item.id || idx,
         medicineName: desc,
+        genericName: generic,
+        dosage,
         brandName: brand,
         quantity: qty,
         unit: med.unit_of_measure || item.unit_of_measure || "units",
         unitCost,
-        totalCost: qty * unitCost,
-        prescribedBy: requesterName || "Requisition Slip",
-        dispensedBy: approverName || "CHO Supply Center",
-        requestedBy: requesterName || "Requisition Slip",
-        releasedBy: approverName || "CHO Supply Center",
+        totalCost: itemTotalCost,
         batchNumber: "Warehouse Batch",
-        facility: facilityName,
-      });
+      };
+    });
+
+    const reqNumber = req.request_number || (req.id ? `RQ-${String(req.id).slice(0, 8).toUpperCase()}` : "RIS Request");
+    const requestSource =
+      req.request_source === "MANUAL_PAPER" ||
+      String(req.request_source || "").toUpperCase() === "PAPER" ||
+      Boolean(req.manual_requested_by && !req.requester)
+        ? "Paper Request"
+        : "Online Request";
+    const requesterName = req.requester
+      ? [req.requester.first_name, req.requester.last_name].filter(Boolean).join(" ")
+      : req.manual_requested_by || "Requisition Slip";
+    const approverName = req.approver
+      ? [req.approver.first_name, req.approver.last_name].filter(Boolean).join(" ")
+      : "CHO Pharmacist";
+
+    const primaryMedicineName =
+      parsedItems.length === 1
+        ? parsedItems[0].medicineName
+        : `${parsedItems.length} medicines`;
+
+    transactions.push({
+      id: `bhw-${req.id}`,
+      requestId: req.id,
+      rawTime,
+      timeFormatted: formatTime(rawTime),
+      channel: "Barangay Request",
+      channelType: "requests",
+      recipient: facilityName,
+      recipientSub: reqNumber,
+      requestNumber: reqNumber,
+      requestSource,
+      medicineName: primaryMedicineName,
+      brandName: parsedItems.length === 1 ? parsedItems[0].brandName : "",
+      quantity: reqTotalQty,
+      unit: parsedItems.length === 1 ? parsedItems[0].unit : "units",
+      totalCost: reqTotalCost,
+      items: parsedItems,
+      itemsCount: parsedItems.length,
+      prescribedBy: requesterName || "Requisition Slip",
+      dispensedBy: approverName || "CHO Supply Center",
+      requestedBy: requesterName || "Requisition Slip",
+      releasedBy: approverName || "CHO Supply Center",
+      batchNumber: "Warehouse Batch",
+      facility: facilityName,
     });
   });
 

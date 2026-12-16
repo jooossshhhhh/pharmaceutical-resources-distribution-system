@@ -82,3 +82,36 @@ test("createAuthenticatedFetch throws clear session error when cached user canno
     }
   );
 });
+
+test("createAuthenticatedFetch allows request when supabase-js already attached a valid non-anon user JWT", async () => {
+  const futureExp = Math.floor(Date.now() / 1000) + 3600;
+  const encode = (obj) =>
+    Buffer.from(JSON.stringify(obj)).toString("base64url");
+  const userJwt = `${encode({ alg: "HS256" })}.${encode({ sub: "user-1", role: "authenticated", exp: futureExp })}.sig`;
+  const anonJwt = `${encode({ alg: "HS256" })}.${encode({ role: "anon", exp: futureExp })}.sig`;
+
+  let forwarded = 0;
+  const guardedFetch = createAuthenticatedFetch({
+    fetchImpl: async () => {
+      forwarded += 1;
+      return { ok: true };
+    },
+    restoreSession: async () => null,
+    getCachedSession: () => ({ user: { id: "user-1" } }),
+    isOnline: () => true,
+    anonKey: anonJwt,
+  });
+
+  const okRes = await guardedFetch("https://example.supabase.co/rest/v1/facilities", {
+    headers: new Headers({ Authorization: `Bearer ${userJwt}` }),
+  });
+  assert.equal(okRes.ok, true);
+  assert.equal(forwarded, 1);
+
+  await assert.rejects(
+    guardedFetch("https://example.supabase.co/rest/v1/facilities", {
+      headers: new Headers({ Authorization: `Bearer ${anonJwt}` }),
+    }),
+    (error) => error.code === "AUTH_SESSION_REQUIRED"
+  );
+});

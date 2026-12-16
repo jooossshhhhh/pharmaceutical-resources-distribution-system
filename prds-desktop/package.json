@@ -1,19 +1,24 @@
 {
   "name": "prds-desktop",
   "private": true,
-  "version": "1.0.2",
+  "version": "1.0.4",
   "type": "module",
   "scripts": {
     "dev": "vite",
+    "dev:staging": "vite --mode staging --port 5174 --strictPort",
     "build": "vite build",
+    "build:staging": "vite build --mode staging",
     "lint": "eslint .",
     "test": "node --test",
     "test:coverage": "node --test --experimental-test-coverage",
     "preview": "vite preview",
     "tauri": "node scripts/run-tauri.js",
     "desktop": "node scripts/run-tauri.js dev",
+    "desktop:staging": "node scripts/run-tauri.js dev --staging",
     "desktop:build": "node scripts/run-tauri.js build",
-    "db:inspect": "node scripts/inspect-db.js"
+    "db:inspect": "node scripts/inspect-db.js",
+    "db:backup": "node ../scripts/backup-prds-data.mjs",
+    "db:backup:staging": "node ../scripts/backup-prds-data.mjs --staging"
   },
   "dependencies": {
     "@supabase/supabase-js": "^2.110.1",
@@ -25,6 +30,7 @@
     "@tauri-apps/plugin-process": "^2.4.0",
     "@tauri-apps/plugin-sql": "^2.4.1",
     "@tauri-apps/plugin-updater": "^2.14.1",
+    "jspdf": "^4.2.1",
     "leaflet": "^1.9.4",
     "lucide-react": "^1.47.0",
     "react": "^19.2.7",

@@ -56,6 +56,9 @@ const cleanAuthCallbackUrl = () => {
   window.history.replaceState({}, document.title, window.location.pathname);
 };
 
+const profileOutlineButtonClass =
+  "inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-[#CFDDE0] bg-white px-3 py-1.5 text-xs font-bold text-[#1F4E5A] hover:border-[#1F4E5A] hover:bg-[#F4F8F8] transition cursor-pointer shadow-2xs disabled:cursor-not-allowed disabled:opacity-60";
+
 export default function ProfileSettingsModule() {
   const { profile, refreshProfile, supabaseUser } = useAuth();
   const avatarInputRef = useRef(null);
@@ -64,9 +67,9 @@ export default function ProfileSettingsModule() {
   const [avatarUrl, setAvatarUrl] = useState("");
   const [facilities, setFacilities] = useState([]);
   const [isEditing, setIsEditing] = useState(false);
+  const [showPhoneNumber, setShowPhoneNumber] = useState(false);
   const [isLinkingGoogle, setIsLinkingGoogle] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
-  const [isExporting, setIsExporting] = useState(false);
   const [isSigningOutOthers, setIsSigningOutOthers] = useState(false);
   const [isSignOutOthersModalOpen, setIsSignOutOthersModalOpen] = useState(false);
   const [signOutOthersError, setSignOutOthersError] = useState("");
@@ -182,7 +185,7 @@ export default function ProfileSettingsModule() {
           await Promise.all([
             supabase
               .from("facilities")
-              .select("id, facility_name, facility_code, facility_type, address, status")
+              .select("id, facility_name, facility_code, facility_type, address, status, connectivity_mode")
               .eq("status", "ACTIVE")
               .order("facility_name", { ascending: true }),
             getUserIdentities(),
@@ -235,6 +238,7 @@ export default function ProfileSettingsModule() {
       isMounted = false;
     };
   }, [
+    profile?.avatar_url,
     profile?.email,
     profile?.first_name,
     profile?.id,
@@ -289,8 +293,6 @@ export default function ProfileSettingsModule() {
 
   const startEditing = () => {
     setForm({
-      facility_id: profile?.facility_id || "",
-      facility_reason: "",
       first_name: profile?.first_name || "",
       last_name: profile?.last_name || "",
       phone_number: profile?.phone_number || "",
@@ -375,77 +377,6 @@ export default function ProfileSettingsModule() {
           : errorMessage
       );
       setIsLinkingGoogle(false);
-    }
-  };
-
-  const handleExportMyData = async () => {
-    setIsExporting(true);
-    setProfileError("");
-
-    try {
-      const identities = await getUserIdentities();
-      const currentAuthUser = await getCurrentAuthUser();
-      const exportData = {
-        exportedAt: new Date().toISOString(),
-        profile: profile
-          ? {
-            id: profile.id,
-            firstName: profile.first_name,
-            lastName: profile.last_name,
-            email: profile.email,
-            phoneNumber: profile.phone_number,
-            role: profile.role,
-            status: profile.status,
-            facilityId: profile.facility_id,
-            facilityName: profile.facility_name,
-            createdAt: profile.created_at,
-          }
-          : null,
-        authUser: currentAuthUser
-          ? {
-            email: currentAuthUser.email,
-            phone: currentAuthUser.phone,
-            createdAt: currentAuthUser.created_at,
-            lastSignInAt: currentAuthUser.last_sign_in_at,
-            identities: identities.map((identity) => ({
-              provider: identity.provider,
-              email: identity.email || identity.identity_data?.email || null,
-              phone: identity.identity_data?.phone || null,
-              createdAt: identity.created_at,
-            })),
-          }
-          : null,
-      };
-
-      const blob = new Blob([JSON.stringify(exportData, null, 2)], {
-        type: "application/json",
-      });
-      const url = URL.createObjectURL(blob);
-      const link = document.createElement("a");
-      link.href = url;
-      link.download = `prds-profile-data-${new Date().toISOString().slice(0, 10)}.json`;
-      document.body.appendChild(link);
-      link.click();
-      link.remove();
-      URL.revokeObjectURL(url);
-
-      if (typeof window !== "undefined") {
-        window.dispatchEvent(
-          new CustomEvent("prds:register-export", {
-            detail: {
-              filename: link.download,
-              format: "JSON",
-              size: blob.size,
-              blob,
-            },
-          })
-        );
-      }
-      setMessage("Your data has been exported.");
-    } catch (error) {
-      setProfileError(getAuthErrorMessage(error));
-    } finally {
-      setIsExporting(false);
     }
   };
 
@@ -714,7 +645,7 @@ export default function ProfileSettingsModule() {
 
   return (
     <AdminShell currentDateTime={today} profile={profile} onSignOut={logoutUser}>
-      <div className="w-full max-w-[1180px] space-y-5">
+      <div className="w-full max-w-[1180px] space-y-4">
         {(message || profileError) && (
           <div className="grid gap-3">
             {message && (
@@ -730,104 +661,121 @@ export default function ProfileSettingsModule() {
           </div>
         )}
 
-        <section className="rounded-xl border border-neutral-200 bg-white p-6 shadow-sm shadow-neutral-200/40">
-          <div className="flex flex-wrap items-center gap-5">
-            <div className="shrink-0">
-              <div className="relative">
-                {avatarUrl ? (
-                  <img
-                    src={avatarUrl}
-                    alt={`${getFullName(profile)} profile photo`}
-                    className="h-20 w-20 rounded-full object-cover"
-                  />
-                ) : (
-                  <div className="flex h-20 w-20 items-center justify-center rounded-full bg-emerald-600 text-2xl font-black text-white">
-                    {getInitials(profile)}
-                  </div>
-                )}
-                <button
-                  type="button"
-                  onClick={() => {
-                    if (!avatarCooldown.allowed) {
-                      setProfileError(avatarCooldown.message);
-                      return;
-                    }
-                    avatarInputRef.current?.click();
-                  }}
-                  disabled={isUploadingAvatar || !avatarCooldown.allowed}
-                  title={!avatarCooldown.allowed ? avatarCooldown.message : "Change profile photo (Max 2 MB, once a week)"}
-                  className={`absolute -bottom-1 -right-1 flex h-7 w-7 items-center justify-center rounded-full border shadow-sm transition-colors ${
-                    !avatarCooldown.allowed
-                      ? "border-amber-200 bg-amber-50 text-amber-600 cursor-not-allowed"
-                      : "border-neutral-200 bg-white text-neutral-500 hover:text-emerald-700"
-                  } disabled:opacity-75`}
-                  aria-label={!avatarCooldown.allowed ? avatarCooldown.message : "Change profile photo"}
-                >
-                  {!avatarCooldown.allowed ? (
-                    <svg className="h-3.5 w-3.5" fill="none" stroke="currentColor" strokeWidth="2" viewBox="0 0 24 24">
-                      <rect x="3" y="11" width="18" height="11" rx="2" />
-                      <path d="M7 11V7a5 5 0 0 1 10 0v4" />
-                    </svg>
+        <section className="rounded-xl border border-[#CFDDE0] bg-white p-5 shadow-xs">
+          <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
+            <div className="flex items-center gap-4 min-w-0">
+              <div className="shrink-0">
+                <div className="relative">
+                  {avatarUrl ? (
+                    <img
+                      src={avatarUrl}
+                      alt={`${getFullName(profile)} profile photo`}
+                      className="h-16 w-16 rounded-full object-cover ring-2 ring-[#E5EFF1]"
+                    />
                   ) : (
-                    <svg className="h-3.5 w-3.5" fill="none" stroke="currentColor" strokeLinecap="round" strokeLinejoin="round" strokeWidth="1.8" viewBox="0 0 24 24">
-                      <path d="M14.5 4h-5L7.5 7H4a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V9a2 2 0 0 0-2-2h-3.5l-2-3Z" />
-                      <path d="M12 17v-4m-2 2h4" />
-                    </svg>
+                    <div className="flex h-16 w-16 items-center justify-center rounded-full bg-emerald-600 text-xl font-black text-white ring-2 ring-[#E5EFF1]">
+                      {getInitials(profile)}
+                    </div>
                   )}
-                </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (!avatarCooldown.allowed) {
+                        setProfileError(avatarCooldown.message);
+                        return;
+                      }
+                      avatarInputRef.current?.click();
+                    }}
+                    disabled={isUploadingAvatar || !avatarCooldown.allowed}
+                    title={!avatarCooldown.allowed ? avatarCooldown.message : "Change profile photo (Max 2 MB, once a week)"}
+                    className={`absolute -bottom-1 -right-1 flex h-6.5 w-6.5 items-center justify-center rounded-full border shadow-sm transition-colors cursor-pointer ${
+                      !avatarCooldown.allowed
+                        ? "border-amber-200 bg-amber-50 text-amber-600 cursor-not-allowed"
+                        : "border-[#CFDDE0] bg-white text-[#5B7077] hover:text-[#1F4E5A]"
+                    } disabled:opacity-75`}
+                    aria-label={!avatarCooldown.allowed ? avatarCooldown.message : "Change profile photo"}
+                  >
+                    {!avatarCooldown.allowed ? (
+                      <svg className="h-3 w-3" fill="none" stroke="currentColor" strokeWidth="2" viewBox="0 0 24 24">
+                        <rect x="3" y="11" width="18" height="11" rx="2" />
+                        <path d="M7 11V7a5 5 0 0 1 10 0v4" />
+                      </svg>
+                    ) : (
+                      <svg className="h-3 w-3" fill="none" stroke="currentColor" strokeLinecap="round" strokeLinejoin="round" strokeWidth="1.8" viewBox="0 0 24 24">
+                        <path d="M14.5 4h-5L7.5 7H4a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V9a2 2 0 0 0-2-2h-3.5l-2-3Z" />
+                        <path d="M12 17v-4m-2 2h4" />
+                      </svg>
+                    )}
+                  </button>
+                </div>
+                {!avatarCooldown.allowed && (
+                  <p className="mt-1 text-[10.5px] font-semibold text-amber-700 text-center">
+                    {avatarCooldown.remainingDays}d cooldown
+                  </p>
+                )}
+                <input
+                  ref={avatarInputRef}
+                  type="file"
+                  accept="image/jpeg,image/png,image/webp"
+                  className="hidden"
+                  onChange={handleAvatarChange}
+                />
+                {avatarUrl && (
+                  <button
+                    type="button"
+                    onClick={handleRemoveAvatar}
+                    disabled={isUploadingAvatar}
+                    className="mt-1.5 block w-full text-center text-[11px] font-bold text-red-600 hover:underline disabled:cursor-not-allowed disabled:opacity-60"
+                  >
+                    {isUploadingAvatar ? "Saving..." : "Remove photo"}
+                  </button>
+                )}
               </div>
-              {!avatarCooldown.allowed && (
-                <p className="mt-1 text-[11px] font-semibold text-amber-700 text-center">
-                  {avatarCooldown.remainingDays}d cooldown
+              <div className="min-w-0">
+                <div className="flex flex-wrap items-center gap-2.5">
+                  <h2 className="truncate text-xl font-black text-[#1B2B30]">{getFullName(profile)}</h2>
+                  <span className="inline-flex items-center gap-1.5 rounded-full border border-[#4C9F80]/30 bg-[#E8F5F1] px-2.5 py-0.5 text-[11px] font-bold text-[#2D7A5D]">
+                    <span className="h-1.5 w-1.5 rounded-full bg-[#4C9F80]" />
+                    {statusLabel}
+                  </span>
+                </div>
+                <p className="mt-0.5 text-xs font-semibold text-[#5B7077]">
+                  {roleLabel}
+                  {facilityLabel !== "No facility assigned" ? ` · ${facilityLabel}` : ""}
                 </p>
-              )}
-              <input
-                ref={avatarInputRef}
-                type="file"
-                accept="image/jpeg,image/png,image/webp"
-                className="hidden"
-                onChange={handleAvatarChange}
-              />
-              {avatarUrl && (
-                <button
-                  type="button"
-                  onClick={handleRemoveAvatar}
-                  disabled={isUploadingAvatar}
-                  className="mt-2 text-xs font-bold text-red-600 hover:underline disabled:cursor-not-allowed disabled:opacity-60"
-                >
-                  {isUploadingAvatar ? "Saving..." : "Remove photo"}
-                </button>
-              )}
+              </div>
             </div>
-            <div className="min-w-0 flex-1">
-              <h2 className="truncate text-2xl font-black text-black">{getFullName(profile)}</h2>
-              <p className="mt-1 text-sm font-medium text-neutral-500">
-                {roleLabel}
-                {facilityLabel !== "No facility assigned" ? ` - ${facilityLabel}` : ""}
-              </p>
-              <span className="mt-2 inline-flex rounded-full bg-emerald-100 px-3 py-1 text-xs font-black text-emerald-700">
-                {statusLabel}
-              </span>
+
+            <div className="flex flex-wrap items-center gap-2 shrink-0 sm:justify-end">
+              <div className="inline-flex items-center gap-1.5 rounded-lg border border-[#E5EFF1] bg-[#F9FBFB] px-3 py-1.5 text-[11px] text-[#5B7077]">
+                <svg className="h-3.5 w-3.5 text-[#5B7077] shrink-0" fill="none" stroke="currentColor" strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" viewBox="0 0 24 24">
+                  <circle cx="12" cy="12" r="10" />
+                  <polyline points="12 6 12 12 16 14" />
+                </svg>
+                <span>
+                  Last login: <strong className="font-bold text-[#1B2B30]">{lastSignInText}</strong>
+                </span>
+              </div>
             </div>
           </div>
         </section>
 
-        <div className="grid gap-6 xl:grid-cols-2 items-start">
+        <div className="grid gap-4 xl:grid-cols-2 items-start">
           {/* ================= LEFT COLUMN ================= */}
-          <div className="space-y-6">
+          <div className="space-y-4">
             {/* CARD 1: PERSONAL DETAILS */}
-            <section className="rounded-xl border border-[#d8dadc] bg-white p-6 shadow-sm shadow-neutral-200/40">
-              <div className="mb-5 flex items-center justify-between border-b border-neutral-100 pb-4">
+            <section className="rounded-xl border border-[#CFDDE0] bg-white p-5 shadow-xs">
+              <div className="mb-4 flex items-center justify-between border-b border-[#E5EFF1] pb-3.5">
                 <div className="flex items-center gap-2.5">
-                  <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-emerald-50 text-emerald-700">
+                  <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-[#E8F5F1] text-[#2D7A5D]">
                     <svg className="h-4 w-4" fill="none" stroke="currentColor" strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" viewBox="0 0 24 24">
                       <path d="M19 21v-2a4 4 0 0 0-4-4H9a4 4 0 0 0-4 4v2" />
                       <circle cx="12" cy="7" r="4" />
                     </svg>
                   </div>
                   <div>
-                    <h3 className="text-base font-black text-slate-900">Personal Details</h3>
-                    <p className="text-xs font-semibold text-slate-500">Your identity and primary contact info</p>
+                    <h3 className="text-sm font-black text-[#1B2B30]">Personal Details</h3>
+                    <p className="text-xs font-medium text-[#5B7077]">Identity and primary contact information</p>
                   </div>
                 </div>
 
@@ -835,18 +783,18 @@ export default function ProfileSettingsModule() {
                   <button
                     type="button"
                     onClick={startEditing}
-                    className="flex items-center gap-1.5 rounded-lg border border-[#d8dadc] bg-white px-3 py-1.5 text-xs font-bold text-slate-700 hover:border-emerald-600 hover:text-emerald-700 hover:bg-emerald-50/50 transition cursor-pointer"
+                    className={profileOutlineButtonClass}
                   >
-                    <svg className="h-3.5 w-3.5 text-emerald-600" fill="none" stroke="currentColor" strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" viewBox="0 0 24 24">
+                    <svg className="h-3.5 w-3.5" fill="none" stroke="currentColor" strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" viewBox="0 0 24 24">
                       <path d="m14 5 5 5" />
                       <path d="M4 20h5L19.5 9.5a3.5 3.5 0 0 0-5-5L4 15v5Z" />
                     </svg>
                     Edit Profile
                   </button>
                 ) : (
-                  <span className="inline-flex items-center gap-1 rounded-full bg-emerald-50 border border-emerald-200 px-2.5 py-1 text-xs font-bold text-emerald-700">
-                    <span className="h-1.5 w-1.5 rounded-full bg-emerald-500 animate-pulse" />
-                    Editing Mode
+                  <span className="inline-flex items-center gap-1 rounded-full bg-[#E8F5F1] border border-[#4C9F80]/30 px-2.5 py-0.5 text-xs font-bold text-[#2D7A5D]">
+                    <span className="h-1.5 w-1.5 rounded-full bg-[#4C9F80] animate-pulse" />
+                    Editing
                   </span>
                 )}
               </div>
@@ -933,20 +881,39 @@ export default function ProfileSettingsModule() {
                   </div>
                 </form>
               ) : (
-                <div className="space-y-4">
-                  <div className="grid gap-3 sm:grid-cols-2">
-                    <ProfileField icon="user" label="First Name" value={profile?.first_name || "—"} />
-                    <ProfileField icon="user" label="Last Name" value={profile?.last_name || "—"} />
-                    <ProfileField icon="phone" label="Mobile Phone" value={profile?.phone_number ? maskPhoneNumber(profile.phone_number) : "No contact number recorded"} />
-                    <ProfileField icon="mail" label="Primary Email" value={linkedGmailEmail || profile?.email || "No email linked"} />
-                  </div>
+                <div className="grid gap-2.5 sm:grid-cols-2">
+                  <ProfileField icon="user" label="First Name" value={profile?.first_name || "—"} />
+                  <ProfileField icon="user" label="Last Name" value={profile?.last_name || "—"} />
+                  <ProfileField
+                    icon="phone"
+                    label="Mobile Phone"
+                    value={
+                      profile?.phone_number
+                        ? showPhoneNumber
+                          ? profile.phone_number
+                          : maskPhoneNumber(profile.phone_number)
+                        : "No contact number recorded"
+                    }
+                    action={
+                      profile?.phone_number ? (
+                        <button
+                          type="button"
+                          onClick={() => setShowPhoneNumber((visible) => !visible)}
+                          className="text-[10.5px] font-bold text-[#1F4E5A] hover:underline cursor-pointer"
+                        >
+                          {showPhoneNumber ? "Hide" : "Show"}
+                        </button>
+                      ) : null
+                    }
+                  />
+                  <ProfileField icon="mail" label="Primary Email" value={linkedGmailEmail || profile?.email || "No email linked"} />
                 </div>
               )}
             </section>
 
             {/* CARD 2: HEALTH & POSITION */}
-            <section className="rounded-xl border border-[#CFDDE0] bg-[#F9FBFB] p-6 shadow-xs">
-              <div className="mb-5 flex items-center justify-between border-b border-[#CFDDE0] pb-4">
+            <section className="rounded-xl border border-[#CFDDE0] bg-white p-5 shadow-xs">
+              <div className="mb-4 flex items-center justify-between border-b border-[#E5EFF1] pb-3.5">
                 <div className="flex items-center gap-2.5">
                   <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-[#E8F5F1] text-[#2D7A5D]">
                     <svg className="h-4 w-4" fill="none" stroke="currentColor" strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" viewBox="0 0 24 24">
@@ -954,76 +921,54 @@ export default function ProfileSettingsModule() {
                     </svg>
                   </div>
                   <div>
-                    <h3 className="text-base font-black text-[#1B2B30]">Health Center & Role Assignment</h3>
-                    <p className="text-xs font-semibold text-[#5B7077]">Official health center and permissions</p>
+                    <h3 className="text-sm font-black text-[#1B2B30]">Health Center & Role Assignment</h3>
+                    <p className="text-xs font-medium text-[#5B7077]">Official facility assignment and access role</p>
                   </div>
                 </div>
-
-                <span className="inline-flex items-center gap-1.5 rounded-full bg-[#E8F5F1] border border-[#4C9F80]/30 px-2.5 py-0.5 text-xs font-bold text-[#2D7A5D]">
-                  <span className="h-1.5 w-1.5 rounded-full bg-[#4C9F80]" />
-                  {statusLabel}
-                </span>
               </div>
 
-              <div className="space-y-4">
-                <div className="grid gap-3 sm:grid-cols-2">
+              <div className="grid gap-2.5 sm:grid-cols-2">
+                <ProfileField
+                  icon="facility"
+                  label="Assigned Health Center"
+                  value={facilityLabel}
+                />
+                <ProfileField icon="role" label="Position" value={roleLabel} />
+                <ProfileField
+                  icon="facility"
+                  label="Health Center Code"
+                  value={profile?.facility_code || activeFacility?.facility_code || "Not set"}
+                />
+                <ProfileField
+                  icon="check"
+                  label="Member Since"
+                  value={profile?.created_at ? formatRequestDate(profile.created_at) : "—"}
+                />
+                {activeFacility?.address && (
                   <ProfileField
+                    className="sm:col-span-2"
                     icon="facility"
-                    label="Assigned Health Center"
-                    value={facilityLabel}
+                    label="Health Center Address"
+                    value={activeFacility.address}
                   />
-                  <ProfileField icon="role" label="Position" value={roleLabel} />
-                  <ProfileField
-                    icon="facility"
-                    label="Health Center Code"
-                    value={profile?.facility_code || activeFacility?.facility_code || "Not set"}
-                  />
-                  <ProfileField
-                    icon="check"
-                    label="Member Since"
-                    value={profile?.created_at ? formatRequestDate(profile.created_at) : "—"}
-                  />
-                  {activeFacility?.address && (
-                    <ProfileField
-                      className="sm:col-span-2"
-                      icon="facility"
-                      label="Health Center Address"
-                      value={activeFacility.address}
-                    />
-                  )}
-                </div>
+                )}
               </div>
             </section>
           </div>
 
           {/* ================= RIGHT COLUMN ================= */}
-          <div className="space-y-6">
+          <div className="space-y-4">
             {/* UNIFIED CARD: ACCOUNT SECURITY & AUTHENTICATION */}
-            <section className="rounded-xl border border-[#d8dadc] bg-white p-6 shadow-sm shadow-neutral-200/40">
-              <div className="mb-5 flex flex-col xl:flex-row xl:items-center justify-between gap-3 border-b border-neutral-100 pb-4">
-                <div className="flex items-center gap-2.5">
-                  <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-emerald-50 text-emerald-700">
-                    <svg className="h-4 w-4" fill="none" stroke="currentColor" strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" viewBox="0 0 24 24">
-                      <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z" />
-                    </svg>
-                  </div>
-                  <div>
-                    <h3 className="text-base font-black text-slate-900 leading-tight">Account Security & Authentication</h3>
-                    <p className="text-xs font-semibold text-slate-500">Sign-in credentials, passcode, and active desktop sessions</p>
-                  </div>
-                </div>
-
-                <div className="flex shrink-0 items-center gap-1.5 self-start xl:self-auto rounded-lg border border-slate-200/90 bg-slate-50 px-2.5 py-1 text-slate-600 shadow-2xs">
-                  <svg className="h-3.5 w-3.5 text-slate-400 shrink-0" fill="none" stroke="currentColor" strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" viewBox="0 0 24 24">
-                    <circle cx="12" cy="12" r="10" />
-                    <polyline points="12 6 12 12 16 14" />
+            <section className="rounded-xl border border-[#CFDDE0] bg-white p-5 shadow-xs">
+              <div className="mb-4 flex items-center gap-2.5 border-b border-[#E5EFF1] pb-3.5">
+                <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-[#E8F5F1] text-[#2D7A5D]">
+                  <svg className="h-4 w-4" fill="none" stroke="currentColor" strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" viewBox="0 0 24 24">
+                    <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z" />
                   </svg>
-                  <span className="text-[11px] font-medium whitespace-nowrap">
-                    Last login:{" "}
-                    <strong className="font-bold text-slate-800">
-                      {lastSignInText}
-                    </strong>
-                  </span>
+                </div>
+                <div>
+                  <h3 className="text-sm font-black text-[#1B2B30]">Account Security & Authentication</h3>
+                  <p className="text-xs font-medium text-[#5B7077]">Sign-in credentials, passcode, and sessions</p>
                 </div>
               </div>
 
@@ -1045,20 +990,20 @@ export default function ProfileSettingsModule() {
                 </div>
               )}
 
-              <div className="space-y-5">
+              <div className="space-y-4">
                 {/* ── SECTION 1: PRIMARY LOGIN IDENTITY ── */}
                 <div>
-                  <div className="mb-2.5 flex items-center gap-2">
-                    <span className="text-[10px] font-black uppercase tracking-wider text-slate-400">
+                  <div className="mb-2 flex items-center gap-2">
+                    <span className="text-[10px] font-black uppercase tracking-wider text-[#5B7077]/80">
                       Primary Login Method
                     </span>
-                    <div className="h-px flex-1 bg-slate-100" />
+                    <div className="h-px flex-1 bg-[#E5EFF1]" />
                   </div>
 
-                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3.5 rounded-xl border border-blue-100 bg-blue-50/40 p-4 transition hover:border-blue-200">
-                    <div className="flex items-center gap-3.5 min-w-0">
-                      <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-white border border-blue-200/80 shadow-2xs">
-                        <svg className="h-5 w-5" viewBox="0 0 24 24">
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 rounded-xl border border-[#E5EFF1] bg-[#F9FBFB] p-3.5 transition hover:border-[#CFDDE0]">
+                    <div className="flex items-center gap-3 min-w-0">
+                      <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-white border border-[#CFDDE0] shadow-2xs">
+                        <svg className="h-4.5 w-4.5" viewBox="0 0 24 24">
                           <path fill="#4285F4" d="M22.56 12.25c0-.78-.07-1.53-.2-2.25H12v4.26h5.92c-.26 1.37-1.04 2.53-2.21 3.31v2.77h3.57c2.08-1.92 3.28-4.74 3.28-8.09z" />
                           <path fill="#34A853" d="M12 23c2.97 0 5.46-.98 7.28-2.66l-3.57-2.77c-.98.66-2.23 1.06-3.71 1.06-2.86 0-5.29-1.93-6.16-4.53H2.18v2.84C3.99 20.53 7.7 23 12 23z" />
                           <path fill="#FBBC05" d="M5.84 14.09c-.22-.66-.35-1.36-.35-2.09s.13-1.43.35-2.09V7.06H2.18C1.43 8.55 1 10.22 1 12s.43 3.45 1.18 4.94l2.85-2.22.81-.63z" />
@@ -1067,10 +1012,10 @@ export default function ProfileSettingsModule() {
                       </div>
                       <div className="min-w-0">
                         <div className="flex items-center gap-2">
-                          <h4 className="text-xs font-bold text-slate-900">Google Account (Gmail)</h4>
+                          <h4 className="text-xs font-bold text-[#1B2B30]">Google Account (Gmail)</h4>
                           {hasGmailLogin ? (
-                            <span className="inline-flex items-center gap-1 rounded-full bg-emerald-50 px-2 py-0.5 text-[10px] font-bold text-emerald-700 border border-emerald-200">
-                              <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" />
+                            <span className="inline-flex items-center gap-1 rounded-full bg-[#E8F5F1] px-2 py-0.5 text-[10px] font-bold text-[#2D7A5D] border border-[#4C9F80]/30">
+                              <span className="h-1.5 w-1.5 rounded-full bg-[#4C9F80]" />
                               Verified & Linked
                             </span>
                           ) : (
@@ -1079,10 +1024,7 @@ export default function ProfileSettingsModule() {
                             </span>
                           )}
                         </div>
-                        <p className="text-xs font-semibold text-slate-800 truncate mt-0.5">
-                          {linkedGmailEmail || profile?.email || "No email linked"}
-                        </p>
-                        <p className="text-[11px] text-slate-500 mt-0.5">
+                        <p className="text-[11px] text-[#5B7077] mt-0.5">
                           Used for sign-in, verification, and account recovery
                         </p>
                       </div>
@@ -1092,7 +1034,7 @@ export default function ProfileSettingsModule() {
                         <button
                           type="button"
                           onClick={openUpdateGmailModal}
-                          className="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-blue-200 bg-white px-3 py-1.5 text-xs font-bold text-blue-700 hover:bg-blue-50 transition cursor-pointer shadow-xs"
+                          className={profileOutlineButtonClass}
                         >
                           Update Gmail
                         </button>
@@ -1101,7 +1043,7 @@ export default function ProfileSettingsModule() {
                           type="button"
                           onClick={handleLoginMethodAction}
                           disabled={isLinkingGoogle}
-                          className="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-blue-200 bg-white px-3 py-1.5 text-xs font-bold text-blue-700 hover:bg-blue-50 transition cursor-pointer shadow-xs disabled:opacity-60"
+                          className={profileOutlineButtonClass}
                         >
                           {isLinkingGoogle ? "Opening Google..." : loginMethodAction.label}
                         </button>
@@ -1110,20 +1052,20 @@ export default function ProfileSettingsModule() {
                   </div>
                 </div>
 
-                {/* ── SECTION 2: STATION ACCESS & CREDENTIALS ── */}
+                {/* ── SECTION 2: PASSCODE & PASSWORD ── */}
                 <div>
-                  <div className="mb-2.5 flex items-center gap-2">
-                    <span className="text-[10px] font-black uppercase tracking-wider text-slate-400">
-                      Station Access & Passcode
+                  <div className="mb-2 flex items-center gap-2">
+                    <span className="text-[10px] font-black uppercase tracking-wider text-[#5B7077]/80">
+                      Passcode &amp; Password
                     </span>
-                    <div className="h-px flex-1 bg-slate-100" />
+                    <div className="h-px flex-1 bg-[#E5EFF1]" />
                   </div>
 
                   <div className="space-y-2.5">
                     {/* 6-Digit Quick Passcode */}
-                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 rounded-xl border border-[#eef0f3] bg-[#f8f9fc] p-3.5 transition hover:border-[#d8dadc]">
+                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 rounded-xl border border-[#E5EFF1] bg-[#F9FBFB] p-3.5 transition hover:border-[#CFDDE0]">
                       <div className="flex items-center gap-3 min-w-0">
-                        <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-white border border-slate-200 text-slate-700">
+                        <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-white border border-[#CFDDE0] text-[#1B2B30]">
                           <svg className="h-4 w-4" fill="none" stroke="currentColor" strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" viewBox="0 0 24 24">
                             <rect width="18" height="18" x="3" y="3" rx="2" />
                             <path d="M7 8h.01M12 8h.01M17 8h.01M7 12h.01M12 12h.01M17 12h.01M7 16h.01M12 16h.01M17 16h.01" />
@@ -1131,9 +1073,9 @@ export default function ProfileSettingsModule() {
                         </div>
                         <div className="min-w-0">
                           <div className="flex items-center gap-2">
-                            <h4 className="text-xs font-bold text-slate-900">6-Digit Passcode</h4>
+                            <h4 className="text-xs font-bold text-[#1B2B30]">6-Digit Passcode</h4>
                             {hasPasscodeActive ? (
-                              <span className="inline-flex items-center rounded-full bg-emerald-50 px-2 py-0.5 text-[10px] font-bold text-emerald-700 border border-emerald-200">
+                              <span className="inline-flex items-center rounded-full bg-[#E8F5F1] px-2 py-0.5 text-[10px] font-bold text-[#2D7A5D] border border-[#4C9F80]/30">
                                 Active
                               </span>
                             ) : (
@@ -1142,10 +1084,10 @@ export default function ProfileSettingsModule() {
                               </span>
                             )}
                           </div>
-                          <p className="text-[11px] text-slate-500">
+                          <p className="text-[11px] text-[#5B7077]">
                             {hasPasscodeActive
                               ? "Fast login enabled with your 6-digit PIN"
-                              : "Set up a 6-digit PIN for quick workstation unlock"}
+                              : "Set up a 6-digit PIN for quick account unlock"}
                           </p>
                         </div>
                       </div>
@@ -1155,14 +1097,14 @@ export default function ProfileSettingsModule() {
                             <button
                               type="button"
                               onClick={() => openPasscodeModal("change")}
-                              className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-bold text-emerald-700 hover:border-emerald-600 hover:bg-emerald-50/50 transition cursor-pointer shadow-sm"
+                              className={profileOutlineButtonClass}
                             >
                               Change Passcode
                             </button>
                             <button
                               type="button"
                               onClick={() => openPasscodeModal("remove")}
-                              className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-bold text-red-600 hover:border-red-400 hover:bg-red-50/50 transition cursor-pointer shadow-sm"
+                              className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-red-200 bg-white px-2.5 py-1.5 text-xs font-bold text-red-600 hover:border-red-400 hover:bg-red-50 transition cursor-pointer shadow-2xs"
                             >
                               Remove
                             </button>
@@ -1171,7 +1113,7 @@ export default function ProfileSettingsModule() {
                           <button
                             type="button"
                             onClick={() => openPasscodeModal("setup")}
-                            className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-bold text-emerald-700 hover:border-emerald-600 hover:bg-emerald-50/50 transition cursor-pointer shadow-sm"
+                            className={profileOutlineButtonClass}
                           >
                             Set Up Passcode
                           </button>
@@ -1180,17 +1122,17 @@ export default function ProfileSettingsModule() {
                     </div>
 
                     {/* Account Password */}
-                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 rounded-xl border border-[#eef0f3] bg-[#f8f9fc] p-3.5 transition hover:border-[#d8dadc]">
+                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 rounded-xl border border-[#E5EFF1] bg-[#F9FBFB] p-3.5 transition hover:border-[#CFDDE0]">
                       <div className="flex items-center gap-3 min-w-0">
-                        <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-white border border-slate-200 text-slate-700">
+                        <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-white border border-[#CFDDE0] text-[#1B2B30]">
                           <svg className="h-4 w-4" fill="none" stroke="currentColor" strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" viewBox="0 0 24 24">
                             <rect width="18" height="11" x="3" y="11" rx="2" ry="2" />
                             <path d="M7 11V7a5 5 0 0 1 10 0v4" />
                           </svg>
                         </div>
                         <div className="min-w-0">
-                          <h4 className="text-xs font-bold text-slate-900">Account Password</h4>
-                          <p className="text-[11px] text-slate-500">
+                          <h4 className="text-xs font-bold text-[#1B2B30]">Account Password</h4>
+                          <p className="text-[11px] text-[#5B7077]">
                             Send a password reset link to your verified Gmail
                           </p>
                         </div>
@@ -1198,7 +1140,7 @@ export default function ProfileSettingsModule() {
                       <button
                         type="button"
                         onClick={openPasswordModal}
-                        className="inline-flex shrink-0 items-center gap-1 self-end sm:self-auto rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-bold text-emerald-700 hover:border-emerald-600 hover:bg-emerald-50/50 transition cursor-pointer shadow-sm"
+                        className={`${profileOutlineButtonClass} self-end sm:self-auto`}
                       >
                         Change Password
                       </button>
@@ -1208,57 +1150,34 @@ export default function ProfileSettingsModule() {
 
                 {/* ── SECTION 3: SESSIONS & PRIVACY ── */}
                 <div>
-                  <div className="mb-2.5 flex items-center gap-2">
-                    <span className="text-[10px] font-black uppercase tracking-wider text-slate-400">
+                  <div className="mb-2 flex items-center gap-2">
+                    <span className="text-[10px] font-black uppercase tracking-wider text-[#5B7077]/80">
                       Sessions & Data Privacy
                     </span>
-                    <div className="h-px flex-1 bg-slate-100" />
+                    <div className="h-px flex-1 bg-[#E5EFF1]" />
                   </div>
 
                   <div className="space-y-2.5">
                     {/* Sign Out Other Devices */}
-                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 rounded-xl border border-[#eef0f3] bg-[#f8f9fc] p-3.5 transition hover:border-[#d8dadc]">
+                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 rounded-xl border border-[#E5EFF1] bg-[#F9FBFB] p-3.5 transition hover:border-[#CFDDE0]">
                       <div className="flex items-center gap-3 min-w-0">
-                        <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-white border border-slate-200 text-slate-700">
+                        <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-white border border-[#CFDDE0] text-[#1B2B30]">
                           <svg className="h-4 w-4" fill="none" stroke="currentColor" strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" viewBox="0 0 24 24">
                             <path d="M18.36 6.64a9 9 0 1 1-12.73 0M12 2v10" />
                           </svg>
                         </div>
                         <div className="min-w-0">
-                          <h4 className="text-xs font-bold text-slate-900">Active Sessions</h4>
-                          <p className="text-[11px] text-slate-500">Sign out of all other web and desktop instances</p>
+                          <h4 className="text-xs font-bold text-[#1B2B30]">Active Sessions</h4>
+                          <p className="text-[11px] text-[#5B7077]">Sign out of all other web and desktop instances</p>
                         </div>
                       </div>
                       <button
                         type="button"
                         onClick={handleOpenSignOutOthersModal}
                         disabled={isSigningOutOthers}
-                        className="inline-flex shrink-0 items-center gap-1 self-end sm:self-auto rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-bold text-slate-700 hover:border-slate-400 hover:bg-slate-50 transition cursor-pointer disabled:cursor-not-allowed disabled:opacity-60 shadow-sm"
+                        className={`${profileOutlineButtonClass} self-end sm:self-auto`}
                       >
                         {isSigningOutOthers ? "Signing out..." : "Sign Out Others"}
-                      </button>
-                    </div>
-
-                    {/* Export Activity Logs */}
-                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 rounded-xl border border-[#eef0f3] bg-[#f8f9fc] p-3.5 transition hover:border-[#d8dadc]">
-                      <div className="flex items-center gap-3 min-w-0">
-                        <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-white border border-slate-200 text-slate-700">
-                          <svg className="h-4 w-4" fill="none" stroke="currentColor" strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" viewBox="0 0 24 24">
-                            <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4M7 10l5 5 5-5M12 15V3" />
-                          </svg>
-                        </div>
-                        <div className="min-w-0">
-                          <h4 className="text-xs font-bold text-slate-900">Export Activity Logs</h4>
-                          <p className="text-[11px] text-slate-500">Download personal profile and sign-in record history</p>
-                        </div>
-                      </div>
-                      <button
-                        type="button"
-                        onClick={handleExportMyData}
-                        disabled={isExporting}
-                        className="inline-flex shrink-0 items-center gap-1 self-end sm:self-auto rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-bold text-slate-700 hover:border-slate-400 hover:bg-slate-50 transition cursor-pointer disabled:cursor-not-allowed disabled:opacity-60 shadow-sm"
-                      >
-                        {isExporting ? "Exporting..." : "Export Data"}
                       </button>
                     </div>
                   </div>

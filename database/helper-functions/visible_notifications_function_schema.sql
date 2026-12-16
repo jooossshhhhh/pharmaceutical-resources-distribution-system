@@ -6,17 +6,12 @@ Purpose:
 Returns notification rows the current authenticated profile may view.
 
 Visibility Rules:
-1. Users can always view their own notifications.
-2. Pharma II can view every notification.
-3. Pharma I can view own notifications and facility-related notifications.
-4. BHW can view own notifications and facility-related notifications for
-   their assigned facility only.
+1. Pharmacist II (PHARMA_II) can view all notifications and filter across roles.
+2. Pharmacist I (PHARMA_I) and Barangay Health Workers (BHW) can only view their own notifications.
 
 Notes:
-- notifications are still stored per user because is_read belongs to the
+- notifications are stored per user because is_read belongs to the
   recipient row.
-- facility-related rows are inferred from notification title/message until a
-  dedicated notification scope column is added.
 =====================================================
 */
 
@@ -32,7 +27,7 @@ returns table (
   recipient_last_name text,
   recipient_email text,
   recipient_phone_number text,
-  recipient_role user_role,
+  recipient_role public.user_role,
   recipient_facility_id uuid,
   facility_name text,
   facility_code text
@@ -40,7 +35,7 @@ returns table (
 language sql
 stable
 security definer
-set search_path = public
+set search_path = ''
 as $$
   with current_profile as (
     select id, role, facility_id, status
@@ -63,9 +58,7 @@ as $$
       f.facility_name,
       f.facility_code,
       cp.id as current_profile_id,
-      cp.role as current_role,
-      cp.facility_id as current_facility_id,
-      lower(coalesce(n.title, '') || ' ' || coalesce(n.message, '')) as searchable_notification
+      cp.role as current_role
     from public.notifications n
     join public.profiles p on p.id = n.user_id
     left join public.facilities f on f.id = p.facility_id
@@ -91,35 +84,6 @@ as $$
   where
     user_id = current_profile_id
     or current_role = 'PHARMA_II'
-    or (
-      current_role = 'PHARMA_I'
-      and recipient_facility_id is not null
-      and (
-        searchable_notification like '%stock%'
-        or searchable_notification like '%inventory%'
-        or searchable_notification like '%request%'
-        or searchable_notification like '%transfer%'
-        or searchable_notification like '%dispens%'
-        or searchable_notification like '%medicine%'
-        or searchable_notification like '%expir%'
-        or searchable_notification like '%facility%'
-      )
-    )
-    or (
-      current_role = 'BHW'
-      and recipient_facility_id = current_facility_id
-      and recipient_facility_id is not null
-      and (
-        searchable_notification like '%stock%'
-        or searchable_notification like '%inventory%'
-        or searchable_notification like '%request%'
-        or searchable_notification like '%transfer%'
-        or searchable_notification like '%dispens%'
-        or searchable_notification like '%medicine%'
-        or searchable_notification like '%expir%'
-        or searchable_notification like '%facility%'
-      )
-    )
   order by created_at desc;
 $$;
 

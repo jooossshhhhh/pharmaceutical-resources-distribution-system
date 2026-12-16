@@ -8,9 +8,10 @@ import ModalShell from "./ModalShell";
  */
 function FormattedNoticeMessage({ text }) {
   if (!text) return null;
-  // Match patterns like #RQ-XXXXXX or RQ-XXXXXX or PO NO. XXXXXX
-  const regex = /(#?RQ-[A-Za-z0-9_-]+|PO\s+NO\.\s*[A-Za-z0-9_-]+)/gi;
-  const parts = text.split(regex);
+  // Match patterns like #RQ-XXXXXX, RET-XXXXXXXX, or PO NO. XXXXXX
+  const splitRegex = /(#?RQ-[A-Za-z0-9_-]+|#?RET-[A-Za-z0-9_-]+|PO\s+NO\.\s*[A-Za-z0-9_-]+)/gi;
+  const exactMatchRegex = /^(#?RQ-[A-Za-z0-9_-]+|#?RET-[A-Za-z0-9_-]+|PO\s+NO\.\s*[A-Za-z0-9_-]+)$/i;
+  const parts = text.split(splitRegex);
 
   if (parts.length === 1) {
     return <span>{text}</span>;
@@ -19,7 +20,7 @@ function FormattedNoticeMessage({ text }) {
   return (
     <span>
       {parts.map((part, index) => {
-        if (regex.test(part)) {
+        if (exactMatchRegex.test(part)) {
           return (
             <span
               key={index}
@@ -94,9 +95,9 @@ function resolveNoticeData(notice, customTitle, customType) {
   }
 
   const message = String(notice);
-  let inferredType = customType || "success";
+  let inferredType;
   let inferredTitle = customTitle || "";
-  let inferredEyebrow = "";
+  let inferredEyebrow;
   let inferredDetail = "";
 
   const lower = message.toLowerCase();
@@ -114,6 +115,16 @@ function resolveNoticeData(notice, customTitle, customType) {
     inferredTitle = inferredTitle || "Queued Offline";
     inferredEyebrow = "Offline Storage";
     inferredDetail = "The action was safely recorded locally and will synchronize once internet connection is restored.";
+  } else if (lower.includes("stock return") && lower.includes("submitted to cho")) {
+    inferredType = "success";
+    inferredTitle = inferredTitle || "Stock Return Submitted";
+    inferredEyebrow = "Return Dispatched";
+    inferredDetail = "Your stock return has been logged and sent to the City Health Office for physical verification and confirmation.";
+  } else if (lower.includes("stock return") && (lower.includes("recorded and confirmed") || lower.includes("successfully confirmed"))) {
+    inferredType = "success";
+    inferredTitle = inferredTitle || "Stock Return Confirmed";
+    inferredEyebrow = "Return Verified";
+    inferredDetail = "The returned medicine stock has been confirmed and stored under CHO Returned Stock for monitoring.";
   } else if (lower.includes("completed")) {
     inferredType = "success";
     inferredTitle = inferredTitle || "Requisition Completed";

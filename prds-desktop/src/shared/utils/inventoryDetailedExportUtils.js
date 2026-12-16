@@ -400,6 +400,74 @@ function matchesTargetPeriod(dateStr, mode, selectedDate, year, month) {
   return true;
 }
 
+const detailedInventoryIndexCache = new WeakMap();
+
+const compareInventoryCandidates = (a, b) => {
+  const aHasCost = (Number(a.unit_cost) > 0 || Number(a.medicine?.unit_cost) > 0) ? 1 : 0;
+  const bHasCost = (Number(b.unit_cost) > 0 || Number(b.medicine?.unit_cost) > 0) ? 1 : 0;
+  if (aHasCost !== bHasCost) return bHasCost - aHasCost;
+
+  const aHasQty = Number(a.quantity) > 0 ? 1 : 0;
+  const bHasQty = Number(b.quantity) > 0 ? 1 : 0;
+  if (aHasQty !== bHasQty) return bHasQty - aHasQty;
+
+  const aExp = a.expiration_date || "9999-99-99";
+  const bExp = b.expiration_date || "9999-99-99";
+  const expCmp = aExp.localeCompare(bExp);
+  if (expCmp !== 0) return expCmp;
+
+  const aDate = a.date_received || a.created_at || "";
+  const bDate = b.date_received || b.created_at || "";
+  return aDate.localeCompare(bDate);
+};
+
+const getDetailedInventoryIndex = (inventoryRows = []) => {
+  if (!Array.isArray(inventoryRows)) {
+    return null;
+  }
+  const cached = detailedInventoryIndexCache.get(inventoryRows);
+  if (cached && cached.length === inventoryRows.length) {
+    return cached.index;
+  }
+
+  const byBatch = new Map();
+  const bestByMedId = new Map();
+  const bestByGeneric = new Map();
+
+  for (const inv of inventoryRows) {
+    if (!inv) continue;
+    const invBatch = (inv.batch_number || inv.lot_no || inv.batch?.batch_number || "").trim().toUpperCase();
+    const invMedId = inv.medicine_id ? String(inv.medicine_id) : "";
+    if (invBatch) {
+      if (invMedId) {
+        const compositeKey = `${invBatch}::${invMedId}`;
+        if (!byBatch.has(compositeKey)) byBatch.set(compositeKey, inv);
+      }
+      const batchOnlyKey = `${invBatch}::`;
+      if (!byBatch.has(batchOnlyKey)) byBatch.set(batchOnlyKey, inv);
+    }
+
+    if (invMedId) {
+      const existing = bestByMedId.get(invMedId);
+      if (!existing || compareInventoryCandidates(inv, existing) < 0) {
+        bestByMedId.set(invMedId, inv);
+      }
+    }
+
+    const invGen = (inv.generic_name || inv.medicine?.generic_name || "").trim().toLowerCase();
+    if (invGen) {
+      const existing = bestByGeneric.get(invGen);
+      if (!existing || compareInventoryCandidates(inv, existing) < 0) {
+        bestByGeneric.set(invGen, inv);
+      }
+    }
+  }
+
+  const index = { byBatch, bestByMedId, bestByGeneric };
+  detailedInventoryIndexCache.set(inventoryRows, { length: inventoryRows.length, index });
+  return index;
+};
+
 /**
  * Resolves medicine, batch, expiration date, brand, unit cost, and unit of measure
  * by cross-referencing available inventory batches using FEFO (First-Expired, First-Out)
@@ -419,64 +487,29 @@ export function resolveMedicineBatchDetails({
   const rawUnit = (item.unit_of_measure || item.unit || item.medicine?.unit_of_measure || catMed.unit_of_measure || catMed.form || "").trim();
   const rawCost = Number(item.unit_cost ?? item.unit_cost_at_dispense ?? item.medicine?.unit_cost ?? item.batch?.unit_cost ?? 0);
 
-  // Check if we need to resolve batch, brand, expiry, or unit cost from inventoryRows
+  // Check if we need to resolve batch, brand, expiry, or unit cost from inventoryRows via O(1) index
+  const invIndex = getDetailedInventoryIndex(inventoryRows);
   let invMatch = null;
 
   // 1. If batch number is explicitly given, look for exact batch in inventoryRows
-  if (rawBatch && rawBatch !== "-") {
+  if (rawBatch && rawBatch !== "-" && invIndex) {
     const targetUpper = rawBatch.toUpperCase();
-    invMatch = inventoryRows.find((inv) => {
-      const invBatch = (inv.batch_number || inv.lot_no || inv.batch?.batch_number || "").trim().toUpperCase();
-      if (invBatch !== targetUpper) return false;
-      if (medId && inv.medicine_id) {
-        return String(inv.medicine_id) === medId;
-      }
-      return true;
-    });
+    invMatch =
+      (medId ? invIndex.byBatch.get(`${targetUpper}::${medId}`) : null) ||
+      invIndex.byBatch.get(`${targetUpper}::`) ||
+      null;
   }
 
-  // 2. If no exact batch match (or no batch specified), find candidates by medicine_id or generic_name
-  if (!invMatch) {
-    let candidates = [];
+  // 2. If no exact batch match (or no batch specified), find best candidate by medicine_id or generic_name
+  if (!invMatch && invIndex) {
     if (medId) {
-      candidates = inventoryRows.filter((inv) => String(inv.medicine_id) === medId);
+      invMatch = invIndex.bestByMedId.get(medId) || null;
     }
-    if (candidates.length === 0) {
+    if (!invMatch) {
       const genTarget = (item.generic_name || item.medicine_name || item.medicine?.generic_name || catMed.generic_name || "").trim().toLowerCase();
       if (genTarget) {
-        candidates = inventoryRows.filter((inv) => {
-          const invGen = (inv.generic_name || inv.medicine?.generic_name || "").trim().toLowerCase();
-          return invGen === genTarget;
-        });
+        invMatch = invIndex.bestByGeneric.get(genTarget) || null;
       }
-    }
-
-    if (candidates.length > 0) {
-      // Sort candidates by:
-      // 1) Unit cost > 0
-      // 2) Active stock quantity > 0
-      // 3) Expiration date ASC (FEFO: earliest valid expiration first)
-      // 4) Date received ASC (FIFO)
-      candidates.sort((a, b) => {
-        const aHasCost = (Number(a.unit_cost) > 0 || Number(a.medicine?.unit_cost) > 0) ? 1 : 0;
-        const bHasCost = (Number(b.unit_cost) > 0 || Number(b.medicine?.unit_cost) > 0) ? 1 : 0;
-        if (aHasCost !== bHasCost) return bHasCost - aHasCost;
-
-        const aHasQty = (Number(a.quantity) > 0) ? 1 : 0;
-        const bHasQty = (Number(b.quantity) > 0) ? 1 : 0;
-        if (aHasQty !== bHasQty) return bHasQty - aHasQty;
-
-        const aExp = a.expiration_date || "9999-99-99";
-        const bExp = b.expiration_date || "9999-99-99";
-        const expCmp = aExp.localeCompare(bExp);
-        if (expCmp !== 0) return expCmp;
-
-        const aDate = a.date_received || a.created_at || "";
-        const bDate = b.date_received || b.created_at || "";
-        return aDate.localeCompare(bDate);
-      });
-
-      invMatch = candidates[0];
     }
   }
 
@@ -618,7 +651,12 @@ export function formatMovementDateTime(dateInput, rawString = "") {
   if (Number.isNaN(d.getTime())) return "-";
 
   const dateMatch = sourceStr.match(/^(\d{4}-\d{2}-\d{2})/);
-  const dateKey = dateMatch ? dateMatch[1] : toDateKey(d);
+  // When an explicit timestamp is present, format both date and time in the same local
+  // timezone so UTC timestamps after 4:00 PM UTC (12:00 AM–7:59 AM PHT next day) don't
+  // pair yesterday's UTC date prefix with today's local time.
+  const dateKey = hasExplicitTime
+    ? toDateKey(d)
+    : (dateMatch ? dateMatch[1] : toDateKey(d));
 
   if (!hasExplicitTime) {
     return dateKey;
@@ -1582,6 +1620,21 @@ export function buildSheet3Xml(
   return xml;
 }
 
+function buildOtherProgramEmptyRowXml(rowNum, styles) {
+  let emptyRow = `<row r="${rowNum}" spans="3:11" ht="18" customHeight="1" x14ac:dyDescent="0.25">`;
+  emptyRow += `<c r="C${rowNum}" s="${styles.textCenter}"/>`;
+  emptyRow += `<c r="D${rowNum}" s="${styles.textLeft}"/>`;
+  emptyRow += `<c r="E${rowNum}" s="${styles.textLeft}"/>`;
+  emptyRow += `<c r="F${rowNum}" s="${styles.textCenter}"/>`;
+  emptyRow += `<c r="G${rowNum}" s="${styles.textCenter}"/>`;
+  emptyRow += `<c r="H${rowNum}" s="${styles.textCenter}"/>`;
+  emptyRow += `<c r="I${rowNum}" s="${styles.numberCenter}"/>`;
+  emptyRow += `<c r="J${rowNum}" s="${styles.currencyRight}"/>`;
+  emptyRow += `<c r="K${rowNum}" s="${styles.currencyRight}"/>`;
+  emptyRow += `</row>`;
+  return emptyRow;
+}
+
 /**
  * Builds Sheet 4 (other-program) XML
  */
@@ -1760,23 +1813,8 @@ export function buildSheet4Xml(
       rowsXml.push(rowXml);
     });
 
-    // If program has fewer than 8 items, pad up to at least 8 bordered empty rows
-    const padCount = Math.max(0, 8 - items.length);
-    for (let i = 0; i < padCount; i++) {
-      const r = currentRow++;
-      let emptyRow = `<row r="${r}" spans="3:11" ht="18" customHeight="1" x14ac:dyDescent="0.25">`;
-      emptyRow += `<c r="C${r}" s="${styles.textCenter}"/>`;
-      emptyRow += `<c r="D${r}" s="${styles.textLeft}"/>`;
-      emptyRow += `<c r="E${r}" s="${styles.textLeft}"/>`;
-      emptyRow += `<c r="F${r}" s="${styles.textCenter}"/>`;
-      emptyRow += `<c r="G${r}" s="${styles.textCenter}"/>`;
-      emptyRow += `<c r="H${r}" s="${styles.textCenter}"/>`;
-      emptyRow += `<c r="I${r}" s="${styles.numberCenter}"/>`;
-      emptyRow += `<c r="J${r}" s="${styles.currencyRight}"/>`;
-      emptyRow += `<c r="K${r}" s="${styles.currencyRight}"/>`;
-      emptyRow += `</row>`;
-      rowsXml.push(emptyRow);
-    }
+    // Keep exactly 1 empty bordered spacer row after each program's data rows
+    rowsXml.push(buildOtherProgramEmptyRowXml(currentRow++, styles));
   });
 
   // If no programs exist for the period, preserve clean default rows in strict alphabetical order
@@ -1805,22 +1843,8 @@ export function buildSheet4Xml(
 
     mergeCells.push("C7:C8", "D7:F7", "G7:K7");
 
-    for (let i = 0; i < 8; i++) {
-      const r = 9 + i;
-      let emptyRow = `<row r="${r}" spans="3:11" ht="18" customHeight="1" x14ac:dyDescent="0.25">`;
-      emptyRow += `<c r="C${r}" s="${styles.textCenter}"/>`;
-      emptyRow += `<c r="D${r}" s="${styles.textLeft}"/>`;
-      emptyRow += `<c r="E${r}" s="${styles.textLeft}"/>`;
-      emptyRow += `<c r="F${r}" s="${styles.textCenter}"/>`;
-      emptyRow += `<c r="G${r}" s="${styles.textCenter}"/>`;
-      emptyRow += `<c r="H${r}" s="${styles.textCenter}"/>`;
-      emptyRow += `<c r="I${r}" s="${styles.numberCenter}"/>`;
-      emptyRow += `<c r="J${r}" s="${styles.currencyRight}"/>`;
-      emptyRow += `<c r="K${r}" s="${styles.currencyRight}"/>`;
-      emptyRow += `</row>`;
-      rowsXml.push(emptyRow);
-      currentRow = r + 1;
-    }
+    rowsXml.push(buildOtherProgramEmptyRowXml(9, styles));
+    currentRow = 10;
   }
 
   const row7TailRegex = /<row r="7"[\s\S]*?<\/sheetData>/;
@@ -1848,7 +1872,7 @@ export function buildSheet4Xml(
   xml = xml.replace(/<cols>[\s\S]*?<\/cols>/, colsXml);
 
   // Update dimension
-  const lastRow = Math.max(currentRow - 1, 16);
+  const lastRow = Math.max(currentRow - 1, 9);
   xml = xml.replace(/<dimension ref="[^"]*"\/>/, `<dimension ref="C3:K${lastRow}"/>`);
 
   // Suppress "Number stored as text" warning triangles

@@ -2,6 +2,9 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import {
+  buildDashboardForecastPreview,
+  buildMonthlyDispensingChartRows,
+  compileDashboardSnapshot,
   countActivePatients,
   getDashboardInventoryMetrics,
   getDashboardLayoutGroups,
@@ -228,4 +231,129 @@ test("getDashboardStockAlertRows aggregates multiple batches per facility to pre
   assert.equal(alerts[1].quantity, 30);
   assert.equal(alerts[1].batch_number, "0827025");
 });
+
+test("stockedBatches counts only active, non-expired, non-disposed batches in the assigned facility", () => {
+  const futureDate = "2099-12-31";
+  const pastDate = "2020-01-01";
+  const metrics = getDashboardInventoryMetrics(
+    [
+      { facility_id: "fac-cho", medicine_id: "m1", quantity: 100, threshold: 50, status: "ACTIVE", expiration_date: futureDate },
+      { facility_id: "fac-cho", medicine_id: "m2", quantity: 25, threshold: 50, status: "ACTIVE", expiration_date: futureDate },
+      { facility_id: "fac-cho", medicine_id: "m3", quantity: 40, threshold: 50, status: "ACTIVE", expiration_date: pastDate },
+      { facility_id: "fac-cho", medicine_id: "m4", quantity: 30, threshold: 50, status: "DISPOSED", disposed_at: "2026-10-01T00:00:00Z", expiration_date: futureDate },
+      { facility_id: "fac-cho", medicine_id: "m5", quantity: 0, threshold: 50, status: "ACTIVE", expiration_date: futureDate },
+      { facility_id: "fac-bhs", medicine_id: "m1", quantity: 60, threshold: 50, status: "ACTIVE", expiration_date: futureDate },
+      { facility_id: "fac-cho", medicine_id: "m6", quantity: 10, threshold: 50, intake_type: "RETURN", expiration_date: futureDate },
+    ],
+    { facilityId: "fac-cho" }
+  );
+
+  // Only m1 (qty 100) and m2 (qty 25) belong to fac-cho, are active, non-expired, non-disposed, and commercial.
+  assert.equal(metrics.stockedBatches, 2);
+});
+
+test("buildMonthlyDispensingChartRows prefers monthly_dispensing_summary without double counting raw dispensing", () => {
+  const rows = buildMonthlyDispensingChartRows({
+    dispensingSummaryRows: [
+      { facility_id: "fac-cho", medicine_id: "m1", month: "2026-07-01", total_dispensed: 1000 },
+      { facility_id: "fac-bhs", medicine_id: "m1", month: "2026-07-01", total_dispensed: 200 },
+      { facility_id: "fac-cho", medicine_id: "m1", month: "2026-08-01", total_dispensed: 1100 },
+    ],
+    rawDispensing: [
+      { facility_id: "fac-cho", medicine_id: "m1", dispense_date: "2026-08-15T10:00:00Z", quantity: 999 },
+    ],
+  });
+
+  assert.deepEqual(rows, [
+    { month: "2026-07-01", total_dispensed: 1200 },
+    { month: "2026-08-01", total_dispensed: 1100 },
+  ]);
+
+  const bhwRows = buildMonthlyDispensingChartRows({
+    dispensingSummaryRows: [
+      { facility_id: "fac-cho", medicine_id: "m1", month: "2026-07-01", total_dispensed: 1000 },
+      { facility_id: "fac-bhs", medicine_id: "m1", month: "2026-07-01", total_dispensed: 200 },
+    ],
+    facilityId: "fac-bhs",
+    isBhw: true,
+  });
+
+  assert.deepEqual(bhwRows, [{ month: "2026-07-01", total_dispensed: 200 }]);
+});
+
+test("buildDashboardForecastPreview reads monthly_dispensing_summary and avoids double-counting raw dispensing", () => {
+  const referenceDate = new Date("2026-11-18T10:00:00Z");
+  const medicines = [{ id: "m1", generic_name: "Losartan", dosage: "50 mg", unit_of_measure: "tablet", categories: ["Cardiovascular Meds"] }];
+  const facilities = [{ id: "fac-cho", facility_name: "City Health Office - City of Naga" }];
+
+  const preview = buildDashboardForecastPreview({
+    dispensingSummaryRows: [
+      { facility_id: "fac-cho", medicine_id: "m1", month: "2026-07-01", total_dispensed: 1000 },
+      { facility_id: "fac-cho", medicine_id: "m1", month: "2026-08-01", total_dispensed: 1000 },
+      { facility_id: "fac-cho", medicine_id: "m1", month: "2026-09-01", total_dispensed: 1000 },
+      { facility_id: "fac-cho", medicine_id: "m1", month: "2026-10-01", total_dispensed: 1000 },
+    ],
+    rawDispensing: [
+      { facility_id: "fac-cho", medicine_id: "m1", dispense_date: "2026-10-10T10:00:00Z", quantity: 500 },
+    ],
+    inventoryRows: [
+      { facility_id: "fac-cho", medicine_id: "m1", quantity: 1500, expiration_date: "2099-12-31", status: "ACTIVE" },
+    ],
+    thresholdRows: [
+      { facility_id: "fac-cho", medicine_id: "m1", threshold: 200 },
+    ],
+    medicines,
+    facilities,
+    isBhw: false,
+    referenceDate,
+  });
+
+  assert.equal(preview.trendRows.length, 1);
+  assert.equal(preview.trendRows[0].nextMonthDemand, 1000);
+  assert.equal(preview.trendRows[0].threshold, 200);
+});
+
+test("buildDashboardForecastPreview falls back to raw dispensing and completed requests when summary is empty", () => {
+  const referenceDate = new Date("2026-11-18T10:00:00Z");
+  const medicines = [{ id: "m1", generic_name: "Amlodipine", dosage: "10 mg", unit_of_measure: "tablet" }];
+  const facilities = [{ id: "fac-cho", facility_name: "City Health Office - City of Naga" }];
+
+  const preview = buildDashboardForecastPreview({
+    dispensingSummaryRows: [],
+    rawDispensing: [
+      { facility_id: "fac-cho", medicine_id: "m1", dispense_date: "2026-10-10T10:00:00Z", quantity: 300 },
+    ],
+    requestRows: [
+      { status: "COMPLETED", approved_at: "2026-10-15T10:00:00Z", facility_id: "fac-bhs", items: [{ medicine_id: "m1", quantity: 200 }] },
+    ],
+    medicines,
+    facilities,
+    isBhw: false,
+    referenceDate,
+  });
+
+  assert.equal(preview.trendRows.length, 1);
+  assert.equal(preview.trendRows[0].nextMonthDemand, 500);
+});
+
+test("compileDashboardSnapshot retains scoped dispensingSummaryRows and thresholdRows", () => {
+  const snapshot = compileDashboardSnapshot({
+    dispensingSummary: [
+      { facility_id: "fac-cho", medicine_id: "m1", month: "2026-07-01", total_dispensed: 500 },
+      { facility_id: "fac-bhs", medicine_id: "m1", month: "2026-07-01", total_dispensed: 120 },
+    ],
+    thresholds: [
+      { facility_id: "fac-cho", medicine_id: "m1", threshold: 100 },
+      { facility_id: "fac-bhs", medicine_id: "m1", threshold: 40 },
+    ],
+    facilityId: "fac-bhs",
+    role: "BHW",
+  });
+
+  assert.deepEqual(snapshot.dispensingRows, [{ month: "2026-07-01", total_dispensed: 120 }]);
+  assert.equal(snapshot.dispensingSummaryRows.length, 1);
+  assert.equal(snapshot.thresholdRows.length, 1);
+});
+
+
 

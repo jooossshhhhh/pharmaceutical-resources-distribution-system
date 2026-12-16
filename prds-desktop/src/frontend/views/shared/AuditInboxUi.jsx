@@ -146,14 +146,26 @@ export function AuditChipBar({ options, value, onChange }) {
   );
 }
 
-export function AuditSelectField({ label, onChange, options, value }) {
+export function AuditSelectField({
+  compact = false,
+  label,
+  onChange,
+  options,
+  value,
+}) {
   return (
-    <label className="grid min-w-0 gap-2 text-xs font-black uppercase tracking-wide text-[#5B7077]">
+    <label
+      className={`grid min-w-0 font-black uppercase tracking-wide text-[#5B7077] ${
+        compact ? "gap-1 text-[11px]" : "gap-2 text-xs"
+      }`}
+    >
       {label}
       <select
         value={value}
         onChange={(event) => onChange(event.target.value)}
-        className="h-10 min-w-0 w-full rounded-lg border border-[#CFDDE0] bg-white px-3 text-sm font-semibold normal-case tracking-normal text-[#1B2B30] outline-none transition focus:border-[#1F4E5A] focus:ring-2 focus:ring-[#1F4E5A]/20"
+        className={`min-w-0 w-full rounded-lg border border-[#CFDDE0] bg-white px-2.5 font-semibold normal-case tracking-normal text-[#1B2B30] outline-none transition focus:border-[#1F4E5A] focus:ring-2 focus:ring-[#1F4E5A]/20 ${
+          compact ? "h-9 text-xs" : "h-10 px-3 text-sm"
+        }`}
       >
         {options.map((option) => (
           <option key={option.value} value={option.value}>
@@ -165,15 +177,21 @@ export function AuditSelectField({ label, onChange, options, value }) {
   );
 }
 
-export function AuditDateField({ label, onChange, value }) {
+export function AuditDateField({ compact = false, label, onChange, value }) {
   return (
-    <label className="grid min-w-0 gap-2 text-xs font-black uppercase tracking-wide text-[#5B7077]">
+    <label
+      className={`grid min-w-0 font-black uppercase tracking-wide text-[#5B7077] ${
+        compact ? "gap-1 text-[11px]" : "gap-2 text-xs"
+      }`}
+    >
       {label}
       <input
         type="date"
         value={value}
         onChange={(event) => onChange(event.target.value)}
-        className="h-10 min-w-0 w-full rounded-lg border border-[#CFDDE0] bg-white px-3 text-sm font-semibold normal-case tracking-normal text-[#1B2B30] outline-none transition focus:border-[#1F4E5A] focus:ring-2 focus:ring-[#1F4E5A]/20"
+        className={`min-w-0 w-full rounded-lg border border-[#CFDDE0] bg-white px-2.5 font-semibold normal-case tracking-normal text-[#1B2B30] outline-none transition focus:border-[#1F4E5A] focus:ring-2 focus:ring-[#1F4E5A]/20 ${
+          compact ? "h-9 text-xs" : "h-10 px-3 text-sm"
+        }`}
       />
     </label>
   );

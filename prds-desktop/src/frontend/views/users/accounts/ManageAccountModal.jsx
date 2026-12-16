@@ -64,6 +64,11 @@ export default function ManageAccountModal({
                 <p className="text-xs font-black uppercase tracking-wider text-[#D9826B]">Pending Registration</p>
                 <p className="mt-0.5 text-sm font-semibold text-[#1B2B30]">
                   This user has registered and is awaiting administrator verification.
+                  {user.facility && (
+                    <span className="mt-1 block text-xs font-bold text-amber-800">
+                      📍 Assigned Center: {user.facility.facility_name}
+                    </span>
+                  )}
                 </p>
               </div>
               {formValues.status !== "ACTIVE" ? (
@@ -108,7 +113,9 @@ export default function ManageAccountModal({
               <SelectField label="Role" name="role" value={formValues.role} onChange={onChange} options={roleOptions} />
               <SelectField label="Status" name="status" value={formValues.status} onChange={onChange} options={statusOptions} />
               <label className="grid gap-2 text-xs font-black uppercase tracking-wide text-[#5B7077] sm:col-span-2">
-                Facility
+                <span>
+                  Facility {formValues.status === "ACTIVE" ? <span className="text-red-500">*</span> : null}
+                </span>
                 <select
                   name="facility_id"
                   value={formValues.facility_id}
@@ -125,10 +132,10 @@ export default function ManageAccountModal({
               </label>
             </div>
 
-            {formValues.role === "BHW" && !formValues.facility_id && (
+            {formValues.status === "ACTIVE" && !formValues.facility_id && (
               <div className="mt-3 flex items-start gap-2.5 rounded-lg border border-amber-200 bg-amber-50 p-3 text-xs text-amber-800">
                 <span className="font-black text-amber-700">Notice:</span>
-                <span>Barangay Health Workers require an assigned health station to access local inventory and submit medicine requests.</span>
+                <span>An assigned health center is required before approving and activating this user account.</span>
               </div>
             )}
 

@@ -58,7 +58,7 @@ export function decodeXmlContent(content) {
       ? content
       : Array.isArray(content)
       ? new Uint8Array(content)
-      : typeof Buffer !== "undefined" && Buffer.isBuffer(content)
+      : typeof globalThis.Buffer !== "undefined" && globalThis.Buffer.isBuffer(content)
       ? new Uint8Array(content.buffer, content.byteOffset, content.byteLength)
       : new Uint8Array(content);
   return new TextDecoder("utf-8").decode(bytes);
@@ -539,7 +539,7 @@ export function groupDispensingByPatient(historyRowsOrTransactions = [], { sortC
       `${patientObj.last_name || ""}_${patientObj.first_name || ""}`.trim() ||
       "UNKNOWN_PATIENT";
 
-    let patientName = "";
+    let patientName;
     try {
       patientName = formatPatientName(patientObj);
     } catch {
@@ -549,7 +549,7 @@ export function groupDispensingByPatient(historyRowsOrTransactions = [], { sortC
       patientName = "Unnamed Patient";
     }
 
-    let dobStr = "—";
+    let dobStr;
     try {
       const dob = formatPatientDateOfBirth(patientObj.date_of_birth);
       dobStr = dob && dob !== "—" ? dob : (patientObj.date_of_birth || "—");
@@ -612,9 +612,9 @@ export function groupDispensingByPatient(historyRowsOrTransactions = [], { sortC
       "VMCH Pharmacy";
 
     const dateVal = row.dispense_date || row.created_at || "";
-    let dateFormatted = "";
-    let timeFormatted = "";
-    let dateTimeFormatted = "";
+    let dateFormatted;
+    let timeFormatted;
+    let dateTimeFormatted;
     try {
       dateFormatted = formatDispensingDate(dateVal);
     } catch {
@@ -686,13 +686,6 @@ export function groupDispensingByPatient(historyRowsOrTransactions = [], { sortC
         raw.followUpAction ||
         ""
       ).trim().toUpperCase();
-
-      const hasScheduled =
-        followUp === "SCHEDULE_NEXT_WEEK" ||
-        followUp === "SCHEDULE" ||
-        String(raw.transaction_status).toUpperCase() === "SCHEDULED" ||
-        Boolean(raw.hasPendingScheduled) ||
-        Boolean(raw.follow_up_date);
 
       const hasReferred =
         followUp === "REFER_TO_BARANGAY" ||
@@ -1090,6 +1083,7 @@ export function buildMonthlyDispensingExcelBuffer({
           }
         } else {
           // 10-column layout fallback
+          const patientCode = group.patient.patient_code || "—";
           rowsXml += `<row r="${currentRow}" spans="3:12" x14ac:dyDescent="0.25">`;
           rowsXml += `<c r="C${currentRow}" s="8" t="inlineStr"><is><t>${escapeXml(patientCode)}</t></is></c>`;
           rowsXml += `<c r="D${currentRow}" s="9" t="inlineStr"><is><t>${escapeXml(patientName)}</t></is></c>`;
@@ -1374,6 +1368,7 @@ export function buildMonthlyDispensingExcelWorkbook({
         rowIdx++;
       }
     } else {
+      const patientCode = group.patient.patient_code || "—";
       ws[`C${rowIdx}`] = { t: "s", v: patientCode };
       ws[`D${rowIdx}`] = { t: "s", v: patientName };
       ws[`E${rowIdx}`] = { t: "s", v: patientSex };

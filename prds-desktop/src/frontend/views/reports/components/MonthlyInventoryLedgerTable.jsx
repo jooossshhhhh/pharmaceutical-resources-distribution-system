@@ -1,6 +1,6 @@
 import { useState, useMemo, Fragment } from "react";
 import { formatPeso, formatReportDate } from "@shared/utils/reportUtils";
-import { groupReportItemsByPo } from "@shared/utils/reportExportUtils";
+import { groupReportItemsByPo } from "@shared/utils/reportInventoryMath";
 import {
   Search,
   Download,
@@ -21,7 +21,6 @@ import {
  */
 export default function MonthlyInventoryLedgerTable({
   items = [],
-  totals = {},
   selectedProgramFilter = null,
   onClearProgramFilter,
   onExportExcel,
@@ -185,12 +184,13 @@ export default function MonthlyInventoryLedgerTable({
     };
   }, [filteredItems]);
 
-  // Pagination
+  // Pagination (clamp currentPage to totalPages whenever filters or items shrink the list)
   const totalPages = Math.ceil(filteredItems.length / pageSize) || 1;
+  const safeCurrentPage = Math.min(currentPage, totalPages);
   const paginatedItems = useMemo(() => {
-    const start = (currentPage - 1) * pageSize;
+    const start = (safeCurrentPage - 1) * pageSize;
     return filteredItems.slice(start, start + pageSize);
-  }, [filteredItems, currentPage, pageSize]);
+  }, [filteredItems, safeCurrentPage, pageSize]);
 
   // Group paginated items by Purchase Order (matching official inventory-report.xlsx layout)
   const paginatedGroups = useMemo(() => {

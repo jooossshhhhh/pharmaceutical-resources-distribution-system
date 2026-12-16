@@ -38,7 +38,6 @@ export default function StatCard({
   icon,
   isLoading = false,
   label,
-  note,
   onClick,
   tone = "emerald",
   value,

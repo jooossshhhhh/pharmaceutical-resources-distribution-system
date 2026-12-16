@@ -102,5 +102,12 @@ test("maps rate limit and SMTP send errors with clear password reset guidance", 
     getAuthErrorMessage({ status: 500, message: "Error sending recovery email" }),
     "Unable to send the password reset email right now. Please try again later or contact your administrator."
   );
+  assert.equal(
+    getAuthErrorMessage({
+      code: "23505",
+      message: "duplicate key value violates unique constraint idx_profiles_phone_unique",
+    }),
+    "This phone number is already registered to another account. Please use a different number or sign in with your existing account."
+  );
 });
 

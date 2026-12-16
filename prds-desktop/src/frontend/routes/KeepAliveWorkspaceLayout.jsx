@@ -12,7 +12,10 @@ import { Navigate, useLocation } from "react-router-dom";
 
 import { useAuth } from "../context/useAuth";
 import { logoutUser } from "@backend/services/auth/authService";
+import { startGlobalRealtimeHub } from "@backend/sync/realtimeHub";
+import { useNetworkStatus } from "@backend/sync/networkStatus";
 import AdminShell from "../components/layout/AdminShell";
+import ErrorBoundary from "../components/ErrorBoundary";
 import ModalContainerContext from "../context/ModalContainerContext";
 import WorkspaceModuleSkeleton from "../components/common/WorkspaceModuleSkeleton";
 import {
@@ -39,6 +42,7 @@ const MODULE_COMPONENTS = {
   "/reports": lazy(() => import("@frontend/views/reports/ReportModule")),
   "/other-programs": lazy(() => import("@frontend/views/other-programs/OtherProgramsModule")),
   "/profile-settings": lazy(() => import("@frontend/views/profile/ProfileSettingsModule")),
+  "/faq": lazy(() => import("@frontend/views/faq/FaqModule")),
 };
 
 export function RouteLoadingFallback() {
@@ -99,9 +103,11 @@ function KeepAliveRouteView({
       style={{ display: isActive ? "block" : "none" }}
     >
       <ModalContainerContext.Provider value={routeModalContextValue}>
-        <Suspense fallback={<WorkspaceModuleSkeleton path={routePath} />}>
-          <Component />
-        </Suspense>
+        <ErrorBoundary key={routePath}>
+          <Suspense fallback={<WorkspaceModuleSkeleton path={routePath} />}>
+            <Component />
+          </Suspense>
+        </ErrorBoundary>
       </ModalContainerContext.Provider>
     </div>
   );
@@ -159,7 +165,8 @@ function KeepAliveWorkspaceViews({ canonicalPath, visitedPaths }) {
 
 export default function KeepAliveWorkspaceLayout() {
   const location = useLocation();
-  const { profile } = useAuth();
+  const { profile, signOut } = useAuth();
+  const isOnline = useNetworkStatus();
 
   const rawPath = location.pathname.replace(/\/+$/, "") || "/";
   const canonicalPath = resolveCanonicalPath(rawPath);
@@ -187,7 +194,8 @@ export default function KeepAliveWorkspaceLayout() {
     [activeRouteConfig, profile?.role]
   );
 
-  // Maintain the set of visited routes so views mount on demand and stay alive in memory
+  // Maintain an LRU-bounded set of visited routes (max 5 kept alive) so views mount on demand without unbounded DOM growth
+  const MAX_KEEP_ALIVE_ROUTES = 5;
   const [visitedPaths, setVisitedPaths] = useState(() => {
     if (activeRouteConfig && isAuthorized) {
       return new Set([canonicalPath]);
@@ -195,13 +203,30 @@ export default function KeepAliveWorkspaceLayout() {
     return new Set(["/dashboard"]);
   });
 
-  if (activeRouteConfig && isAuthorized && !visitedPaths.has(canonicalPath)) {
-    setVisitedPaths((prev) => {
-      const next = new Set(prev);
+  useEffect(() => {
+    if (!activeRouteConfig || !isAuthorized) return;
+    queueMicrotask(() => {
+      setVisitedPaths((prev) => {
+        if (prev.has(canonicalPath)) return prev;
+        const entries = Array.from(prev).filter((p) => p !== canonicalPath);
+        entries.push(canonicalPath);
+        while (entries.length > MAX_KEEP_ALIVE_ROUTES) {
+          const evictIdx = entries[0] === "/dashboard" && entries.length > 1 ? 1 : 0;
+          entries.splice(evictIdx, 1);
+        }
+        return new Set(entries);
+      });
+    });
+  }, [canonicalPath, activeRouteConfig, isAuthorized]);
+
+  const effectiveVisitedPaths = useMemo(() => {
+    if (activeRouteConfig && isAuthorized && !visitedPaths.has(canonicalPath)) {
+      const next = new Set(visitedPaths);
       next.add(canonicalPath);
       return next;
-    });
-  }
+    }
+    return visitedPaths;
+  }, [visitedPaths, canonicalPath, activeRouteConfig, isAuthorized]);
 
 
 // When window or tab regains visibility/focus, refresh layouts and responsive elements
@@ -214,6 +239,12 @@ export default function KeepAliveWorkspaceLayout() {
     document.addEventListener("visibilitychange", handleVisibility);
     return () => document.removeEventListener("visibilitychange", handleVisibility);
   }, []);
+
+  // Maintain a single shared Supabase Realtime hub for the authenticated workspace
+  useEffect(() => {
+    if (!profile?.id || !isOnline) return undefined;
+    return startGlobalRealtimeHub({ userId: profile.id });
+  }, [profile?.id, isOnline]);
 
   // Notify charts, maps, and responsive layouts to refresh dimensions when switching views
   useEffect(() => {
@@ -236,10 +267,10 @@ export default function KeepAliveWorkspaceLayout() {
   }
 
   return (
-    <AdminShell currentDateTime={today} profile={profile} onSignOut={logoutUser}>
+    <AdminShell currentDateTime={today} profile={profile} onSignOut={signOut || logoutUser}>
       <KeepAliveWorkspaceViews
         canonicalPath={canonicalPath}
-        visitedPaths={visitedPaths}
+        visitedPaths={effectiveVisitedPaths}
       />
     </AdminShell>
   );

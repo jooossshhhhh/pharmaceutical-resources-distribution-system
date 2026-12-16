@@ -6,8 +6,8 @@ import {
   AlertTriangle,
   Clock,
   PackageX,
-  Archive,
-  ShieldAlert,
+  RefreshCw,
+  RotateCcw,
 } from "lucide-react";
 
 import AdminShell from "../../components/layout/AdminShell";
@@ -36,8 +36,6 @@ export default function BhwInventoryModule() {
     consumptionByMedicine,
     inventoryTab,
     selectInventoryTab,
-    dispensableItemCount,
-    expiredItemCount,
     summary,
     expiredSummary,
     searchTerm,
@@ -57,23 +55,31 @@ export default function BhwInventoryModule() {
     handleMedicineOrder,
     clearFilters,
     toggleStockFilter,
-    handleExportExcel,
     handleUpdateThreshold,
+    refreshInventory,
   } = data;
 
   const navigate = useNavigate();
 
   useEffect(() => {
     const state = location.state;
-    if (!state) return;
-    if (state.filterMedicineName) {
-      setSearchTerm(state.filterMedicineName);
-    }
-    if (state.stockFilter) {
-      setStockFilter(state.stockFilter);
-    }
-    navigate(location.pathname, { replace: true, state: null });
-  }, [location.state, location.pathname, navigate, setSearchTerm, setStockFilter]);
+    if (!state) return undefined;
+
+    const timer = setTimeout(() => {
+      if (state.inventoryTab) {
+        setViewingMedicine(null);
+        selectInventoryTab(state.inventoryTab);
+      }
+      if (state.filterMedicineName) {
+        setSearchTerm(state.filterMedicineName);
+      }
+      if (state.stockFilter) {
+        setStockFilter(state.stockFilter);
+      }
+      navigate(location.pathname, { replace: true, state: null });
+    }, 0);
+    return () => clearTimeout(timer);
+  }, [location.state, location.pathname, navigate, selectInventoryTab, setSearchTerm, setStockFilter]);
 
   const activeViewingItem = useMemo(() => {
     if (!viewingMedicine) return null;
@@ -104,7 +110,7 @@ export default function BhwInventoryModule() {
           item={activeViewingItem}
           canManage={false}
           isBhw={true}
-          facilityName={profile?.facility_name || "Barangay Health Station"}
+          facilityName={profile?.facility_name || "Barangay Health Center"}
           onBack={() => setViewingMedicine(null)}
           onUpdateThreshold={handleUpdateThreshold}
           consumptionByMedicine={consumptionByMedicine}
@@ -115,7 +121,7 @@ export default function BhwInventoryModule() {
             <div className="flex flex-col gap-2.5 sm:flex-row sm:items-center sm:justify-between">
               <div className="flex items-center gap-2.5">
                 <h2 className="text-lg font-black leading-none text-[#1B2B30]">
-                  {profile?.facility_name || "Barangay Health Station"}
+                  {profile?.facility_name || "Barangay Health Center"}
                 </h2>
               </div>
               <div>
@@ -129,13 +135,17 @@ export default function BhwInventoryModule() {
           </section>
 
           {inventoryTab === "EXPIRED" ? (
-            <div className="mt-3.5 grid grid-cols-2 gap-3 lg:grid-cols-4 xl:grid-cols-4">
+            <div className="mt-3.5 grid grid-cols-1 gap-3 sm:grid-cols-3">
               <MetricCard
                 label="Expired Medicines"
                 value={formatNumber(expiredSummary.totalItems)}
                 icon={<AlertOctagon className="h-4 w-4" />}
                 tone="red"
-                sub="in your health station"
+                sub={
+                  expiredSummary.totalLots > 0
+                    ? `${formatNumber(expiredSummary.totalLots)} ${expiredSummary.totalLots === 1 ? "batch" : "batches"} in center`
+                    : "in your health center"
+                }
                 compact
               />
               <MetricCard
@@ -147,19 +157,19 @@ export default function BhwInventoryModule() {
                 compact
               />
               <MetricCard
-                label="Quarantined Batches"
-                value={formatNumber(expiredSummary.totalLots ?? expiredSummary.totalItems)}
-                icon={<Archive className="h-4 w-4" />}
+                label="Oldest Expired"
+                value={
+                  expiredSummary.oldestExpiredDays > 0
+                    ? `${formatNumber(expiredSummary.oldestExpiredDays)} ${expiredSummary.oldestExpiredDays === 1 ? "day" : "days"}`
+                    : "0 days"
+                }
+                icon={<Clock className="h-4 w-4" />}
                 tone="blue"
-                sub="batches requiring return"
-                compact
-              />
-              <MetricCard
-                label="Disposal Status"
-                value={expiredSummary.status}
-                icon={<ShieldAlert className="h-4 w-4" />}
-                tone="amber"
-                sub="quarantined for disposal"
+                sub={
+                  expiredSummary.oldestExpiredDays > 0
+                    ? "return to CHO for disposal"
+                    : "no expired batches"
+                }
                 compact
               />
             </div>
@@ -170,7 +180,7 @@ export default function BhwInventoryModule() {
                 value={formatNumber(summary.totalItems)}
                 icon={<Boxes className="h-4 w-4" />}
                 tone="blue"
-                sub="in your health station"
+                sub="in your health center"
                 onClick={() => {
                   setStockFilter("ALL");
                   setCurrentPage(1);
@@ -185,7 +195,7 @@ export default function BhwInventoryModule() {
                 tone="red"
                 sub={
                   summary.stockedOut > 0
-                    ? `${formatNumber(summary.stockedOut)} fully stocked out`
+                    ? `${formatNumber(summary.stockedOut)} out of stock`
                     : "needs immediate restock"
                 }
                 onClick={() => toggleStockFilter("CRITICAL")}
@@ -242,7 +252,27 @@ export default function BhwInventoryModule() {
                     onToggle={handleMedicineOrder}
                   />
 
-                  {inventoryTab !== "EXPIRED" && (
+                  <button
+                    type="button"
+                    onClick={refreshInventory}
+                    disabled={isLoading}
+                    title="Refresh inventory"
+                    className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-[#CFDDE0] bg-white px-3 text-xs font-bold text-[#1B2B30] shadow-2xs transition hover:bg-[#E5EFF1] disabled:cursor-not-allowed disabled:opacity-50 cursor-pointer"
+                  >
+                    <RefreshCw className={`h-3.5 w-3.5 ${isLoading ? "animate-spin text-[#34769B]" : "text-[#5B7077]"}`} />
+                    <span>Refresh</span>
+                  </button>
+
+                  {inventoryTab === "EXPIRED" ? (
+                    <Link
+                      to="/stock-returns"
+                      state={{ openNewReturn: true }}
+                      className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-[#D9826B]/40 bg-[#FBE9E3] px-3.5 text-xs font-black text-[#8F3F2B] shadow-xs transition hover:bg-[#D9826B] hover:text-white active:scale-[0.99]"
+                    >
+                      <RotateCcw className="h-3.5 w-3.5" />
+                      Return to CHO
+                    </Link>
+                  ) : (
                     <Link
                       to="/requests"
                       className="btn-primary inline-flex h-9 items-center gap-2 rounded-lg px-4 text-xs font-black text-white shadow-xs transition active:scale-[0.99]"
@@ -271,7 +301,7 @@ export default function BhwInventoryModule() {
               totalPages={totalPages}
               onPageChange={setCurrentPage}
               isExpiredTab={inventoryTab === "EXPIRED"}
-              emptyHint="Request stock from your Provincial/City Health Office to start tracking medicine inventory."
+              emptyHint="Request stock from the City Health Office (CHO) to start tracking medicine inventory."
               emptyAction={
                 <Link
                   to="/requests"

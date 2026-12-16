@@ -6,6 +6,8 @@ import ModalShell from "../../components/ModalShell";
 import { useAuth } from "../../context/useAuth";
 import { logoutUser } from "@backend/services/auth/authService";
 import { usePaginatedRows } from "../../hooks/usePaginatedRows";
+import { useDomainRefresh } from "../../hooks/useDomainRefresh";
+import { PRDS_DOMAINS } from "@shared/utils/dataRefreshBus";
 import { formatDateTime } from "@shared/utils/dashboardUtils";
 import {
   AuditBadge,
@@ -23,15 +25,20 @@ import { getActivityLogData } from "@backend/services/activityLogService";
 import { getSnapshot, STORAGE_KEYS } from "@backend/database/snapshotStore";
 import {
   activityDateModes,
+  canFilterActivityLogsByAllRoles,
   getAllowedActivityLogRoleFilters,
   getActivityLogPanelLabel,
   getVisibleActivityLogs,
+  isAdminActivityModule,
+  isPatientActivityModule,
+  isProgramActivityModule,
+  isStockReturnActivityModule,
   matchesActivityLogFilters,
   enrichActivityDetails,
 } from "@shared/utils/activityLogUtils";
 
 const roleFilterOptions = [
-  { value: "ALL", label: "All visible roles" },
+  { value: "ALL", label: "All Roles" },
   { value: "PHARMA_II", label: "Pharmacist II" },
   { value: "PHARMA_I", label: "Pharmacist I" },
   { value: "BHW", label: "Barangay Health Worker" },
@@ -54,15 +61,24 @@ const getLogTone = (module) => {
     return "emerald";
   }
 
-  if (module === "Medicine Request" || module === "Facility") {
+  if (
+    module === "Medicine Request" ||
+    module === "Facility" ||
+    isProgramActivityModule(module)
+  ) {
     return "amber";
   }
 
-  if (module === "Stock Transfer" || module === "Transfer" || module === "User Account") {
+  if (
+    module === "User Account" ||
+    module === "Medicine Catalog" ||
+    module === "Authentication" ||
+    isStockReturnActivityModule(module)
+  ) {
     return "blue";
   }
 
-  if (module === "Patients" || module === "Patient Registry") {
+  if (isPatientActivityModule(module)) {
     return "purple";
   }
 
@@ -92,6 +108,10 @@ export default function ActivityLogsModule() {
   const [error, setError] = useState("");
 
   const today = useMemo(() => formatDateTime(new Date()), []);
+  const canFilterByAllRoles = canFilterActivityLogsByAllRoles(profile?.role);
+  const effectiveRoleFilter = canFilterByAllRoles ? roleFilter : "ALL";
+  const effectiveFacilityId = canFilterByAllRoles ? facilityId : "ALL";
+
   const allowedCategories = useMemo(
     () => getAllowedActivityLogRoleFilters(profile?.role),
     [profile?.role]
@@ -102,20 +122,8 @@ export default function ActivityLogsModule() {
   }, [logs, profile]);
 
   const allowedRoleOptions = useMemo(() => {
-    if (profile?.role === "PHARMA_II") {
-      return roleFilterOptions;
-    }
-
-    if (profile?.role === "PHARMA_I") {
-      return roleFilterOptions.filter((option) =>
-        ["ALL", "PHARMA_I", "BHW"].includes(option.value)
-      );
-    }
-
-    return roleFilterOptions.filter((option) =>
-      ["ALL", "BHW"].includes(option.value)
-    );
-  }, [profile?.role]);
+    return canFilterByAllRoles ? roleFilterOptions : [];
+  }, [canFilterByAllRoles]);
 
   // Quick Pill Counts
   const counts = useMemo(() => {
@@ -123,15 +131,19 @@ export default function ActivityLogsModule() {
     let inventory = 0;
     let dispensing = 0;
     let requestsCount = 0;
-    let transfers = 0;
     let patientsCount = 0;
+    let programsCount = 0;
+    let returnsCount = 0;
+    let adminCount = 0;
 
     for (const log of visibleLogs) {
       if (log.module === "Inventory") inventory++;
       else if (log.module === "Dispensing") dispensing++;
       else if (log.module === "Medicine Request") requestsCount++;
-      else if (log.module === "Stock Transfer" || log.module === "Transfer") transfers++;
-      else if (log.module === "Patients" || log.module === "Patient Registry") patientsCount++;
+      else if (isPatientActivityModule(log.module)) patientsCount++;
+      else if (isProgramActivityModule(log.module)) programsCount++;
+      else if (isStockReturnActivityModule(log.module)) returnsCount++;
+      else if (isAdminActivityModule(log.module)) adminCount++;
     }
 
     return {
@@ -139,27 +151,29 @@ export default function ActivityLogsModule() {
       inventory,
       dispensing,
       requests: requestsCount,
-      transfers,
       patients: patientsCount,
+      programs: programsCount,
+      stockReturns: returnsCount,
+      admin: adminCount,
     };
   }, [visibleLogs]);
 
   // Count active advanced filters
   const activeAdvancedCount = useMemo(() => {
     let count = 0;
-    if (roleFilter !== "ALL") count++;
-    if (facilityId !== "ALL") count++;
+    if (effectiveRoleFilter !== "ALL") count++;
+    if (effectiveFacilityId !== "ALL") count++;
     if (dateMode !== "all") count++;
     return count;
-  }, [roleFilter, facilityId, dateMode]);
+  }, [effectiveRoleFilter, effectiveFacilityId, dateMode]);
 
   const hasAnyFiltersActive = useMemo(() => {
     return (
-      roleFilter !== "ALL" ||
-      facilityId !== "ALL" ||
+      effectiveRoleFilter !== "ALL" ||
+      effectiveFacilityId !== "ALL" ||
       dateMode !== "all"
     );
-  }, [roleFilter, facilityId, dateMode]);
+  }, [effectiveRoleFilter, effectiveFacilityId, dateMode]);
 
   const panelLabel = useMemo(() => {
     return getActivityLogPanelLabel({
@@ -168,8 +182,8 @@ export default function ActivityLogsModule() {
       dateMode,
       endDate,
       facilities,
-      facilityId,
-      roleFilter,
+      facilityId: effectiveFacilityId,
+      roleFilter: effectiveRoleFilter,
       roleOptions: allowedRoleOptions,
       specificDate,
       startDate,
@@ -179,10 +193,10 @@ export default function ActivityLogsModule() {
     allowedRoleOptions,
     category,
     dateMode,
+    effectiveFacilityId,
+    effectiveRoleFilter,
     endDate,
     facilities,
-    facilityId,
-    roleFilter,
     specificDate,
     startDate,
   ]);
@@ -190,13 +204,13 @@ export default function ActivityLogsModule() {
   const filteredLogs = useMemo(() => {
     return visibleLogs.filter((log) => {
       return (
-        (roleFilter === "ALL" || log.user?.role === roleFilter) &&
+        (effectiveRoleFilter === "ALL" || log.user?.role === effectiveRoleFilter) &&
         matchesActivityLogFilters(log, {
           category,
           currentUserId: profile?.id,
           dateMode,
           endDate,
-          facilityId,
+          facilityId: effectiveFacilityId,
           keyword,
           selfOnly: false,
           specificDate,
@@ -210,14 +224,14 @@ export default function ActivityLogsModule() {
   }, [
     category,
     dateMode,
+    effectiveFacilityId,
+    effectiveRoleFilter,
     endDate,
     facilities,
-    facilityId,
     keyword,
     patients,
     profile?.id,
     requests,
-    roleFilter,
     specificDate,
     startDate,
     visibleLogs,
@@ -276,6 +290,24 @@ export default function ActivityLogsModule() {
 
     return () => window.clearTimeout(timerId);
   }, []);
+
+  useDomainRefresh(
+    [
+      PRDS_DOMAINS.ACTIVITY_LOGS,
+      PRDS_DOMAINS.MEDICINES,
+      PRDS_DOMAINS.FACILITIES,
+      PRDS_DOMAINS.INVENTORY,
+      PRDS_DOMAINS.REQUESTS,
+      PRDS_DOMAINS.DISPENSING,
+      PRDS_DOMAINS.STOCK_RETURNS,
+      PRDS_DOMAINS.OTHER_PROGRAMS,
+      PRDS_DOMAINS.PATIENTS,
+      PRDS_DOMAINS.USERS,
+    ],
+    () => {
+      loadLogs();
+    }
+  );
 
   const resetFilters = () => {
     setKeyword("");
@@ -478,28 +510,6 @@ export default function ActivityLogsModule() {
                 </span>
               </button>
 
-              {/* Stock Transfers */}
-              <button
-                type="button"
-                onClick={() => setCategory((prev) => (prev === "transfers" ? "all" : "transfers"))}
-                className={`inline-flex shrink-0 whitespace-nowrap items-center gap-1.5 rounded-full px-3 py-1 text-xs font-bold transition cursor-pointer ${
-                  category === "transfers"
-                    ? "bg-[#1F4E5A] text-white shadow-xs"
-                    : "bg-white text-[#5B7077] border border-[#CFDDE0] hover:bg-[#F4F8F8] hover:text-[#1B2B30]"
-                }`}
-              >
-                <span>Transfers</span>
-                <span
-                  className={`rounded-full px-1.5 py-0.2 text-[10px] ${
-                    category === "transfers"
-                      ? "bg-white/20 text-white"
-                      : "bg-[#E5EFF1] text-[#5B7077]"
-                  }`}
-                >
-                  {counts.transfers}
-                </span>
-              </button>
-
               {/* Patients */}
               <button
                 type="button"
@@ -521,6 +531,72 @@ export default function ActivityLogsModule() {
                   {counts.patients}
                 </span>
               </button>
+
+              {/* Other Programs */}
+              <button
+                type="button"
+                onClick={() => setCategory((prev) => (prev === "programs" ? "all" : "programs"))}
+                className={`inline-flex shrink-0 whitespace-nowrap items-center gap-1.5 rounded-full px-3 py-1 text-xs font-bold transition cursor-pointer ${
+                  category === "programs"
+                    ? "bg-[#1F4E5A] text-white shadow-xs"
+                    : "bg-white text-[#5B7077] border border-[#CFDDE0] hover:bg-[#F4F8F8] hover:text-[#1B2B30]"
+                }`}
+              >
+                <span>Programs</span>
+                <span
+                  className={`rounded-full px-1.5 py-0.2 text-[10px] ${
+                    category === "programs"
+                      ? "bg-white/20 text-white"
+                      : "bg-[#E5EFF1] text-[#5B7077]"
+                  }`}
+                >
+                  {counts.programs}
+                </span>
+              </button>
+
+              {/* Stock Returns */}
+              <button
+                type="button"
+                onClick={() => setCategory((prev) => (prev === "stock_returns" ? "all" : "stock_returns"))}
+                className={`inline-flex shrink-0 whitespace-nowrap items-center gap-1.5 rounded-full px-3 py-1 text-xs font-bold transition cursor-pointer ${
+                  category === "stock_returns"
+                    ? "bg-[#1F4E5A] text-white shadow-xs"
+                    : "bg-white text-[#5B7077] border border-[#CFDDE0] hover:bg-[#F4F8F8] hover:text-[#1B2B30]"
+                }`}
+              >
+                <span>Returns</span>
+                <span
+                  className={`rounded-full px-1.5 py-0.2 text-[10px] ${
+                    category === "stock_returns"
+                      ? "bg-white/20 text-white"
+                      : "bg-[#E5EFF1] text-[#5B7077]"
+                  }`}
+                >
+                  {counts.stockReturns}
+                </span>
+              </button>
+
+              {/* System & Admin */}
+              <button
+                type="button"
+                onClick={() => setCategory((prev) => (prev === "admin" ? "all" : "admin"))}
+                className={`inline-flex shrink-0 whitespace-nowrap items-center gap-1.5 rounded-full px-3 py-1 text-xs font-bold transition cursor-pointer ${
+                  category === "admin"
+                    ? "bg-[#1F4E5A] text-white shadow-xs"
+                    : "bg-white text-[#5B7077] border border-[#CFDDE0] hover:bg-[#F4F8F8] hover:text-[#1B2B30]"
+                }`}
+              >
+                <span>Admin &amp; Auth</span>
+                <span
+                  className={`rounded-full px-1.5 py-0.2 text-[10px] ${
+                    category === "admin"
+                      ? "bg-white/20 text-white"
+                      : "bg-[#E5EFF1] text-[#5B7077]"
+                  }`}
+                >
+                  {counts.admin}
+                </span>
+              </button>
             </div>
           </div>
 
@@ -529,9 +605,9 @@ export default function ActivityLogsModule() {
             <div className="flex flex-wrap items-center gap-2 border-t border-[#CFDDE0] bg-[#F9FBFB] px-4 py-2 text-xs">
               <span className="font-bold text-[#5B7077]">Active filters:</span>
 
-              {roleFilter !== "ALL" && (
+              {effectiveRoleFilter !== "ALL" && (
                 <span className="inline-flex items-center gap-1 rounded-md border border-[#CFDDE0] bg-white px-2 py-0.5 font-bold text-[#1B2B30]">
-                  Role: {activityRoleLabels[roleFilter] || roleFilter}
+                  Role: {activityRoleLabels[effectiveRoleFilter] || effectiveRoleFilter}
                   <button
                     type="button"
                     onClick={() => setRoleFilter("ALL")}
@@ -542,7 +618,7 @@ export default function ActivityLogsModule() {
                 </span>
               )}
 
-              {facilityId !== "ALL" && activeFacilityName && (
+              {effectiveFacilityId !== "ALL" && activeFacilityName && (
                 <span className="inline-flex items-center gap-1 rounded-md border border-[#CFDDE0] bg-white px-2 py-0.5 font-bold text-[#1B2B30]">
                   Facility: {activeFacilityName}
                   <button
@@ -585,95 +661,172 @@ export default function ActivityLogsModule() {
 
           {/* Collapsible Advanced Filters Drawer */}
           {showFilters && (
-            <div className="border-t border-neutral-200 bg-neutral-50/40 p-4 transition-all">
-              <div className="flex items-center justify-between pb-3">
-                <span className="text-xs font-black uppercase tracking-wider text-neutral-500">
+            <div className="border-t border-neutral-200 bg-neutral-50/40 px-4 py-3 transition-all">
+              <div className="pb-2">
+                <span className="text-[11px] font-black uppercase tracking-wider text-neutral-500">
                   Advanced Filters
                 </span>
-                <button
-                  type="button"
-                  onClick={() => setShowFilters(false)}
-                  className="inline-flex items-center gap-1 text-xs font-bold text-neutral-500 hover:text-black cursor-pointer"
-                >
-                  <CloseIcon className="h-3.5 w-3.5" />
-                  <span>Close Drawer</span>
-                </button>
               </div>
 
-              <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-4">
-                <AuditSelectField
-                  label="Action Type"
-                  value={category}
-                  onChange={setCategory}
-                  options={allowedCategories}
-                />
-                <AuditSelectField
-                  label="Role"
-                  value={roleFilter}
-                  onChange={setRoleFilter}
-                  options={allowedRoleOptions}
-                />
-                <AuditSelectField
-                  label="Facility"
-                  value={facilityId}
-                  onChange={setFacilityId}
-                  options={[
-                    { value: "ALL", label: "All Facilities" },
-                    ...facilities.map((facility) => ({
-                      value: facility.id,
-                      label: facility.facility_name,
-                    })),
-                  ]}
-                />
-                <AuditSelectField
-                  label="Date Range"
-                  value={dateMode}
-                  onChange={setDateMode}
-                  options={activityDateModes}
-                />
-              </div>
-
-              {dateMode !== "all" && (
-                <div className="mt-3 grid gap-3 border-t border-neutral-200/60 pt-3 md:grid-cols-2 xl:max-w-xl">
-                  {dateMode === "specific" ? (
-                    <AuditDateField
-                      label="Select Date"
-                      value={specificDate}
-                      onChange={setSpecificDate}
+              {canFilterByAllRoles ? (
+                <>
+                  <div className="grid gap-2.5 sm:grid-cols-2 xl:grid-cols-4">
+                    <AuditSelectField
+                      compact
+                      label="Action Type"
+                      value={category}
+                      onChange={setCategory}
+                      options={allowedCategories}
                     />
-                  ) : (
-                    <>
-                      <AuditDateField
-                        label="Start Date"
-                        value={startDate}
-                        onChange={setStartDate}
+                    <AuditSelectField
+                      compact
+                      label="Role"
+                      value={roleFilter}
+                      onChange={setRoleFilter}
+                      options={allowedRoleOptions}
+                    />
+                    <AuditSelectField
+                      compact
+                      label="Facility"
+                      value={facilityId}
+                      onChange={setFacilityId}
+                      options={[
+                        { value: "ALL", label: "All Facilities" },
+                        ...facilities.map((facility) => ({
+                          value: facility.id,
+                          label: facility.facility_name,
+                        })),
+                      ]}
+                    />
+                    <AuditSelectField
+                      compact
+                      label="Date Range"
+                      value={dateMode}
+                      onChange={setDateMode}
+                      options={activityDateModes}
+                    />
+                  </div>
+
+                  <div className="mt-3 flex flex-wrap items-end justify-between gap-3 border-t border-neutral-200/60 pt-2.5">
+                    {dateMode !== "all" ? (
+                      <div className="grid w-full gap-2.5 sm:max-w-sm sm:grid-cols-2">
+                        {dateMode === "specific" ? (
+                          <AuditDateField
+                            compact
+                            label="Select Date"
+                            value={specificDate}
+                            onChange={setSpecificDate}
+                          />
+                        ) : (
+                          <>
+                            <AuditDateField
+                              compact
+                              label="Start Date"
+                              value={startDate}
+                              onChange={setStartDate}
+                            />
+                            <AuditDateField
+                              compact
+                              label="End Date"
+                              value={endDate}
+                              onChange={setEndDate}
+                            />
+                          </>
+                        )}
+                      </div>
+                    ) : (
+                      <div />
+                    )}
+
+                    <div className="ml-auto flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={resetFilters}
+                        className="h-8 rounded-lg px-3 text-xs font-bold text-neutral-600 transition hover:bg-neutral-200 hover:text-black cursor-pointer"
+                      >
+                        Clear Filters
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setShowFilters(false)}
+                        className="btn-primary h-8 rounded-lg px-4 text-xs font-bold text-white shadow-xs transition cursor-pointer"
+                      >
+                        Apply & Close
+                      </button>
+                    </div>
+                  </div>
+                </>
+              ) : (
+                <div className="flex flex-col gap-3 lg:flex-row lg:items-end lg:justify-between">
+                  <div className="flex flex-wrap items-end gap-2.5">
+                    <div className="w-full sm:w-48">
+                      <AuditSelectField
+                        compact
+                        label="Action Type"
+                        value={category}
+                        onChange={setCategory}
+                        options={allowedCategories}
                       />
-                      <AuditDateField
-                        label="End Date"
-                        value={endDate}
-                        onChange={setEndDate}
+                    </div>
+                    <div className="w-full sm:w-48">
+                      <AuditSelectField
+                        compact
+                        label="Date Range"
+                        value={dateMode}
+                        onChange={setDateMode}
+                        options={activityDateModes}
                       />
-                    </>
-                  )}
+                    </div>
+                    {dateMode === "specific" && (
+                      <div className="w-full sm:w-44">
+                        <AuditDateField
+                          compact
+                          label="Select Date"
+                          value={specificDate}
+                          onChange={setSpecificDate}
+                        />
+                      </div>
+                    )}
+                    {dateMode === "range" && (
+                      <>
+                        <div className="w-full sm:w-44">
+                          <AuditDateField
+                            compact
+                            label="Start Date"
+                            value={startDate}
+                            onChange={setStartDate}
+                          />
+                        </div>
+                        <div className="w-full sm:w-44">
+                          <AuditDateField
+                            compact
+                            label="End Date"
+                            value={endDate}
+                            onChange={setEndDate}
+                          />
+                        </div>
+                      </>
+                    )}
+                  </div>
+
+                  <div className="flex items-center justify-end gap-2 shrink-0">
+                    <button
+                      type="button"
+                      onClick={resetFilters}
+                      className="h-9 rounded-lg px-3 text-xs font-bold text-neutral-600 transition hover:bg-neutral-200 hover:text-black cursor-pointer"
+                    >
+                      Clear Filters
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setShowFilters(false)}
+                      className="btn-primary h-9 rounded-lg px-4 text-xs font-bold text-white shadow-xs transition cursor-pointer"
+                    >
+                      Apply & Close
+                    </button>
+                  </div>
                 </div>
               )}
-
-              <div className="mt-4 flex items-center justify-end gap-2 border-t border-neutral-200/60 pt-3">
-                <button
-                  type="button"
-                  onClick={resetFilters}
-                  className="h-8 rounded-lg px-3 text-xs font-bold text-neutral-600 transition hover:bg-neutral-200 hover:text-black cursor-pointer"
-                >
-                  Clear Filters
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setShowFilters(false)}
-                  className="btn-primary h-8 rounded-lg px-4 text-xs font-bold text-white shadow-xs transition cursor-pointer"
-                >
-                  Apply & Close
-                </button>
-              </div>
             </div>
           )}
         </section>
@@ -882,7 +1035,7 @@ function ActivityDetailModal({
         : `#ID-${enriched.fullUuid.slice(0, 8).toUpperCase()}`;
     }
     return null;
-  }, [enriched.requestNumber, enriched.fullUuid, log?.details, log?.module, log?.action]);
+  }, [enriched, log]);
 
   if (!log) return null;
 

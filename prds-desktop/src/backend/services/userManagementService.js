@@ -1,7 +1,9 @@
 import { supabase } from "../client/supabase";
 import { getSnapshot, saveSnapshot, STORAGE_KEYS } from "../database/snapshotStore";
 import { isCurrentNetworkOnline } from "../sync/networkStatus";
+import { isConnectivityError } from "../client/networkErrorUtils";
 import { enqueueMutation } from "../sync/outboxQueue";
+import { validateUserApprovalFields } from "../../shared/utils/userManagementUtils";
 
 export const getUserManagementData = async () => {
   // If offline, return immediately from local snapshot store
@@ -32,13 +34,13 @@ export const getUserManagementData = async () => {
           approved_at,
           created_at,
           updated_at,
-          facility:facilities(id, facility_name, facility_code)
+          facility:facilities(id, facility_name, facility_code, connectivity_mode)
         `
         )
         .order("created_at", { ascending: false }),
       supabase
         .from("facilities")
-        .select("id, facility_name, facility_code")
+        .select("id, facility_name, facility_code, connectivity_mode")
         .eq("status", "ACTIVE")
         .order("facility_name", { ascending: true }),
     ]);
@@ -72,6 +74,11 @@ export const getUserManagementData = async () => {
 };
 
 export const updateManagedUser = async ({ adminId, payload, user }) => {
+  const validation = validateUserApprovalFields(user, payload);
+  if (!validation.valid) {
+    throw new Error(validation.error);
+  }
+
   const isOnline = isCurrentNetworkOnline();
 
   // Optimistically update local snapshot store immediately
@@ -123,7 +130,10 @@ export const updateManagedUser = async ({ adminId, payload, user }) => {
 
       return adminId;
     } catch (onlineErr) {
-      console.warn("Online user update failed, queuing for offline background push:", onlineErr);
+      if (!isConnectivityError(onlineErr)) {
+        throw onlineErr;
+      }
+      console.warn("Online user update failed due to connectivity, queuing for offline background push:", onlineErr);
     }
   }
 

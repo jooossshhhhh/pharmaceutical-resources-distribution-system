@@ -854,6 +854,11 @@ test("all sheets in Detailed Inventory Report are sorted in descending order (mo
   assert.ok(idxProgNew > -1 && idxProgOld > -1);
   assert.ok(idxProgNew < idxProgOld, "Sheet 4: Most recent program must be above older program");
 
+  // Sheet 4 leaves only 1 empty row after each program's data rows (Outreach 2: r7-8 header, r9 data, r10 empty -> Outreach 1 starts at r11)
+  assert.ok(s4Xml.includes('<row r="11"'), "Next program block should start at row 11 after 1 empty row");
+  assert.match(s4Xml, /<row r="11"[^>]*>(?:(?!<\/row>).)*Program Name: Outreach 1(?:(?!<\/row>).)*<\/row>/);
+  assert.ok(!s4Xml.includes('<row r="16"'), "Sheet 4 should not pad excessive trailing empty rows");
+
   // Sheet 5 (expired-stock): 2026-10-31 expiry must appear before 2025-01-01 expiry
   const s5Xml = getSheetXml("sheet5.xml");
   const idxExpNew = s5Xml.indexOf("2026-10-31");

@@ -1,12 +1,21 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { AlertTriangle, Building2, Plus, RotateCcw, Trash2 } from "lucide-react";
 
 import ModalShell from "../../../components/ModalShell";
+import StockReturnConfirmDialog from "./StockReturnConfirmDialog";
 import {
   createStockReturn,
+  fetchLiveReturnableInventory,
+  filterReturnableInventoryRows,
   generateReturnId,
+  mergeFacilityInventorySnapshot,
 } from "@backend/services/stockReturnsService";
 import { formatDate } from "@shared/utils/inventoryUtils";
+import {
+  buildStockReturnConfirmSummary,
+  buildStockReturnPayloadInput,
+  validateStockReturnForm,
+} from "@shared/utils/stockReturnFormUtils";
 
 const createEmptyItem = () => ({
   id: globalThis.crypto?.randomUUID?.() || `item_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
@@ -36,12 +45,21 @@ export default function RecordStockReturnModal({
   medicines = [],
   inventory = [],
   currentUserProfile = null,
+  onInventorySynced,
 }) {
   const isBhw = currentUserProfile?.role === "BHW";
   const [formValues, setFormValues] = useState(() => createInitialForm(currentUserProfile));
   const [items, setItems] = useState(() => [createEmptyItem()]);
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [isConfirmOpen, setIsConfirmOpen] = useState(false);
+  const [isLoadingInventory, setIsLoadingInventory] = useState(false);
+  const [syncedOverride, setSyncedOverride] = useState(null);
   const [formError, setFormError] = useState("");
+  const fetchSeqRef = useRef(0);
+  const onInventorySyncedRef = useRef(onInventorySynced);
+  useEffect(() => {
+    onInventorySyncedRef.current = onInventorySynced;
+  }, [onInventorySynced]);
 
   const barangayFacilities = useMemo(() => {
     return (facilities || []).filter(
@@ -57,15 +75,19 @@ export default function RecordStockReturnModal({
     return (facilities || []).find((facility) => facility.id === formValues.facility_id) || null;
   }, [facilities, formValues.facility_id]);
 
+  const effectiveInventory = useMemo(() => {
+    if (!syncedOverride) return inventory || [];
+    return mergeFacilityInventorySnapshot(
+      inventory || [],
+      syncedOverride.rows || [],
+      syncedOverride.facilityId
+    );
+  }, [inventory, syncedOverride]);
+
   // Available stock batches at the selected returning facility
   const facilityInventory = useMemo(() => {
     if (!formValues.facility_id) return [];
-    return (inventory || [])
-      .filter(
-        (item) =>
-          item.facility_id === formValues.facility_id &&
-          Number(item.quantity) > 0
-      )
+    return filterReturnableInventoryRows(effectiveInventory, formValues.facility_id)
       .map((item) => {
         const med = (medicines || []).find((m) => m.id === item.medicine_id) || item.medicine || {};
         const cost =
@@ -84,7 +106,7 @@ export default function RecordStockReturnModal({
           unit_cost: cost,
         };
       });
-  }, [inventory, formValues.facility_id, medicines]);
+  }, [effectiveInventory, formValues.facility_id, medicines]);
 
   useEffect(() => {
     if (!isOpen) {
@@ -98,7 +120,9 @@ export default function RecordStockReturnModal({
       }
       setFormValues(createInitialForm(currentUserProfile));
       setItems([createEmptyItem()]);
+      setSyncedOverride(null);
       setFormError("");
+      setIsConfirmOpen(false);
       setIsSubmitting(false);
     });
 
@@ -106,6 +130,51 @@ export default function RecordStockReturnModal({
       isActive = false;
     };
   }, [currentUserProfile, isOpen]);
+
+  // Live-fetch facility inventory whenever the modal opens, facility changes, or stock events fire
+  useEffect(() => {
+    if (!isOpen) return undefined;
+
+    let isActive = true;
+    const targetFacilityId = formValues.facility_id || (isBhw ? currentUserProfile?.facility_id : null) || null;
+
+    const syncLive = () => {
+      const seq = fetchSeqRef.current + 1;
+      fetchSeqRef.current = seq;
+      void Promise.resolve().then(() => {
+        if (isActive) setIsLoadingInventory(true);
+      });
+
+      fetchLiveReturnableInventory({ facilityId: targetFacilityId })
+        .then((res) => {
+          if (!isActive || fetchSeqRef.current !== seq) return;
+          const freshRows = res?.rows || [];
+          setSyncedOverride({ facilityId: targetFacilityId, rows: freshRows });
+          onInventorySyncedRef.current?.(freshRows, targetFacilityId);
+        })
+        .catch(() => {})
+        .finally(() => {
+          if (isActive && fetchSeqRef.current === seq) {
+            setIsLoadingInventory(false);
+          }
+        });
+    };
+
+    syncLive();
+
+    const eventNames = [
+      "prds:inventory-changed",
+      "prds:inventory-updated-by-module",
+      "prds:requests-changed",
+      "prds:reconciliation-changed",
+    ];
+    eventNames.forEach((evt) => window.addEventListener(evt, syncLive));
+
+    return () => {
+      isActive = false;
+      eventNames.forEach((evt) => window.removeEventListener(evt, syncLive));
+    };
+  }, [isOpen, formValues.facility_id, isBhw, currentUserProfile?.facility_id]);
 
   const handleFacilityChange = (facilityId) => {
     setFormValues((prev) => ({
@@ -206,54 +275,44 @@ export default function RecordStockReturnModal({
     return { totalUnits: units, totalEstimatedCost: cost };
   }, [items]);
 
-  const handleSubmit = async (event) => {
+  const confirmSummary = useMemo(
+    () =>
+      buildStockReturnConfirmSummary({
+        formValues,
+        items,
+        selectedFacility,
+        currentUserProfile,
+        isBhw,
+      }),
+    [formValues, items, selectedFacility, currentUserProfile, isBhw]
+  );
+
+  const handleRequestConfirm = (event) => {
     event?.preventDefault();
     setFormError("");
 
-    if (!formValues.facility_id) {
-      setFormError("Returning facility is required.");
+    const validation = validateStockReturnForm({ formValues, items });
+    if (!validation.valid) {
+      setFormError(validation.error);
       return;
     }
 
-    if (items.length === 0) {
-      setFormError("Please add at least one medicine item to return.");
-      return;
-    }
+    setIsConfirmOpen(true);
+  };
 
-    for (let i = 0; i < items.length; i++) {
-      const item = items[i];
-      const itemNum = items.length > 1 ? ` (Item #${i + 1})` : "";
-      if (!item.source_inventory_id) {
-        setFormError(`Please select a stock item from facility inventory${itemNum}.`);
-        return;
-      }
-      if (!item.lot_no?.trim()) {
-        setFormError(`Lot number is missing${itemNum}.`);
-        return;
-      }
-      const enteredQty = parseInt(item.quantity, 10) || 0;
-      if (enteredQty <= 0) {
-        setFormError(`Quantity must be greater than zero${itemNum}.`);
-        return;
-      }
-      if (item.available_stock > 0 && enteredQty > item.available_stock) {
-        setFormError(
-          `Returned quantity (${enteredQty}) exceeds the facility stock on hand (${item.available_stock}) for ${item.medicine_name}${itemNum}.`
-        );
-        return;
-      }
-    }
+  const handleCancelConfirm = () => {
+    if (isSubmitting) return;
+    setFormError("");
+    setIsConfirmOpen(false);
+  };
 
-    // Check for duplicate batches selected across rows
-    const selectedIds = items.map((it) => it.source_inventory_id).filter(Boolean);
-    if (new Set(selectedIds).size !== selectedIds.length) {
-      setFormError("Duplicate batches detected. Please adjust the quantity on the existing item instead of adding the same batch twice.");
-      return;
-    }
+  const handleConfirmSubmit = async () => {
+    setFormError("");
 
-    const finalReason = formValues.reason?.trim();
-    if (!finalReason) {
-      setFormError("Please enter the reason for returning this stock.");
+    const validation = validateStockReturnForm({ formValues, items });
+    if (!validation.valid) {
+      setFormError(validation.error);
+      setIsConfirmOpen(false);
       return;
     }
 
@@ -262,21 +321,14 @@ export default function RecordStockReturnModal({
       const facilityCode = selectedFacility?.facility_code || (isBhw ? "BHW" : "CHO");
       const generatedId = generateReturnId(facilityCode);
 
-      const payloadInput = {
-        return_id: generatedId,
-        facility_id: formValues.facility_id,
-        facility_code: facilityCode,
-        reason: finalReason,
-        remarks: finalReason || null,
-        status: isBhw ? "PENDING" : "CONFIRMED",
-        items: items.map((it) => ({
-          ...it,
-          quantity: parseInt(it.quantity, 10),
-          unit_cost: parseFloat(it.unit_cost) || 0,
-          dosage: it.dosage || null,
-          unit_of_measure: it.unit_of_measure || null,
-        })),
-      };
+      const payloadInput = buildStockReturnPayloadInput({
+        formValues,
+        items,
+        selectedFacility,
+        isBhw,
+        returnId: generatedId,
+        finalReason: validation.reason,
+      });
 
       const result = await createStockReturn({
         stockReturnData: payloadInput,
@@ -297,17 +349,32 @@ export default function RecordStockReturnModal({
 
   return (
     <ModalShell
-      onClose={onClose}
+      labelledBy={isConfirmOpen ? "stock-return-confirm-title" : "record-stock-return-title"}
+      onClose={isConfirmOpen ? handleCancelConfirm : () => { if (!isSubmitting) onClose(); }}
       overlayClassName="bg-slate-950/40 backdrop-blur-sm"
-      panelClassName="max-w-3xl w-full p-0 overflow-hidden rounded-xl bg-white shadow-2xl"
+      panelClassName={
+        isConfirmOpen
+          ? "max-w-lg w-full p-0 overflow-hidden rounded-2xl border border-[#CFDDE0] bg-[#F9FBFB] shadow-2xl shadow-neutral-950/25"
+          : "max-w-3xl w-full p-0 overflow-hidden rounded-xl bg-white shadow-2xl"
+      }
     >
-      <form onSubmit={handleSubmit} className="flex max-h-[90vh] w-full flex-col overflow-hidden">
-        {/* Standard PRDS Modal Header */}
-        <div className="border-b border-neutral-100 px-6 py-3.5">
-          <h3 className="text-lg font-black leading-tight text-[#0d1117]">
-            {isBhw ? "Submit Stock Return to CHO" : "Record Stock Return"}
-          </h3>
-        </div>
+      {isConfirmOpen ? (
+        <StockReturnConfirmDialog
+          summary={confirmSummary}
+          isBhw={isBhw}
+          isSubmitting={isSubmitting}
+          error={formError}
+          onCancel={handleCancelConfirm}
+          onConfirm={handleConfirmSubmit}
+        />
+      ) : (
+        <form onSubmit={handleRequestConfirm} className="flex max-h-[90vh] w-full flex-col overflow-hidden">
+          {/* Standard PRDS Modal Header */}
+          <div className="border-b border-neutral-100 px-6 py-3.5">
+            <h3 id="record-stock-return-title" className="text-lg font-black leading-tight text-[#0d1117]">
+              {isBhw ? "Submit Stock Return to CHO" : "Record Stock Return"}
+            </h3>
+          </div>
 
         {/* Modal Body */}
         <div className="prds-modal-scrollbar space-y-3.5 overflow-y-auto px-6 py-4">
@@ -438,7 +505,9 @@ export default function RecordStockReturnModal({
                       </select>
                     ) : (
                       <div className="flex h-10 items-center rounded-lg border border-neutral-200 bg-neutral-50 px-3 text-xs font-medium text-neutral-500">
-                        {formValues.facility_id
+                        {isLoadingInventory && formValues.facility_id
+                          ? "Fetching live facility inventory..."
+                          : formValues.facility_id
                           ? "No active stock items found in this facility's inventory."
                           : "Please select a returning facility above to view available stock."}
                       </div>
@@ -615,12 +684,13 @@ export default function RecordStockReturnModal({
             ) : (
               <>
                 <RotateCcw className="h-3.5 w-3.5" />
-                {isBhw ? "Submit Return" : "Confirm & Record Return"}
+                {isBhw ? "Submit Return" : "Record Return"}
               </>
             )}
           </button>
         </div>
       </form>
+      )}
     </ModalShell>
   );
 }

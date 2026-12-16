@@ -1,8 +1,9 @@
-import { useEffect, useState, useMemo } from "react";
+import { useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { getSnapshot, STORAGE_KEYS } from "@backend/database/snapshotStore";
 import { getDispensingHistory } from "@backend/services/dispensingService";
 import { getRequestsData } from "@backend/services/requestsService";
 import { useAuth } from "../../context/useAuth";
+import ModalContainerContext from "@frontend/context/ModalContainerContext";
 import { useNetworkStatus } from "@backend/sync/networkStatus";
 import ReportModuleSkeleton from "./components/ReportModuleSkeleton";
 import ReportHeader from "./components/ReportHeader";
@@ -15,7 +16,6 @@ import {
   aggregateTopMedicines,
   aggregateDailyDispensingTrend,
 } from "@shared/utils/reportUtils";
-import { exportDailyRisExcel } from "@shared/utils/reportExportUtils";
 
 const enrichInventoryRows = (rawInventory = [], medicinesList = [], facId = null) => {
   const map = new Map((medicinesList || []).map((m) => [String(m.id), m]));
@@ -41,6 +41,8 @@ const enrichInventoryRows = (rawInventory = [], medicinesList = [], facId = null
 
 export default function BhwReportModule() {
   const { profile } = useAuth();
+  const modalContext = useContext(ModalContainerContext);
+  const isViewActive = modalContext?.isViewActive ?? true;
   const facilityId = profile?.facility_id;
 
   const [dispensingRows, setDispensingRows] = useState(() => {
@@ -118,125 +120,160 @@ export default function BhwReportModule() {
   // 4. Noticeable network lag persists past the debounce threshold (> 150ms)
   // If offline or data is already present, skeleton will not trigger.
   useEffect(() => {
-    if (isLoading && isOnline && !hasExistingData) {
-      const timer = setTimeout(() => {
-        setShowSkeleton(true);
-      }, 150);
-      return () => clearTimeout(timer);
-    } else {
-      setShowSkeleton(false);
-    }
+    const delay = isLoading && isOnline && !hasExistingData ? 150 : 0;
+    const nextVisible = Boolean(isLoading && isOnline && !hasExistingData);
+    const timer = setTimeout(() => {
+      setShowSkeleton(nextVisible);
+    }, delay);
+    return () => clearTimeout(timer);
   }, [isLoading, isOnline, hasExistingData]);
 
+  const isMountedRef = useRef(true);
   useEffect(() => {
-    let isMounted = true;
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+    };
+  }, []);
 
-    async function loadBhwData() {
-      if (!facilityId) {
-        setIsLoading(false);
-        return;
-      }
-
-      setIsLoading(true);
-      try {
-        const [dispensingRes, requestsDataRes] = await Promise.allSettled([
-          getDispensingHistory({ facilityId }),
-          getRequestsData({ facilityId }),
-        ]);
-
-        if (isMounted) {
-          const medicinesSnapshot = getSnapshot(STORAGE_KEYS.MEDICINES, []);
-          const medicinesMap = new Map(medicinesSnapshot.map((m) => [String(m.id), m]));
-
-          if (requestsDataRes.status === "fulfilled" && requestsDataRes.value) {
-            const {
-              requests = [],
-              facilities: fetchedFacilities = [],
-              inventoryRows: fetchedInventory = [],
-              medicines: fetchedMedicines = [],
-            } = requestsDataRes.value;
-
-            const currentFacility = fetchedFacilities.find((f) => String(f.id) === String(facilityId));
-            if (currentFacility?.facility_name) {
-              setFacilityName(currentFacility.facility_name);
-            }
-
-            if (fetchedMedicines.length > 0) {
-              fetchedMedicines.forEach((m) => medicinesMap.set(String(m.id), m));
-            }
-
-            const medsList = Array.from(medicinesMap.values());
-            if (fetchedInventory.length > 0) {
-              setInventoryRows(enrichInventoryRows(fetchedInventory, medsList, facilityId));
-            } else {
-              const currentInv = getSnapshot(STORAGE_KEYS.INVENTORY, []);
-              setInventoryRows(enrichInventoryRows(currentInv, medsList, facilityId));
-            }
-
-            const completedRequests = requests
-              .filter(
-                (r) =>
-                  r.status === "COMPLETED" &&
-                  (!facilityId || String(r.facility_id) === String(facilityId))
-              )
-              .map((req) => ({
-                ...req,
-                items: (req.items || []).map((item) => {
-                  const med =
-                    item.medicine ||
-                    (item.medicine_id ? medicinesMap.get(String(item.medicine_id)) : null) ||
-                    {};
-                  return {
-                    ...item,
-                    medicine: {
-                      ...med,
-                      generic_name: med.generic_name || item.generic_name || "",
-                      brand_name: med.brand_name || item.brand_name || "",
-                      dosage: med.dosage || item.dosage || "",
-                      unit_of_measure: med.unit_of_measure || item.unit_of_measure || "",
-                      unit_cost: Number(med.unit_cost ?? item.unit_cost ?? 0),
-                    },
-                  };
-                }),
-              }));
-
-            setRequestRows(completedRequests);
-          }
-
-          if (dispensingRes.status === "fulfilled" && Array.isArray(dispensingRes.value)) {
-            const enrichedDispensing = dispensingRes.value.map((r) => {
-              const med =
-                r.medicine ||
-                (r.medicine_id ? medicinesMap.get(String(r.medicine_id)) : null) ||
-                {};
-              return {
-                ...r,
-                medicine: {
-                  ...med,
-                  generic_name: med.generic_name || r.generic_name || "",
-                  brand_name: med.brand_name || r.brand_name || "",
-                  dosage: med.dosage || r.dosage || "",
-                  unit_of_measure: med.unit_of_measure || r.unit_of_measure || "",
-                  unit_cost: Number(med.unit_cost ?? r.unit_cost ?? 0),
-                },
-              };
-            });
-            setDispensingRows(enrichedDispensing);
-          }
-        }
-      } catch (err) {
-        console.warn("Failed to load BHW report data, using snapshot fallback:", err);
-      } finally {
-        if (isMounted) setIsLoading(false);
-      }
+  const loadBhwData = useCallback(async () => {
+    if (!facilityId) {
+      setIsLoading(false);
+      return;
     }
 
-    loadBhwData();
+    setIsLoading(true);
+    try {
+      const [dispensingRes, requestsDataRes] = await Promise.allSettled([
+        getDispensingHistory({ facilityId }),
+        getRequestsData({ facilityId }),
+      ]);
 
-    return () => {
-      isMounted = false;
-    };
+      if (isMountedRef.current) {
+        const medicinesSnapshot = getSnapshot(STORAGE_KEYS.MEDICINES, []);
+        const medicinesMap = new Map(medicinesSnapshot.map((m) => [String(m.id), m]));
+
+        if (requestsDataRes.status === "fulfilled" && requestsDataRes.value) {
+          const {
+            requests = [],
+            facilities: fetchedFacilities = [],
+            inventoryRows: fetchedInventory = [],
+            medicines: fetchedMedicines = [],
+          } = requestsDataRes.value;
+
+          const currentFacility = fetchedFacilities.find((f) => String(f.id) === String(facilityId));
+          if (currentFacility?.facility_name) {
+            setFacilityName(currentFacility.facility_name);
+          }
+
+          if (fetchedMedicines.length > 0) {
+            fetchedMedicines.forEach((m) => medicinesMap.set(String(m.id), m));
+          }
+
+          const medsList = Array.from(medicinesMap.values());
+          if (fetchedInventory.length > 0) {
+            setInventoryRows(enrichInventoryRows(fetchedInventory, medsList, facilityId));
+          } else {
+            const currentInv = getSnapshot(STORAGE_KEYS.INVENTORY, []);
+            setInventoryRows(enrichInventoryRows(currentInv, medsList, facilityId));
+          }
+
+          const completedRequests = requests
+            .filter(
+              (r) =>
+                r.status === "COMPLETED" &&
+                (!facilityId || String(r.facility_id) === String(facilityId))
+            )
+            .map((req) => ({
+              ...req,
+              items: (req.items || []).map((item) => {
+                const med =
+                  item.medicine ||
+                  (item.medicine_id ? medicinesMap.get(String(item.medicine_id)) : null) ||
+                  {};
+                return {
+                  ...item,
+                  medicine: {
+                    ...med,
+                    generic_name: med.generic_name || item.generic_name || "",
+                    brand_name: med.brand_name || item.brand_name || "",
+                    dosage: med.dosage || item.dosage || "",
+                    unit_of_measure: med.unit_of_measure || item.unit_of_measure || "",
+                    unit_cost: Number(med.unit_cost ?? item.unit_cost ?? 0),
+                  },
+                };
+              }),
+            }));
+
+          setRequestRows(completedRequests);
+        }
+
+        if (dispensingRes.status === "fulfilled" && Array.isArray(dispensingRes.value)) {
+          const enrichedDispensing = dispensingRes.value.map((r) => {
+            const med =
+              r.medicine ||
+              (r.medicine_id ? medicinesMap.get(String(r.medicine_id)) : null) ||
+              {};
+            return {
+              ...r,
+              medicine: {
+                ...med,
+                generic_name: med.generic_name || r.generic_name || "",
+                brand_name: med.brand_name || r.brand_name || "",
+                dosage: med.dosage || r.dosage || "",
+                unit_of_measure: med.unit_of_measure || r.unit_of_measure || "",
+                unit_cost: Number(med.unit_cost ?? r.unit_cost ?? 0),
+              },
+            };
+          });
+          setDispensingRows(enrichedDispensing);
+        }
+      }
+    } catch (err) {
+      console.warn("Failed to load BHW report data, using snapshot fallback:", err);
+    } finally {
+      if (isMountedRef.current) setIsLoading(false);
+    }
   }, [facilityId]);
+
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      loadBhwData();
+    }, 0);
+    return () => window.clearTimeout(timer);
+  }, [loadBhwData]);
+
+  const prevIsViewActiveRef = useRef(isViewActive);
+  useEffect(() => {
+    let timer;
+    if (isViewActive && !prevIsViewActiveRef.current) {
+      timer = window.setTimeout(() => {
+        loadBhwData();
+      }, 0);
+    }
+    prevIsViewActiveRef.current = isViewActive;
+    return () => {
+      if (timer) window.clearTimeout(timer);
+    };
+  }, [isViewActive, loadBhwData]);
+
+  useEffect(() => {
+    const handleRefresh = () => {
+      loadBhwData();
+    };
+    window.addEventListener("prds:inventory-changed", handleRefresh);
+    window.addEventListener("prds:dispensing-changed", handleRefresh);
+    window.addEventListener("prds:medicines-changed", handleRefresh);
+    window.addEventListener("prds:requests-changed", handleRefresh);
+    window.addEventListener("prds:stock-returns-changed", handleRefresh);
+    return () => {
+      window.removeEventListener("prds:inventory-changed", handleRefresh);
+      window.removeEventListener("prds:dispensing-changed", handleRefresh);
+      window.removeEventListener("prds:medicines-changed", handleRefresh);
+      window.removeEventListener("prds:requests-changed", handleRefresh);
+      window.removeEventListener("prds:stock-returns-changed", handleRefresh);
+    };
+  }, [loadBhwData]);
 
   const kpis = useMemo(() => {
     return calculateReportKpis({
@@ -248,23 +285,25 @@ export default function BhwReportModule() {
     });
   }, [dispensingRows, requestRows, inventoryRows, selectedDate]);
 
+  // Completed CHO requests are incoming restocks for a Barangay Health Station,
+  // not patient dispensing outflows; only count BHS dispensingRows in topMedicines and dailyTrend.
   const topMedicines = useMemo(() => {
     return aggregateTopMedicines({
       dispensingRows,
-      requestRows,
+      requestRows: [],
       selectedDate,
       limit: 6,
     });
-  }, [dispensingRows, requestRows, selectedDate]);
+  }, [dispensingRows, selectedDate]);
 
   const dailyTrend = useMemo(() => {
     return aggregateDailyDispensingTrend({
       dispensingRows,
-      requestRows,
+      requestRows: [],
       year: selectedDate.getFullYear(),
       month: selectedDate.getMonth() + 1,
     });
-  }, [dispensingRows, requestRows, selectedDate]);
+  }, [dispensingRows, selectedDate]);
 
   const monthName = useMemo(() => {
     return new Intl.DateTimeFormat("en-US", { month: "long" }).format(selectedDate);
@@ -273,6 +312,7 @@ export default function BhwReportModule() {
   const handleExportRis = async () => {
     setIsExporting(true);
     try {
+      const { exportDailyRisExcel } = await import("@shared/utils/reportExportUtils");
       await exportDailyRisExcel({
         dispensingRows,
         requestRows: [],

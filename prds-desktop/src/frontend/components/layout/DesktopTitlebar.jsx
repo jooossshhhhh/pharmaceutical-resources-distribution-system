@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { isTauriEnvironment } from "@backend/database/sqliteClient";
 import { useAuth } from "@frontend/context/useAuth";
 import { getCachedUserSession, clearUserSession } from "@backend/database/snapshotStore";
@@ -6,10 +6,6 @@ import { getCachedUserSession, clearUserSession } from "@backend/database/snapsh
 const REMEMBER_SESSION_KEY = "prds_remember_session_on_exit";
 
 export default function DesktopTitlebar({ isPinned: propIsPinned, onTogglePin }) {
-  if (!isTauriEnvironment()) {
-    return null;
-  }
-
   const { isAuthenticated, profile, signOut } = useAuth();
   const [isVisible, setIsVisible] = useState(false);
   const [internalPinned, setInternalPinned] = useState(() => {
@@ -44,14 +40,14 @@ export default function DesktopTitlebar({ isPinned: propIsPinned, onTogglePin })
     }
   };
 
-  const openExitModal = () => {
+  const openExitModal = useCallback(() => {
     const hasActiveSession = Boolean(isAuthenticated || getCachedUserSession().user);
     const saved = localStorage.getItem(REMEMBER_SESSION_KEY);
     setRememberSession(hasActiveSession ? (saved !== null ? saved === "true" : true) : false);
     setExitError("");
     setShowExitModal(true);
     setIsVisible(true);
-  };
+  }, [isAuthenticated]);
 
   useEffect(() => {
     let removeWindowResize = null;
@@ -114,7 +110,7 @@ export default function DesktopTitlebar({ isPinned: propIsPinned, onTogglePin })
         unlistenResizeRef.current = null;
       }
     };
-  }, [isAuthenticated]);
+  }, [isAuthenticated, openExitModal]);
 
   const handleMouseEnter = () => {
     if (hideTimeoutRef.current) {
@@ -144,7 +140,9 @@ export default function DesktopTitlebar({ isPinned: propIsPinned, onTogglePin })
       try {
         const max = await appWindow.isMaximized();
         setIsMaximized(Boolean(max));
-      } catch {}
+      } catch {
+        // Window state read may fail while closing — ignore.
+      }
     }
   };
 
@@ -209,7 +207,9 @@ export default function DesktopTitlebar({ isPinned: propIsPinned, onTogglePin })
     } else {
       try {
         window.close();
-      } catch {}
+      } catch {
+        // Window close fallback blocked — ignore.
+      }
     }
 
     setIsExiting(false);
@@ -221,9 +221,15 @@ export default function DesktopTitlebar({ isPinned: propIsPinned, onTogglePin })
       try {
         const max = await appWindow.isMaximized();
         setIsMaximized(Boolean(max));
-      } catch {}
+      } catch {
+        // Window state read may fail while closing — ignore.
+      }
     }
   };
+
+  if (!isTauriEnvironment()) {
+    return null;
+  }
 
   const shouldShow = isVisible || isPinned || showExitModal;
 
@@ -256,6 +262,11 @@ export default function DesktopTitlebar({ isPinned: propIsPinned, onTogglePin })
           >
             PRDS
           </span>
+          {String(import.meta.env?.VITE_APP_ENV || "").toLowerCase() === "staging" && (
+            <span className="inline-flex items-center rounded-full border border-amber-400/40 bg-amber-500/20 px-2 py-0.5 text-[10px] font-black uppercase tracking-wider text-amber-300">
+              STAGING
+            </span>
+          )}
           {profile?.facility_name && (
             <span className="hidden sm:inline-block text-[11px] font-medium px-2 py-0.5 rounded-full bg-white/10 text-neutral-300">
               {profile.facility_name}

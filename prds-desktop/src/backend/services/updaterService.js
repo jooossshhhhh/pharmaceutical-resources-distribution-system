@@ -7,7 +7,7 @@
 
 import { isTauriEnvironment } from "../database/sqliteClient.js";
 
-const DEFAULT_FALLBACK_VERSION = "1.0.2";
+const DEFAULT_FALLBACK_VERSION = "1.0.4";
 
 /**
  * Format raw byte size into human readable string (e.g., "14.2 MB")
@@ -114,7 +114,7 @@ export async function checkForUpdates(options = {}) {
   } catch (err) {
     console.error("PRDS updater check failed:", err);
     const message = err?.message || String(err);
-    let friendlyError = "Unable to check for updates.";
+    let friendlyError;
 
     if (
       message.toLowerCase().includes("failed to fetch") ||
@@ -124,7 +124,7 @@ export async function checkForUpdates(options = {}) {
     ) {
       friendlyError = "Unable to reach update servers. Please verify your internet connection and try again.";
     } else if (message.toLowerCase().includes("404")) {
-      friendlyError = "No update manifest published yet on GitHub Releases. Current version is up to date.";
+      friendlyError = "No newer update package has been published yet. Your current version is up to date.";
     } else {
       friendlyError = `Update check failed: ${message}`;
     }
@@ -271,7 +271,7 @@ export async function restartApp() {
       try {
         const { exit } = await import("@tauri-apps/plugin-process");
         await exit(0);
-      } catch (exitErr) {
+      } catch {
         window.location.reload();
       }
     }

@@ -10,8 +10,12 @@ import { dataClient } from "../client/dataClient.js";
 import { getSnapshot, saveSnapshot, getCachedUserSession, STORAGE_KEYS } from "../database/snapshotStore.js";
 import { getSqliteDb, isTauriEnvironment } from "../database/sqliteClient.js";
 import { isCurrentNetworkOnline } from "../sync/networkStatus.js";
-import { enqueueMutation } from "../sync/outboxQueue.js";
+import { getProtectedOutboxRecordIds } from "../sync/outboxQueue.js";
 import { deductWalkInInventoryFefo } from "../../shared/utils/dispensingUtils.js";
+import {
+  buildScheduledProgramNotificationCopy,
+  getLocalTodayIso,
+} from "../../shared/utils/otherProgramScheduleUtils.js";
 
 export const ACTION_SAVE_OTHER_PROGRAM = "save_other_program";
 export const ACTION_START_OTHER_PROGRAM = "start_other_program";
@@ -101,16 +105,16 @@ export async function ensureScheduledProgramNotifications(programs = [], profile
     return;
   }
 
-  const todayIso = new Date().toLocaleDateString("en-CA");
-  const duePrograms = programs.filter((prog) => {
-    const normalized = normalizeProgramRecord(prog);
-    return (
-      normalized &&
-      normalized.status === "UPCOMING" &&
-      normalized.program_date &&
-      normalized.program_date <= todayIso
+  const todayIso = getLocalTodayIso();
+  const duePrograms = programs
+    .map((prog) => normalizeProgramRecord(prog))
+    .filter(
+      (normalized) =>
+        normalized &&
+        normalized.status === "UPCOMING" &&
+        normalized.program_date &&
+        normalized.program_date <= todayIso
     );
-  });
 
   if (duePrograms.length === 0) return;
 
@@ -119,35 +123,31 @@ export async function ensureScheduledProgramNotifications(programs = [], profile
     const newNotifications = [];
 
     for (const prog of duePrograms) {
-      const markerKey = `[PROGRAM_DUE:${prog.id}:${prog.program_date}]`;
+      const notifCopy = buildScheduledProgramNotificationCopy(prog, todayIso);
+      if (!notifCopy) continue;
+
+      const { markerKey, fallbackId, title, message } = notifCopy;
       const alreadyNotified = existingNotifications.some(
         (n) =>
           String(n?.meta_key || "") === markerKey ||
-          String(n?.id || "") === `prog_due_${prog.id}_${prog.program_date}` ||
+          String(n?.id || "") === fallbackId ||
           (String(n?.message || "").includes(prog.program_name) &&
-            String(n?.title || "").includes("Scheduled Program") &&
+            String(n?.title || "") === title &&
             String(n?.created_at || "").slice(0, 10) === todayIso)
       );
 
       if (!alreadyNotified) {
-        const totalUnits = (prog.medicines || []).reduce(
-          (sum, m) => sum + Number(m.quantity_allocated ?? m.quantity_used ?? 0),
-          0
-        );
         const notifUuid =
           typeof globalThis !== "undefined" && globalThis.crypto?.randomUUID
             ? globalThis.crypto.randomUUID()
             : null;
-        const notifId = notifUuid || `prog_due_${prog.id}_${prog.program_date}`;
+        const notifId = notifUuid || fallbackId;
 
         const notif = {
           id: notifId,
           user_id: activeProfile?.id || null,
-          title:
-            prog.program_date === todayIso
-              ? "Scheduled Program Today"
-              : "Scheduled Program Ready to Start",
-          message: `"${prog.program_name}" is scheduled for ${prog.program_date} with ${totalUnits.toLocaleString()} reserved unit${totalUnits === 1 ? "" : "s"}. Mark it as Ongoing when the outreach begins.`,
+          title,
+          message,
           is_read: false,
           created_at: new Date().toISOString(),
           recipient_first_name: activeProfile?.first_name || "City Health Office",
@@ -253,6 +253,7 @@ export async function fetchOtherPrograms(profile = null) {
   }
 
   // Merge SQLite, snapshot, and remote data by id
+  const protectedIds = await getProtectedOutboxRecordIds(profile?.id);
   const mergedMap = new Map();
   sqliteData.forEach((p) => {
     if (p?.id) mergedMap.set(String(p.id), normalizeProgramRecord(p));
@@ -263,7 +264,27 @@ export async function fetchOtherPrograms(profile = null) {
       mergedMap.set(String(p.id), normalizeProgramRecord({ ...existing, ...p }));
     }
   });
-  if (remoteData) {
+  if (Array.isArray(remoteData)) {
+    const remoteIds = new Set(remoteData.map((p) => String(p.id)));
+    const staleIds = [];
+    for (const [id, existing] of Array.from(mergedMap.entries())) {
+      if (!remoteIds.has(id) && !protectedIds.has(id) && !existing?.is_offline_pending) {
+        mergedMap.delete(id);
+        staleIds.push(id);
+      }
+    }
+    if (staleIds.length > 0 && isTauriEnvironment()) {
+      try {
+        const db = await getSqliteDb();
+        const placeholders = staleIds.map(() => "?").join(",");
+        await db.execute(
+          `DELETE FROM other_programs WHERE id IN (${placeholders})`,
+          staleIds
+        );
+      } catch (pruneErr) {
+        console.warn("Failed to prune stale SQLite other_programs rows:", pruneErr);
+      }
+    }
     remoteData.forEach((p) => {
       const normalizedRemote = normalizeProgramRecord(p);
       const existing = mergedMap.get(String(p.id));
@@ -599,6 +620,7 @@ export async function completeOtherProgram({
     saveSnapshot(STORAGE_KEYS.OTHER_PROGRAMS, updatedPrograms);
 
     // Optimistically deduct only Actual Dispensed (Allocated - Returned) from local inventory snapshot
+    let changedInventoryLots = [];
     const targetProgram =
       updatedPrograms.find((p) => String(p.id) === String(programId)) || program;
     if (targetProgram?.medicines?.length) {
@@ -626,28 +648,41 @@ export async function completeOtherProgram({
         .filter((item) => item.quantity > 0);
 
       if (deductItems.length > 0 && cachedInventory.length > 0) {
+        const previousQtyById = new Map(
+          cachedInventory.map((lot) => [String(lot.id), Number(lot.quantity || 0)])
+        );
         const updatedInventory = deductWalkInInventoryFefo({
           facilityId: targetFacilityId,
           inventoryRows: cachedInventory,
           items: deductItems,
         });
+        changedInventoryLots = updatedInventory.filter(
+          (lot) => previousQtyById.get(String(lot.id)) !== Number(lot.quantity || 0)
+        );
         saveSnapshot(STORAGE_KEYS.INVENTORY, updatedInventory);
       }
     }
 
     // Update SQLite in desktop mode
     if (isTauriEnvironment()) {
-      getSqliteDb()
-        .then(async (db) => {
-          const target = updatedPrograms.find((p) => String(p.id) === String(programId));
-          if (target) {
-            await db.execute(
-              `UPDATE other_programs SET data_json = ?, updated_at = ? WHERE id = ?`,
-              [JSON.stringify(target), nowIso, programId]
-            );
-          }
-        })
-        .catch((e) => console.warn("Failed to update SQLite on complete:", e));
+      try {
+        const db = await getSqliteDb();
+        const target = updatedPrograms.find((p) => String(p.id) === String(programId));
+        if (target) {
+          await db.execute(
+            `UPDATE other_programs SET data_json = ?, updated_at = ? WHERE id = ?`,
+            [JSON.stringify(target), nowIso, programId]
+          );
+        }
+        for (const lot of changedInventoryLots) {
+          await db.execute(
+            `UPDATE inventory SET quantity = ?, data_json = ?, updated_at = ? WHERE id = ?`,
+            [lot.quantity, JSON.stringify(lot), nowIso, lot.id]
+          );
+        }
+      } catch (e) {
+        console.warn("Failed to update SQLite on complete:", e);
+      }
     }
   } catch (snapErr) {
     console.warn("Failed to update snapshot on complete:", snapErr);

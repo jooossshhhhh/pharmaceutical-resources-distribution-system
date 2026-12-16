@@ -200,8 +200,8 @@ export default function AdminSidebar({
       />
 
       <div
-        className={`flex h-13.5 shrink-0 items-center border-b border-white/10 ${
-          isCollapsed ? "justify-center px-2" : "gap-2.5 px-3"
+        className={`flex shrink-0 items-center border-b border-white/10 ${
+          isCollapsed ? "h-13.5 justify-center px-2" : "min-h-13.5 gap-2.5 px-3 py-2.5"
         }`}
       >
         <div className={`min-w-0 flex-1 items-center gap-2 ${isCollapsed ? "sr-only" : "flex"}`}>
@@ -209,7 +209,7 @@ export default function AdminSidebar({
             <img src={prdsLogo} alt="PRDS" className="h-full w-full object-contain" />
           </span>
           <div className="min-w-0">
-            <p className="text-[11px] font-bold leading-3.5 text-white">
+            <p className="text-[11px] font-bold leading-snug text-white">
               Pharmaceutical Resources Distribution System
             </p>
           </div>
@@ -235,7 +235,7 @@ export default function AdminSidebar({
       >
         {navGroups.map((group, groupIndex) => (
           <div key={group.category}>
-            {!isCollapsed && (
+            {!isCollapsed ? (
               <div
                 className={`px-3 pb-1.5 ${
                   groupIndex === 0 ? "pt-1.5" : "pt-4"
@@ -245,7 +245,11 @@ export default function AdminSidebar({
                   {group.category}
                 </p>
               </div>
-            )}
+            ) : groupIndex > 0 ? (
+              <div className="my-2.5 flex justify-center" aria-hidden="true">
+                <span className="h-px w-6 rounded-full bg-white/15" />
+              </div>
+            ) : null}
             <div className="space-y-1">
               {group.items.map((item) => {
                 const isActive = isActiveNavItem(item.path, location.pathname);

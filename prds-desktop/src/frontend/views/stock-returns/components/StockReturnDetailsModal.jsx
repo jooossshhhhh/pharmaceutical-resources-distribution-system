@@ -163,7 +163,7 @@ export default function StockReturnDetailsModal({
           <section className="grid grid-cols-1 gap-2.5 sm:gap-3 rounded-xl border border-neutral-200/80 bg-neutral-50/70 p-3.5 text-xs sm:grid-cols-2">
             <div>
               <span className="block text-[10px] font-black uppercase tracking-wider text-neutral-400">
-                Returning Station
+                Returning Center
               </span>
               <p className="mt-0.5 flex items-center gap-1.5 text-sm font-bold text-[#0d1117]">
                 <Building2 className="h-4 w-4 text-emerald-700 shrink-0" />

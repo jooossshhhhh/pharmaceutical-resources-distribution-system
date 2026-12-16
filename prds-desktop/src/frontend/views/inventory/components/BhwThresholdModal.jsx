@@ -12,7 +12,7 @@ import { isChoFacility } from "@shared/utils/facilityUtils";
 export default function BhwThresholdModal({
   isOpen,
   item,
-  facilityName = "Barangay Health Station",
+  facilityName = "Barangay Health Center",
   consumptionByMedicine = {},
   onClose,
   onSave,
@@ -20,7 +20,7 @@ export default function BhwThresholdModal({
   const displayFacilityName =
     (typeof facilityName === "string" ? facilityName : facilityName?.facility_name) ||
     item?.facility?.facility_name ||
-    "Barangay Health Station";
+    "Barangay Health Center";
   const medicineId = item?.medicine_id || item?.id;
   const totalQuantity = useMemo(() => {
     if (item?.lots?.length) {
@@ -44,12 +44,14 @@ export default function BhwThresholdModal({
   const isSubmittingRef = useRef(false);
 
   useEffect(() => {
-    if (isOpen) {
+    if (!isOpen) return undefined;
+    const timer = setTimeout(() => {
       setThresholdInput(String(currentThreshold > 0 ? currentThreshold : threshDetails.threshold));
       setModalError("");
       setIsSaving(false);
       isSubmittingRef.current = false;
-    }
+    }, 0);
+    return () => clearTimeout(timer);
   }, [isOpen, currentThreshold, threshDetails.threshold]);
 
   if (!isOpen || !item) {
@@ -122,7 +124,7 @@ export default function BhwThresholdModal({
             </div>
             <div>
               <h3 id="bhw-threshold-modal-title" className="text-base font-black leading-tight text-[#0d1117]">
-                {isCho ? "Medicine Restock Threshold" : "Station Restock Threshold"}
+                {isCho ? "Medicine Restock Threshold" : "Center Restock Threshold"}
               </h3>
               <p className="text-xs font-semibold text-neutral-500">
                 {displayFacilityName}
@@ -165,7 +167,7 @@ export default function BhwThresholdModal({
             <div className="mt-2 flex items-center justify-between border-t border-neutral-200/60 pt-2 text-xs">
               <span className="flex items-center gap-1.5 font-semibold text-neutral-600">
                 <Package className="h-3.5 w-3.5 text-neutral-400" />
-                On-hand Station Stock:
+                On-hand Center Stock:
                 <strong className="text-[#0d1117]">{formatNumber(totalQuantity)}</strong>
               </span>
               <span className={`inline-flex rounded-full px-2 py-0.5 text-[10px] font-black ${stockStatus.badgeClass}`}>
@@ -227,7 +229,7 @@ export default function BhwThresholdModal({
                   {threshDetails.description}.
                 </p>
                 <p className="mt-0.5 text-[11px] text-neutral-500">
-                  When your on-hand stock reaches or drops below this number, PRDS flags your station with a <strong>Low Stock</strong> warning and automatically elevates your requisition priority to <strong>HIGH</strong>.
+                  When your on-hand stock reaches or drops below this number, PRDS flags your center with a <strong>Low Stock</strong> warning and automatically elevates your requisition priority to <strong>HIGH</strong>.
                 </p>
               </div>
             </div>

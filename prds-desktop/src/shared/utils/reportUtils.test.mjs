@@ -516,6 +516,39 @@ test("getDailyDispensingTransactions extracts sorted table rows for selected dat
   assert.equal(list[1].prescribedBy, "Dr. Reyes");
 });
 
+test("getDailyDispensingTransactions normalizes multi-item requisitions into a single transaction", () => {
+  const selectedDate = new Date(2026, 10, 7); // 2026-11-07
+
+  const requestRows = [
+    {
+      id: "req-multi",
+      status: "COMPLETED",
+      approved_at: "2026-11-07T01:06:00",
+      facility: { facility_name: "Inayagan Barangay Health Center" },
+      request_number: "RQ-F6F7BFA1",
+      items: [
+        { id: "i1", quantity: 21, generic_name: "Albendazole", dosage: "400 mg", unit_cost: 54 },
+        { id: "i2", quantity: 43, generic_name: "Vitamin B Complex", dosage: "100 mg", unit_cost: 1.44 },
+        { id: "i3", quantity: 67, generic_name: "Multivitamins", dosage: "Standard", unit_cost: 1.81 },
+      ],
+    },
+  ];
+
+  const list = getDailyDispensingTransactions({
+    dispensingRows: [],
+    requestRows,
+    selectedDate,
+  });
+
+  // Exactly 1 normalized entry instead of 3 duplicated rows
+  assert.equal(list.length, 1);
+  assert.equal(list[0].channel, "Barangay Request");
+  assert.equal(list[0].recipientSub, "RQ-F6F7BFA1");
+  assert.equal(list[0].quantity, 131); // 21 + 43 + 67
+  assert.equal(list[0].items.length, 3);
+  assert.equal(list[0].medicineName, "3 medicines");
+});
+
 test("aggregateMonthlyDispensingDistribution correctly resolves walk-in price from unit_cost_at_dispense and inventoryRows", () => {
   const dispensingRows = [
     {

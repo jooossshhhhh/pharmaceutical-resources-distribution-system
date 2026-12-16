@@ -1,5 +1,23 @@
-import { formatPatientName } from "./patientUtils.js";
+import {
+  formatPatientCategory,
+  formatPatientName,
+  normalizePatientCategory,
+} from "./patientUtils.js";
 import { isChoFacility } from "./facilityUtils.js";
+import { isDisposedLot, isReturnedLot } from "./inventoryUtils.js";
+
+export const getLocalTodayIso = (reference = new Date()) => {
+  const date = reference instanceof Date ? reference : new Date(reference);
+  if (Number.isNaN(date.getTime())) {
+    const now = new Date();
+    return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(
+      now.getDate()
+    ).padStart(2, "0")}`;
+  }
+  return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(
+    date.getDate()
+  ).padStart(2, "0")}`;
+};
 
 export const formatDispensingDateTime = (value) => {
   if (!value) {
@@ -155,7 +173,11 @@ export const buildWalkInRpcPayload = ({ items, operationId, patientId, prescribe
   p_prescribed_by: prescribedBy,
 });
 
-export const deductWalkInInventoryFefo = ({
+/**
+ * Allocates and deducts walk-in or manual dispensing quantities using strict FEFO ordering
+ * across active, non-returned, unexpired lots.
+ */
+export const allocateWalkInInventoryFefo = ({
   facilityId,
   inventoryRows,
   items,
@@ -169,6 +191,8 @@ export const deductWalkInInventoryFefo = ({
       (row) =>
         String(row.facility_id) === String(facilityId) &&
         Number(row.quantity || 0) > 0 &&
+        !isDisposedLot(row) &&
+        !isReturnedLot(row) &&
         row.expiration_date > today
     )
     .sort((first, second) =>
@@ -177,8 +201,11 @@ export const deductWalkInInventoryFefo = ({
       String(first.id).localeCompare(String(second.id))
     );
 
+  const allocationsByMedicine = new Map();
+
   items.forEach((item) => {
     let remaining = Number(item.quantity || 0);
+    const medicineAllocations = [];
 
     eligibleRows.forEach((row) => {
       if (remaining <= 0 || row.medicine_id !== item.medicine_id) {
@@ -186,31 +213,57 @@ export const deductWalkInInventoryFefo = ({
       }
 
       const available = quantities.get(row.id) || 0;
+      if (available <= 0) {
+        return;
+      }
+
       const deducted = Math.min(available, remaining);
       quantities.set(row.id, available - deducted);
       remaining -= deducted;
+
+      if (deducted > 0) {
+        medicineAllocations.push({
+          inventory_id: row.id,
+          batch_number: row.batch_number || null,
+          expiration_date: row.expiration_date || null,
+          quantity: deducted,
+        });
+      }
+    });
+
+    allocationsByMedicine.set(item.medicine_id, {
+      allocations: medicineAllocations,
+      unallocatedQuantity: remaining,
     });
   });
 
-  return inventoryRows.map((row) =>
+  const updatedInventory = inventoryRows.map((row) =>
     quantities.get(row.id) === Number(row.quantity || 0)
       ? row
       : { ...row, quantity: quantities.get(row.id) }
   );
+
+  return {
+    updatedInventory,
+    allocationsByMedicine,
+  };
 };
+
+export const deductWalkInInventoryFefo = (params) =>
+  allocateWalkInInventoryFefo(params).updatedInventory;
 
 export const getDefaultFollowUpDate = (today = new Date()) => {
   const date = new Date(today);
 
   date.setDate(date.getDate() + 7);
 
-  return date.toISOString().slice(0, 10);
+  return getLocalTodayIso(date);
 };
 
 export const buildMedicineOptions = (inventoryRows, keyword = "", reservedQuantities = {}) => {
   const term = (keyword || "").trim().toLowerCase();
   const medicines = new Map();
-  const todayStr = new Date().toISOString().slice(0, 10);
+  const todayStr = getLocalTodayIso();
 
   inventoryRows.forEach((row) => {
     const med =
@@ -410,8 +463,8 @@ export const getCartLineError = ({ line, medicineOptions, patientClaim = null })
   const quantity = Number(line.quantity);
   const neededQuantity = Number(line.needed_quantity ?? line.quantity);
 
-  if (!Number.isInteger(quantity)) {
-    return "Release quantity must be a whole number.";
+  if (!Number.isInteger(quantity) || quantity <= 0) {
+    return "Release quantity must be a whole number greater than zero.";
   }
 
   if (!Number.isInteger(neededQuantity) || neededQuantity <= 0) {
@@ -515,7 +568,9 @@ export const getPatientMonthlyClaimsBreakdown = (rows = [], patientId = null, mo
     .filter((row) => {
       if (row.voided_at) return false;
       const recordType = row.record_type || (row.is_manual_record ? "HISTORY_ONLY" : "LIVE_DISPENSING");
-      if (recordType === "HISTORY_ONLY") return false;
+      if (recordType === "HISTORY_ONLY" || recordType === "BARANGAY_DISPENSING_LOG" || row.is_manual_record) {
+        return false;
+      }
       const rowPatientId = String(row.patient_id || row.patient?.id || "");
       if (patientId && rowPatientId !== String(patientId)) return false;
       const dispenseDate = row.dispense_date || "";
@@ -523,6 +578,13 @@ export const getPatientMonthlyClaimsBreakdown = (rows = [], patientId = null, mo
       if (end && dispenseDate >= end) return false;
       return true;
     })
+    // Sort chronologically (oldest first) so Visit 2 always supersedes Visit 1 follow-up state,
+    // even when local snapshot rows were prepended newest-first.
+    .sort((a, b) =>
+      String(a.dispense_date || a.created_at || "").localeCompare(
+        String(b.dispense_date || b.created_at || "")
+      )
+    )
     .forEach((row) => {
       const rowPatientId = String(row.patient_id || row.patient?.id || "");
       const medicineId = String(row.medicine_id || row.medicine?.id || "");
@@ -570,6 +632,13 @@ export const getPatientMonthlyClaimsBreakdown = (rows = [], patientId = null, mo
         claim.follow_up_date = row.follow_up_date || "";
         claim.referred_facility = row.referred_facility || null;
         claim.referred_facility_id = row.referred_facility_id || (row.referred_facility ? row.referred_facility.id : "");
+      } else if (claim.released_quantity >= claim.needed_quantity) {
+        // A later visit completed the full needed quantity without a follow-up action:
+        // clear any earlier visit's pending referral/follow-up state.
+        claim.follow_up_action = "";
+        claim.follow_up_date = "";
+        claim.referred_facility = null;
+        claim.referred_facility_id = "";
       }
       if (row.dispense_date && (!claim.last_dispense_date || row.dispense_date > claim.last_dispense_date)) {
         claim.last_dispense_date = row.dispense_date;
@@ -589,9 +658,101 @@ export const getPatientMonthlyClaimsBreakdown = (rows = [], patientId = null, mo
   });
 };
 
+const getBreakdownReferralFacilityId = (item) =>
+  String(item?.referred_facility_id || item?.referred_facility?.id || "").trim();
+
+const isItemReferredToCho = (item, currentFacilityId = null) => {
+  if (!item || item.follow_up_action !== FOLLOW_UP_ACTIONS.refer) return false;
+  if (isChoFacility(item.referred_facility)) return true;
+  const refId = getBreakdownReferralFacilityId(item);
+  return Boolean(currentFacilityId && refId && refId === String(currentFacilityId));
+};
+
+export const getScopedSearchOverviewItems = (
+  claimsBreakdown = [],
+  { isCho = true, currentFacilityId = null } = {}
+) => {
+  const items = Array.isArray(claimsBreakdown) ? claimsBreakdown : [];
+
+  if (isCho) {
+    return items.filter((item) => {
+      if (!item) return false;
+      if (
+        item.follow_up_action === FOLLOW_UP_ACTIONS.refer &&
+        !isItemReferredToCho(item, currentFacilityId)
+      ) {
+        return false;
+      }
+      return true;
+    });
+  }
+
+  const facId = String(currentFacilityId || "").trim();
+  return items.filter((item) => {
+    if (!item) return false;
+    return (
+      item.follow_up_action === FOLLOW_UP_ACTIONS.refer &&
+      Boolean(facId && getBreakdownReferralFacilityId(item) === facId)
+    );
+  });
+};
+
+export const partitionPendingClaimItems = (
+  claimsBreakdown = [],
+  { isCho = true, currentFacilityId = null } = {}
+) => {
+  const pending = (claimsBreakdown || []).filter((item) => item && !item.is_completed);
+
+  if (isCho) {
+    const claimableItems = [];
+    const referredElsewhereItems = [];
+
+    pending.forEach((item) => {
+      if (
+        item.follow_up_action === FOLLOW_UP_ACTIONS.refer &&
+        !isItemReferredToCho(item, currentFacilityId)
+      ) {
+        referredElsewhereItems.push(item);
+      } else {
+        claimableItems.push(item);
+      }
+    });
+
+    return {
+      claimableItems,
+      referredElsewhereItems,
+      scheduledAtChoItems: [],
+    };
+  }
+
+  const claimableItems = [];
+  const referredElsewhereItems = [];
+  const scheduledAtChoItems = [];
+  const facId = String(currentFacilityId || "").trim();
+
+  pending.forEach((item) => {
+    if (item.follow_up_action === FOLLOW_UP_ACTIONS.refer) {
+      const refId = getBreakdownReferralFacilityId(item);
+      if (facId && refId === facId) {
+        claimableItems.push(item);
+      } else {
+        referredElsewhereItems.push(item);
+      }
+    } else {
+      scheduledAtChoItems.push(item);
+    }
+  });
+
+  return {
+    claimableItems,
+    referredElsewhereItems,
+    scheduledAtChoItems,
+  };
+};
+
 export const getPatientDispensingStatus = ({
   claimsBreakdown = [],
-  today = new Date().toISOString().slice(0, 10),
+  today = getLocalTodayIso(),
   currentFacilityId = null,
   isBhw = false,
 } = {}) => {
@@ -624,17 +785,39 @@ export const getPatientDispensingStatus = ({
     };
   }
 
-  const scheduledItems = pending.filter(
-    (item) => item.follow_up_action === FOLLOW_UP_ACTIONS.schedule && item.follow_up_date
-  );
+  const { claimableItems, referredElsewhereItems, scheduledAtChoItems } =
+    partitionPendingClaimItems(claimsBreakdown, {
+      isCho: !isBhw,
+      currentFacilityId,
+    });
 
-  if (scheduledItems.length > 0) {
-    scheduledItems.sort((a, b) => a.follow_up_date.localeCompare(b.follow_up_date));
-    const earliestDate = scheduledItems[0].follow_up_date;
+  if (isBhw) {
+    if (claimableItems.length > 0) {
+      const facilityName =
+        claimableItems[0]?.referred_facility?.facility_name || "Barangay Health Center";
+      return {
+        code: "PARTIAL_REFERRED",
+        label: "Referred from CHO",
+        badgeColor: "indigo",
+        description: `Referred to ${facilityName}. Ready to dispense remaining balance.`,
+        isBlocked: false,
+        isFutureSchedule: false,
+        referredFacilityId: getBreakdownReferralFacilityId(claimableItems[0]),
+        referredFacilityName: facilityName,
+        pendingMedicines: pending,
+        referredMedicines: claimableItems,
+        completedMedicines: completed,
+      };
+    }
 
-    // If viewer is BHW: patient is scheduled to return to CHO for remaining balance.
-    // Barangay health worker cannot dispense until CHO updates follow-up to refer to barangay.
-    if (isBhw) {
+    const scheduledItems = scheduledAtChoItems.filter(
+      (item) => item.follow_up_action === FOLLOW_UP_ACTIONS.schedule && item.follow_up_date
+    );
+
+    if (scheduledItems.length > 0) {
+      scheduledItems.sort((a, b) => a.follow_up_date.localeCompare(b.follow_up_date));
+      const earliestDate = scheduledItems[0].follow_up_date;
+
       return {
         code: "SCHEDULED_AT_CHO",
         label: earliestDate ? `Scheduled at CHO (${earliestDate})` : "Scheduled at CHO",
@@ -648,69 +831,11 @@ export const getPatientDispensingStatus = ({
       };
     }
 
-    // If viewer is CHO:
-    if (earliestDate > today) {
-      const todayDate = new Date(today);
-      const targetDate = new Date(earliestDate);
-      const diffMs = targetDate.getTime() - todayDate.getTime();
-      const daysLeft = Math.max(1, Math.ceil(diffMs / (1000 * 60 * 60 * 24)));
+    if (referredElsewhereItems.length > 0) {
+      const targetFacilityId = getBreakdownReferralFacilityId(referredElsewhereItems[0]);
+      const facilityName =
+        referredElsewhereItems[0]?.referred_facility?.facility_name || "Barangay Health Center";
 
-      return {
-        code: "PARTIAL_SCHEDULED",
-        label: `Scheduled for ${earliestDate}`,
-        badgeColor: "amber",
-        description: `${pending.length} medicine(s) pending (${daysLeft} day${daysLeft === 1 ? "" : "s"} left)`,
-        isBlocked: false,
-        isFutureSchedule: true,
-        scheduledDate: earliestDate,
-        pendingMedicines: pending,
-        completedMedicines: completed,
-      };
-    }
-
-    return {
-      code: "PARTIAL_READY",
-      label: "Ready for pickup",
-      badgeColor: "emerald",
-      description: `${pending.length} medicine(s) pending (Scheduled for ${earliestDate})`,
-      isBlocked: false,
-      isFutureSchedule: false,
-      scheduledDate: earliestDate,
-      pendingMedicines: pending,
-      completedMedicines: completed,
-    };
-  }
-
-  const referredItems = pending.filter(
-    (item) => item.follow_up_action === FOLLOW_UP_ACTIONS.refer
-  );
-
-  if (referredItems.length > 0) {
-    const targetFacilityId = referredItems[0]?.referred_facility_id || referredItems[0]?.referred_facility?.id || "";
-    const facilityName = referredItems[0]?.referred_facility?.facility_name || "Barangay Health Center";
-
-    // If viewer is BHW: check if referred specifically to this BHW's facility
-    if (isBhw) {
-      const isReferredToThisBarangay = Boolean(
-        currentFacilityId && targetFacilityId && String(currentFacilityId) === String(targetFacilityId)
-      );
-
-      if (isReferredToThisBarangay) {
-        return {
-          code: "PARTIAL_REFERRED",
-          label: "Referred from CHO",
-          badgeColor: "indigo",
-          description: `Referred to ${facilityName}. Ready to dispense remaining balance.`,
-          isBlocked: false,
-          isFutureSchedule: false,
-          referredFacilityId: targetFacilityId,
-          referredFacilityName: facilityName,
-          pendingMedicines: pending,
-          completedMedicines: completed,
-        };
-      }
-
-      // Referred to a different barangay
       return {
         code: "REFERRED_OTHER_BARANGAY",
         label: `Referred to ${facilityName}`,
@@ -725,16 +850,104 @@ export const getPatientDispensingStatus = ({
       };
     }
 
-    // If viewer is CHO:
+    return {
+      code: "PARTIAL_READY",
+      label: "Has remaining medicine to claim",
+      badgeColor: "emerald",
+      description: `${pending.length} medicine(s) pending`,
+      isBlocked: false,
+      isFutureSchedule: false,
+      pendingMedicines: pending,
+      completedMedicines: completed,
+    };
+  }
+
+  // CHO viewer: block proceeding when CHO-pending medicines are only scheduled for future dates
+  // and none are due today (pharmacist must reschedule via Update Follow-up first).
+  const scheduledFutureItems = claimableItems.filter(
+    (item) =>
+      item.follow_up_action === FOLLOW_UP_ACTIONS.schedule &&
+      item.follow_up_date &&
+      item.follow_up_date > today
+  );
+  const dueTodayItems = claimableItems.filter(
+    (item) =>
+      !(
+        item.follow_up_action === FOLLOW_UP_ACTIONS.schedule &&
+        item.follow_up_date &&
+        item.follow_up_date > today
+      )
+  );
+
+  if (dueTodayItems.length === 0 && scheduledFutureItems.length > 0) {
+    scheduledFutureItems.sort((a, b) => a.follow_up_date.localeCompare(b.follow_up_date));
+    const earliestDate = scheduledFutureItems[0].follow_up_date;
+    const todayDate = new Date(`${today}T00:00:00`);
+    const targetDate = new Date(`${earliestDate}T00:00:00`);
+    const diffMs = targetDate.getTime() - todayDate.getTime();
+    const daysLeft = Math.max(1, Math.ceil(diffMs / (1000 * 60 * 60 * 24)));
+
+    return {
+      code: "PARTIAL_SCHEDULED",
+      label: `Scheduled for ${earliestDate}`,
+      badgeColor: "amber",
+      description: `${scheduledFutureItems.length} CHO medicine(s) scheduled for ${earliestDate} (${daysLeft} day${
+        daysLeft === 1 ? "" : "s"
+      } left). Reschedule to today via Update Follow-up to dispense now.${
+        referredElsewhereItems.length > 0
+          ? ` · ${referredElsewhereItems.length} referred to barangay`
+          : ""
+      }`,
+      isBlocked: true,
+      isFutureSchedule: true,
+      scheduledDate: earliestDate,
+      referredPendingCount: referredElsewhereItems.length,
+      pendingMedicines: pending,
+      completedMedicines: completed,
+    };
+  }
+
+  const dueScheduledItems = dueTodayItems.filter(
+    (item) => item.follow_up_action === FOLLOW_UP_ACTIONS.schedule && item.follow_up_date
+  );
+
+  if (dueScheduledItems.length > 0) {
+    dueScheduledItems.sort((a, b) => a.follow_up_date.localeCompare(b.follow_up_date));
+    const earliestDate = dueScheduledItems[0].follow_up_date;
+
+    return {
+      code: "PARTIAL_READY",
+      label: "Ready for pickup",
+      badgeColor: "emerald",
+      description: `${dueTodayItems.length} CHO medicine(s) due for release (Scheduled for ${earliestDate})${
+        referredElsewhereItems.length > 0
+          ? ` · ${referredElsewhereItems.length} referred to barangay`
+          : ""
+      }`,
+      isBlocked: false,
+      isFutureSchedule: false,
+      scheduledDate: earliestDate,
+      referredPendingCount: referredElsewhereItems.length,
+      pendingMedicines: pending,
+      completedMedicines: completed,
+    };
+  }
+
+  if (referredElsewhereItems.length > 0 && claimableItems.length === 0) {
+    const targetFacilityId = getBreakdownReferralFacilityId(referredElsewhereItems[0]);
+    const facilityName =
+      referredElsewhereItems[0]?.referred_facility?.facility_name || "Barangay Health Center";
+
     return {
       code: "PARTIAL_REFERRED",
       label: `Referred to ${facilityName}`,
       badgeColor: "indigo",
-      description: `${pending.length} medicine(s) pending (Referred to ${facilityName})`,
-      isBlocked: false,
+      description: `${referredElsewhereItems.length} medicine(s) pending (Referred to ${facilityName}). Update follow-up to Schedule next release (CHO) to dispense at CHO.`,
+      isBlocked: true,
       isFutureSchedule: false,
       referredFacilityId: targetFacilityId,
       referredFacilityName: facilityName,
+      referredPendingCount: referredElsewhereItems.length,
       pendingMedicines: pending,
       completedMedicines: completed,
     };
@@ -744,9 +957,14 @@ export const getPatientDispensingStatus = ({
     code: "PARTIAL_READY",
     label: "Has remaining medicine to claim",
     badgeColor: "emerald",
-    description: `${pending.length} medicine(s) pending`,
+    description: `${dueTodayItems.length || claimableItems.length || pending.length} medicine(s) pending${
+      referredElsewhereItems.length > 0
+        ? ` · ${referredElsewhereItems.length} referred to barangay`
+        : ""
+    }`,
     isBlocked: false,
     isFutureSchedule: false,
+    referredPendingCount: referredElsewhereItems.length,
     pendingMedicines: pending,
     completedMedicines: completed,
   };
@@ -921,7 +1139,6 @@ export const groupHistoryByTransaction = (rows) => {
       } else {
         // Initial / standalone prescription release
         const prescribedNeeded = line.neededQuantity;
-        const previouslyClaimed = 0;
         const neededThisVisit = line.neededQuantity;
         const balanceRemaining = Math.max(0, prescribedNeeded - line.releasedQuantity);
 
@@ -1027,6 +1244,8 @@ export const buildDispensingClaimCycles = (transactions = []) => {
 
       const cycle = cycles.get(key);
       const qty = Number(row.quantity || 0);
+      const rowNeeded = Number(row.prescribed_needed || row.needed_quantity || row.quantity || 0);
+      cycle.prescribedNeeded = Math.max(cycle.prescribedNeeded, rowNeeded);
       cycle.totalReleased += qty;
       cycle.latestDate = tx.dispenseDate;
       cycle.balanceRemaining = Math.max(0, cycle.prescribedNeeded - cycle.totalReleased);
@@ -1145,7 +1364,12 @@ export const getFollowUpDisplay = (line) => {
 
   return "";
 };
-export const matchesHistoryFilters = ({ keyword = "", status = "ALL", transaction }) => {
+export const matchesHistoryFilters = ({
+  category = "ALL",
+  keyword = "",
+  status = "ALL",
+  transaction,
+}) => {
   const term = (keyword || "").trim().toLowerCase();
 
   if (status === "VOIDED" && !transaction.voidedAt) {
@@ -1171,19 +1395,39 @@ export const matchesHistoryFilters = ({ keyword = "", status = "ALL", transactio
     return false;
   }
 
+  if (category && category !== "ALL") {
+    const patientCategory = normalizePatientCategory(transaction.patient?.patient_category);
+    const targetCategory = normalizePatientCategory(category);
+    if (patientCategory !== targetCategory) {
+      return false;
+    }
+  }
+
   if (!term) {
     return true;
   }
 
-  const haystack = [
+  const formattedCategory = formatPatientCategory(
+    transaction.patient?.patient_category,
+    transaction.patient?.patient_category_other
+  );
+
+  const formattedTxNumber =
+    transaction.transactionId || transaction.key
+      ? formatTransactionNumber(transaction.transactionId || transaction.key)
+      : "";
+
+  const searchableFields = [
     transaction.transactionId,
+    formattedTxNumber,
     transaction.patient?.patient_code,
     transaction.patient ? formatPatientName(transaction.patient) : "",
+    transaction.patient?.patient_category,
+    transaction.patient?.patient_category_other,
+    formattedCategory,
     transaction.dispensingFacility?.facility_name,
-    transaction.dispenser ? `${transaction.dispenser.first_name} ${transaction.dispenser.last_name}` : "",
     transaction.patient?.facility?.facility_name,
     ...transaction.rows.map((row) => [
-      row.manual_dispensed_by,
       row.dispensing_facility?.facility_name,
       row.medicine?.generic_name,
       row.medicine?.brand_name,
@@ -1193,10 +1437,9 @@ export const matchesHistoryFilters = ({ keyword = "", status = "ALL", transactio
   ]
     .flat()
     .filter(Boolean)
-    .join(" ")
-    .toLowerCase();
+    .map((value) => String(value).toLowerCase());
 
-  return haystack.includes(term);
+  return searchableFields.some((field) => field.includes(term));
 };
 
 export const sortTransactions = (transactions, sort = "newest") => {
@@ -1256,8 +1499,8 @@ export const buildPatientHistoryRows = (transactions = []) => {
 
       let isFollowUp = false;
       let displayNeeded = lineNeeded;
-      let balanceQuantity = 0;
-      let status = "COMPLETED";
+      let balanceQuantity;
+      let status;
 
       if (isVoided) {
         status = "VOIDED";

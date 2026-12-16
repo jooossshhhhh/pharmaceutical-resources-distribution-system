@@ -49,15 +49,20 @@ export default function ChoPatientsModule() {
     }
   }, []);
 
-useEffect(() => {
+  useEffect(() => {
     const handlePatientChange = () => {
       loadPatients();
     };
+    const handleFacilityChange = () => {
+      loadFacilities();
+    };
     window.addEventListener("prds:patients-changed", handlePatientChange);
+    window.addEventListener("prds:facilities-changed", handleFacilityChange);
     return () => {
       window.removeEventListener("prds:patients-changed", handlePatientChange);
+      window.removeEventListener("prds:facilities-changed", handleFacilityChange);
     };
-  }, [loadPatients]);
+  }, [loadFacilities, loadPatients]);
 
   useEffect(() => {
     const timerId = window.setTimeout(() => {

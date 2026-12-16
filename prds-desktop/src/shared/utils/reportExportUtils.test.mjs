@@ -1274,4 +1274,146 @@ test("processMonthlyInventoryData tracks individual programIds and programAlloca
   assert.equal(albRow.programAllocations["prog-outreach-nov4-b"]?.qty, 2500);
 });
 
+test("buildDailyRisBuffer separates Walk-in Dispensing Slip (CHO only) and Barangay Issuance Slip (BHW only)", () => {
+  const selectedDate = new Date(2026, 10, 7); // Nov 7, 2026
+  const dispensingRows = [
+    {
+      id: "d1",
+      quantity: 30,
+      dispense_date: "2026-11-07",
+      medicine: {
+        generic_name: "Amoxicillin",
+        dosage: "500mg",
+        brand_name: "Ritemed",
+        unit_of_measure: "Capsule",
+      },
+    },
+  ];
+  const requestRows = [
+    {
+      id: "f6f7bfa1-1234-5678",
+      request_number: "RQ-F6F7BFA1",
+      status: "COMPLETED",
+      approved_at: "2026-11-07",
+      facility: { facility_name: "Inayagan Barangay Health Center" },
+      items: [
+        {
+          quantity: 21,
+          medicine: {
+            generic_name: "Albendazole",
+            dosage: "400mg",
+            brand_name: "Ritemed",
+            unit_of_measure: "Tablet",
+          },
+        },
+      ],
+    },
+    {
+      id: "a849cc38-1234-5678",
+      request_number: "RQ-A849CC38",
+      status: "COMPLETED",
+      approved_at: "2026-11-07",
+      facility: { facility_name: "Colon Barangay Health Center" },
+      items: [
+        {
+          quantity: 50,
+          medicine: {
+            generic_name: "Ascorbic Acid",
+            dosage: "100mg/mL",
+            brand_name: "Ritemed",
+            unit_of_measure: "Bottle",
+          },
+        },
+      ],
+    },
+  ];
+
+  // 1. Walk-in only buffer
+  const walkInBuffer = buildDailyRisBuffer({
+    dispensingRows,
+    requestRows,
+    selectedDate,
+    sheetScope: "walk_in",
+  });
+  const walkInWb = XLSX.read(walkInBuffer, { type: "array" });
+  assert.deepEqual(walkInWb.SheetNames, ["CHO"]);
+  assert.equal(walkInWb.Sheets["CHO"]["E8"]?.v, "Amoxicillin 500mg");
+  assert.equal(walkInWb.Sheets["CHO"]["D19"]?.v, "DISPENSED BY:");
+
+  // 2. Barangay Issuance Slip (all requests on date)
+  const bhwBuffer = buildDailyRisBuffer({
+    dispensingRows,
+    requestRows,
+    selectedDate,
+    sheetScope: "requests",
+  });
+  const bhwWb = XLSX.read(bhwBuffer, { type: "array" });
+  assert.deepEqual(bhwWb.SheetNames, ["BHW"]);
+  assert.equal(bhwWb.Sheets["BHW"]["E8"]?.v, "Albendazole 400mg");
+  assert.equal(bhwWb.Sheets["BHW"]["E9"]?.v, "Ascorbic Acid 100mg/mL");
+  assert.equal(bhwWb.Sheets["BHW"]["D19"]?.v, "RECEIVED BY:");
+
+  // 3. Single Barangay Requisition RIS Slip (scoped to requestId)
+  const singleReqBuffer = buildDailyRisBuffer({
+    dispensingRows,
+    requestRows,
+    selectedDate,
+    sheetScope: "requests",
+    requestId: "f6f7bfa1-1234-5678",
+  });
+  const singleReqWb = XLSX.read(singleReqBuffer, { type: "array" });
+  assert.deepEqual(singleReqWb.SheetNames, ["BHW"]);
+  assert.equal(singleReqWb.Sheets["BHW"]["E5"]?.v, "RQ-F6F7BFA1");
+  assert.equal(singleReqWb.Sheets["BHW"]["E8"]?.v, "Albendazole 400mg");
+  assert.equal(singleReqWb.Sheets["BHW"]["E9"]?.v, undefined);
+});
+
+test("buildDailyRisBuffer and buildDailyRisWorkbook remove CHO sheet and write BHW dispensing into BHW sheet when isBhw is true", () => {
+  const selectedDate = new Date(2026, 10, 20); // Nov 20, 2026
+  const bhwDispensingRows = [
+    {
+      id: "bhw-d1",
+      facility_id: "fac-inayagan",
+      quantity: 10,
+      dispense_date: "2026-11-20",
+      medicine: {
+        generic_name: "Ascorbic acid",
+        dosage: "100mg/5 mL, 60 mL syrup",
+        brand_name: "Ritemed",
+        unit_of_measure: "Bottle",
+      },
+    },
+  ];
+
+  const buffer = buildDailyRisBuffer({
+    dispensingRows: bhwDispensingRows,
+    requestRows: [],
+    selectedDate,
+    facilityName: "Inayagan Barangay Health Center",
+    facilityId: "fac-inayagan",
+    isBhw: true,
+  });
+  const bufWb = XLSX.read(buffer, { type: "array" });
+  assert.deepEqual(bufWb.SheetNames, ["BHW"]);
+  assert.equal(bufWb.Sheets["CHO"], undefined);
+  assert.equal(bufWb.Sheets["BHW"]["E8"]?.v, "Ascorbic acid 100mg/5 mL, 60 mL syrup");
+  assert.equal(bufWb.Sheets["BHW"]["H8"]?.v, 10);
+  assert.equal(bufWb.Sheets["BHW"]["I8"]?.v, "INAYAGAN BARANGAY HEALTH CENTER DISPENSING");
+
+  const fallbackWb = buildDailyRisWorkbook({
+    dispensingRows: bhwDispensingRows,
+    requestRows: [],
+    selectedDate,
+    facilityName: "Inayagan Barangay Health Center",
+    facilityId: "fac-inayagan",
+    isBhw: true,
+  });
+  assert.deepEqual(fallbackWb.SheetNames, ["BHW"]);
+  assert.equal(fallbackWb.Sheets["CHO"], undefined);
+  assert.equal(fallbackWb.Sheets["BHW"]["E8"]?.v, "Ascorbic acid 100mg/5 mL, 60 mL syrup");
+  assert.equal(fallbackWb.Sheets["BHW"]["H8"]?.v, 10);
+  assert.equal(fallbackWb.Sheets["BHW"]["I8"]?.v, "INAYAGAN BARANGAY HEALTH CENTER DISPENSING");
+});
+
+
 

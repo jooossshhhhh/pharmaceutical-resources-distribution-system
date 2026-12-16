@@ -7,6 +7,7 @@ import {
   buildInventoryMedicineRows,
   calculateDynamicThreshold,
   calculatePoTotals,
+  computeConfirmedReturnedLotsByMedicine,
   computeProgramReservations,
   createEmptyPoItem,
   DISPOSAL_METHODS,
@@ -21,11 +22,13 @@ import {
   getReturnReasonLabel,
   getStockStatus,
   getThresholdCalculationDetails,
+  isCommercialInventoryRow,
   isDisposedLot,
   isLotExpired,
   isLotNumberUsed,
   isPoNumberUsed,
   isReturnedLot,
+  mergeRemoteInventoryMetadata,
   normalizeLotNumber,
   normalizePoNumber,
   RETURN_REASON_OPTIONS,
@@ -590,5 +593,136 @@ test("buildInventoryMedicineRows deducts reserved quantity to yield actual dispe
   assert.equal(rows[0].quantity, 90); // 110 - 20 = 90 dispensable stock
   assert.equal(rows[0].reservations.length, 1);
 });
+
+test("mergeRemoteInventoryMetadata lets explicit remote nulls override stale local SQLite fields", () => {
+  const remote = {
+    id: "lot-1",
+    po_number: "08-92-26",
+    intake_type: "PROCUREMENT",
+    origin_facility_id: null,
+    return_reason: null,
+    status: "ACTIVE",
+    disposed_at: null,
+  };
+  const staleLocal = {
+    id: "lot-1",
+    po_number: "08-92-26",
+    intake_type: "PROCUREMENT",
+    origin_facility_id: "inayagan-bhs-id",
+    return_reason: "OLD_REASON",
+    status: "DISPOSED",
+    disposed_at: "2026-10-01T00:00:00Z",
+  };
+
+  const merged = mergeRemoteInventoryMetadata(remote, staleLocal);
+  assert.equal(merged.origin_facility_id, null);
+  assert.equal(merged.return_reason, null);
+  assert.equal(merged.status, "ACTIVE");
+  assert.equal(merged.disposed_at, null);
+  assert.equal(isCommercialInventoryRow({ ...remote, ...merged }), true);
+});
+
+test("mergeRemoteInventoryMetadata falls back to local SQLite only when remote columns are omitted", () => {
+  const legacyRemote = {
+    id: "lot-2",
+    batch_number: "B-2",
+  };
+  const local = {
+    id: "lot-2",
+    po_number: "PO-100",
+    intake_type: "PROCUREMENT",
+    origin_facility_id: null,
+    status: "ACTIVE",
+  };
+
+  const merged = mergeRemoteInventoryMetadata(legacyRemote, local);
+  assert.equal(merged.po_number, "PO-100");
+  assert.equal(merged.intake_type, "PROCUREMENT");
+  assert.equal(merged.origin_facility_id, null);
+  assert.equal(isCommercialInventoryRow({ ...legacyRemote, ...merged }), true);
+
+  assert.equal(isCommercialInventoryRow({ id: "inv_ret_1", intake_type: "PROCUREMENT" }), false);
+  assert.equal(isCommercialInventoryRow({ id: "lot-3", origin_facility_id: "bhs-1" }), false);
+  assert.equal(isCommercialInventoryRow({ id: "lot-4", po_number: "RET-ABCD1234" }), false);
+});
+
+test("computeConfirmedReturnedLotsByMedicine maps confirmed returns without altering commercial stock quantities", () => {
+  const facilities = [
+    { id: "bhs-inayagan", facility_name: "Inayagan Barangay Health Center" },
+  ];
+  const medicines = [
+    { id: "med-ascorbic", generic_name: "Ascorbic acid", brand_name: "Ritemed", unit_cost: 2.5 },
+  ];
+  const stockReturns = [
+    {
+      id: "sr-confirmed",
+      return_id: "RET-HCINAYAGAN-20261029-HGKO",
+      facility_id: "bhs-inayagan",
+      medicine_id: "med-ascorbic",
+      medicine_name: "Ascorbic acid",
+      lot_no: "0827023",
+      quantity: 20,
+      expiration_date: "2027-03-31",
+      reason: "EXCESS_STOCK",
+      status: "CONFIRMED",
+      confirmed_at: "2026-11-06T13:21:27.852Z",
+    },
+    {
+      id: "sr-pending",
+      return_id: "RET-PENDING1",
+      facility_id: "bhs-inayagan",
+      medicine_id: "med-ascorbic",
+      lot_no: "0827023",
+      quantity: 12,
+      expiration_date: "2027-03-31",
+      status: "PENDING",
+    },
+    {
+      id: "sr-cancelled",
+      return_id: "RET-CANCEL1",
+      facility_id: "bhs-inayagan",
+      medicine_id: "med-ascorbic",
+      lot_no: "0827023",
+      quantity: 5,
+      expiration_date: "2027-03-31",
+      status: "CANCELLED",
+    },
+  ];
+
+  const returnedLotsByMedicine = computeConfirmedReturnedLotsByMedicine(stockReturns, {
+    facilities,
+    medicines,
+    choFacilityId: "cho-naga",
+  });
+
+  const medReturnedLots = returnedLotsByMedicine.get("med-ascorbic") || [];
+  assert.equal(medReturnedLots.length, 1);
+  assert.equal(medReturnedLots[0].id, "ret_lot_sr-confirmed");
+  assert.equal(medReturnedLots[0].intake_type, "RETURN");
+  assert.equal(medReturnedLots[0].po_number, "RET-HGKO1029");
+  assert.equal(medReturnedLots[0].quantity, 20);
+  assert.equal(medReturnedLots[0].origin_facility?.facility_name, "Inayagan Barangay Health Center");
+
+  const commercialLots = [
+    {
+      id: "lot-comm-1",
+      facility_id: "cho-naga",
+      medicine_id: "med-ascorbic",
+      quantity: 175,
+      batch_number: "0814001",
+      expiration_date: "2027-08-31",
+      medicine: { id: "med-ascorbic", generic_name: "Ascorbic acid" },
+      status: "ACTIVE",
+    },
+  ];
+
+  const rows = buildInventoryMedicineRows(commercialLots, { returnedLotsByMedicine });
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].gross_quantity, 175);
+  assert.equal(rows[0].quantity, 175);
+  assert.equal(rows[0].returned_quantity, 20);
+  assert.equal(rows[0].returned_lots.length, 1);
+});
+
 
 

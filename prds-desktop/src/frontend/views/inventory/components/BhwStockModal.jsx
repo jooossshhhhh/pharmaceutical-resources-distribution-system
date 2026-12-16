@@ -62,7 +62,7 @@ export function BhwStockModal({ mode, selectedItem, error, onClose }) {
                   />
                   <Detail
                     label={isExpired ? "Disposal Status" : "Facility"}
-                    value={isExpired ? "Pending Condemnation" : (selectedItem.facility?.facility_name || "-")}
+                    value={isExpired ? "Awaiting Disposal" : (selectedItem.facility?.facility_name || "-")}
                     highlight={isExpired}
                   />
                   <Detail

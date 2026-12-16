@@ -1,7 +1,7 @@
-import { supabase } from "../client/supabase";
-import { saveSnapshot, getSnapshot, STORAGE_KEYS } from "../database/snapshotStore";
-import { isCurrentNetworkOnline } from "../sync/networkStatus";
-import { dataClient } from "../client/dataClient";
+import { supabase } from "../client/supabase.js";
+import { saveSnapshot, getSnapshot, STORAGE_KEYS } from "../database/snapshotStore.js";
+import { isCurrentNetworkOnline } from "../sync/networkStatus.js";
+import { dataClient } from "../client/dataClient.js";
 
 const getCachedChoMedicines = () => {
   const today = new Date().toISOString().slice(0, 10);
@@ -12,19 +12,44 @@ const getCachedChoMedicines = () => {
   );
   const physicalByMedicine = new Map();
   getSnapshot(STORAGE_KEYS.INVENTORY, []).forEach((row) => {
-    if (!choFacilityIds.has(row.facility_id) || !row.medicine_id ||
-        Number(row.quantity) <= 0 || !row.expiration_date || row.expiration_date <= today) return;
+    const status = String(row.status || "ACTIVE").toUpperCase();
+    const intakeType = String(row.intake_type || "PROCUREMENT").toUpperCase();
+    if (
+      !choFacilityIds.has(row.facility_id) ||
+      !row.medicine_id ||
+      status !== "ACTIVE" ||
+      intakeType === "RETURN" ||
+      Number(row.quantity) <= 0 ||
+      !row.expiration_date ||
+      row.expiration_date <= today
+    ) {
+      return;
+    }
     physicalByMedicine.set(row.medicine_id, (physicalByMedicine.get(row.medicine_id) || 0) + Number(row.quantity));
   });
 
   const reservedByMedicine = new Map();
   getSnapshot(STORAGE_KEYS.REQUESTS, [])
-    .filter((request) => ["PENDING", "APPROVED"].includes(request.status))
+    .filter((request) => request.status === "PENDING")
     .flatMap((request) => request.items || [])
     .forEach((item) => reservedByMedicine.set(
       item.medicine_id,
       (reservedByMedicine.get(item.medicine_id) || 0) + Number(item.quantity || 0)
     ));
+
+  getSnapshot(STORAGE_KEYS.OTHER_PROGRAMS, [])
+    .filter((program) => program?.status === "UPCOMING" || program?.status === "ONGOING")
+    .filter((program) => !program.facility_id || choFacilityIds.has(program.facility_id))
+    .flatMap((program) => program.medicines || program.program_medicines || program.items || [])
+    .forEach((item) => {
+      const alloc = Number(item?.quantity_allocated ?? 0);
+      if (item?.medicine_id && alloc > 0) {
+        reservedByMedicine.set(
+          item.medicine_id,
+          (reservedByMedicine.get(item.medicine_id) || 0) + alloc
+        );
+      }
+    });
 
   const medicines = new Map(getSnapshot(STORAGE_KEYS.MEDICINES, []).map((medicine) => [medicine.id, medicine]));
   return [...physicalByMedicine].map(([medicineId, physicalQuantity]) => ({
@@ -108,13 +133,16 @@ const isMissingSourceColumns = (error) => {
   );
 };
 
-const fetchRequestsQuery = async ({ facilityId, withReceiptFields, withSourceFields }) => {
+const fetchRequestsQuery = async ({ facilityId, requestId = null, withReceiptFields, withSourceFields }) => {
   let query = supabase
     .from("medicine_requests")
     .select(buildRequestSelect(withReceiptFields, withSourceFields));
 
   if (facilityId) {
     query = query.eq("facility_id", facilityId);
+  }
+  if (requestId) {
+    query = query.eq("id", requestId);
   }
 
   const { data, error } = await query.order("request_date", { ascending: false });
@@ -126,7 +154,7 @@ const fetchRequestsQuery = async ({ facilityId, withReceiptFields, withSourceFie
   return data || [];
 };
 
-const fetchRequestsWithFallback = async ({ facilityId }) => {
+const fetchRequestsWithFallback = async ({ facilityId, requestId = null }) => {
   const attempts = [
     { withReceiptFields: true, withSourceFields: true },
     { withReceiptFields: true, withSourceFields: false },
@@ -136,7 +164,7 @@ const fetchRequestsWithFallback = async ({ facilityId }) => {
 
   for (const attempt of attempts) {
     try {
-      return await fetchRequestsQuery({ facilityId, ...attempt });
+      return await fetchRequestsQuery({ facilityId, requestId, ...attempt });
     } catch (error) {
       const isRetryable =
         (attempt.withReceiptFields && isMissingReceiptColumns(error)) ||
@@ -150,8 +178,26 @@ const fetchRequestsWithFallback = async ({ facilityId }) => {
 };
 
 const fetchRequestById = async (requestId) => {
-  const requests = await fetchRequestsWithFallback({ facilityId: null });
+  if (!requestId) return null;
+  const requests = await fetchRequestsWithFallback({ facilityId: null, requestId });
   return requests.find((request) => request.id === requestId) || null;
+};
+
+const attachThresholdsToInventoryRows = (inventoryRows = [], thresholdRows = []) => {
+  const sourceThresholds =
+    Array.isArray(thresholdRows) && thresholdRows.length > 0
+      ? thresholdRows
+      : getSnapshot(STORAGE_KEYS.THRESHOLDS, []);
+  const thresholdByKey = new Map(
+    (Array.isArray(sourceThresholds) ? sourceThresholds : [])
+      .filter((t) => t?.facility_id && t?.medicine_id)
+      .map((t) => [`${t.facility_id}:${t.medicine_id}`, Number(t.threshold || 0)])
+  );
+  return (Array.isArray(inventoryRows) ? inventoryRows : []).map((row) => {
+    if (!row || (row.threshold !== undefined && row.threshold !== null)) return row;
+    const mappedThreshold = thresholdByKey.get(`${row.facility_id}:${row.medicine_id}`);
+    return mappedThreshold !== undefined ? { ...row, threshold: mappedThreshold } : row;
+  });
 };
 
 export const getRequestsData = async ({ facilityId = null } = {}) => {
@@ -167,7 +213,7 @@ export const getRequestsData = async ({ facilityId = null } = {}) => {
     return {
       facilities: cachedFacilities,
       forecastRows: cachedForecasts,
-      inventoryRows: cachedInventory,
+      inventoryRows: attachThresholdsToInventoryRows(cachedInventory),
       medicines: cachedMedicines,
       requests: cachedRequests,
     };
@@ -181,11 +227,12 @@ export const getRequestsData = async ({ facilityId = null } = {}) => {
       forecastResult,
       medicinesResult,
       fulfillmentsResult,
+      thresholdsResult,
     ] = await Promise.all([
       fetchRequestsWithFallback({ facilityId }),
       supabase
         .from("facilities")
-        .select("id, facility_name, facility_code, facility_type")
+        .select("id, facility_name, facility_code, facility_type, connectivity_mode")
         .eq("status", "ACTIVE")
         .order("facility_name", { ascending: true }),
       supabase
@@ -215,6 +262,11 @@ export const getRequestsData = async ({ facilityId = null } = {}) => {
       supabase
         .from("medicine_request_fulfillments")
         .select("id, request_id, request_item_id, source_inventory_id, quantity, fulfilled_by, fulfilled_at"),
+      supabase
+        .from("facility_medicine_thresholds")
+        .select("facility_id, medicine_id, threshold")
+        .then((res) => res)
+        .catch(() => ({ data: [], error: null })),
     ]);
 
     const firstError =
@@ -281,10 +333,14 @@ export const getRequestsData = async ({ facilityId = null } = {}) => {
       saveSnapshot(STORAGE_KEYS.REQUESTS, requests);
     }
 
+    if (thresholdsResult?.data?.length) {
+      saveSnapshot(STORAGE_KEYS.THRESHOLDS, thresholdsResult.data);
+    }
+
     return {
       facilities: facilitiesResult.data || [],
       forecastRows: forecastResult.data || [],
-      inventoryRows: inventoryResult.data || [],
+      inventoryRows: attachThresholdsToInventoryRows(inventoryResult.data || [], thresholdsResult?.data || []),
       medicines: medicinesResult.data || [],
       requests,
     };
@@ -297,7 +353,7 @@ export const getRequestsData = async ({ facilityId = null } = {}) => {
     return {
       facilities: getSnapshot(STORAGE_KEYS.FACILITIES, []),
       forecastRows: getSnapshot(STORAGE_KEYS.FORECASTING, []),
-      inventoryRows: getSnapshot(STORAGE_KEYS.INVENTORY, []),
+      inventoryRows: attachThresholdsToInventoryRows(getSnapshot(STORAGE_KEYS.INVENTORY, [])),
       medicines: getSnapshot(STORAGE_KEYS.MEDICINES, []),
       requests: fallbackRequests,
     };
@@ -336,16 +392,38 @@ export const reviewMedicineRequest = async ({
       throw new Error("Unsupported request review status.");
     }
 
-    const { data, error } = await supabase.rpc("reject_medicine_request", {
+    const res = await callQueueableRequestRpc("reject_medicine_request_idempotent", {
       p_request_id: requestId,
       p_remarks: remarks || null,
     });
 
-    if (error) {
-      throw error;
+    if (res?.queued) {
+      const nowIso = new Date().toISOString();
+      const cached = getSnapshot(STORAGE_KEYS.REQUESTS, []);
+      const updated = (Array.isArray(cached) ? cached : []).map((row) =>
+        row?.id === requestId
+          ? {
+              ...row,
+              status: "REJECTED",
+              remarks: remarks || row.remarks || null,
+              updated_at: nowIso,
+              queued: true,
+            }
+          : row
+      );
+      saveSnapshot(STORAGE_KEYS.REQUESTS, updated);
+      targetRequest = updated.find((row) => row?.id === requestId) || {
+        id: requestId,
+        status: "REJECTED",
+        remarks: remarks || null,
+        queued: true,
+      };
+    } else {
+      targetRequest = await fetchRequestById(res || requestId);
+      if (!targetRequest) {
+        targetRequest = { id: res || requestId, status: "REJECTED" };
+      }
     }
-
-    targetRequest = await fetchRequestById(data || requestId);
   }
 
   return targetRequest;
@@ -367,21 +445,32 @@ export const getRequestReleaseBatches = async (requestId) => {
 };
 
 export const getBhwRequestsData = async ({ facilityId }) => {
+  const buildOfflineBhwRequestsData = () => ({
+    inventoryRows: attachThresholdsToInventoryRows(
+      getSnapshot(STORAGE_KEYS.INVENTORY, []).filter((row) => row.facility_id === facilityId)
+    ),
+    medicines: getCachedChoMedicines(),
+    requests: getSnapshot(STORAGE_KEYS.REQUESTS, []).filter((request) => request.facility_id === facilityId),
+  });
+
   if (!isCurrentNetworkOnline()) {
-    return {
-      inventoryRows: getSnapshot(STORAGE_KEYS.INVENTORY, []).filter((row) => row.facility_id === facilityId),
-      medicines: getCachedChoMedicines(),
-      requests: getSnapshot(STORAGE_KEYS.REQUESTS, []).filter((request) => request.facility_id === facilityId),
-    };
+    return buildOfflineBhwRequestsData();
   }
 
-  const [requestsResult, medicinesResult, inventoryResult] = await Promise.all([
+  try {
+  const [requestsResult, medicinesResult, inventoryResult, thresholdsResult] = await Promise.all([
     fetchRequestsWithFallback({ facilityId }),
     supabase.rpc("get_cho_inventory_medicines"),
     supabase
       .from("inventory")
-      .select("id, facility_id, medicine_id, quantity, brand_name")
+      .select("id, facility_id, medicine_id, quantity, brand_name, expiration_date, status, intake_type")
       .eq("facility_id", facilityId),
+    supabase
+      .from("facility_medicine_thresholds")
+      .select("facility_id, medicine_id, threshold")
+      .eq("facility_id", facilityId)
+      .then((res) => res)
+      .catch(() => ({ data: [], error: null })),
   ]);
 
   const firstError = medicinesResult.error || inventoryResult.error;
@@ -412,7 +501,7 @@ export const getBhwRequestsData = async ({ facilityId }) => {
   }, new Map());
 
   // Also query inventory brand names across the system to ensure every medicine's brand is resolved
-  let inventoryBrands = [];
+  let inventoryBrands;
   try {
     const { data: invBrands } = await supabase
       .from("inventory")
@@ -465,10 +554,14 @@ export const getBhwRequestsData = async ({ facilityId }) => {
   }));
 
   return {
-    inventoryRows: inventoryResult.data || [],
+    inventoryRows: attachThresholdsToInventoryRows(inventoryResult.data || [], thresholdsResult?.data || []),
     medicines: medicinesResult.data || [],
     requests,
   };
+  } catch (err) {
+    console.warn("getBhwRequestsData online fetch failed, falling back to snapshot:", err);
+    return buildOfflineBhwRequestsData();
+  }
 };
 
 export const getChoInventoryMedicines = async () => {
@@ -528,13 +621,21 @@ export const createManualMedicineRequest = async ({
 };
 
 export const confirmRequestReceived = async ({ requestId }) => {
-  const { data, error } = await supabase.rpc("confirm_request_received", {
+  const res = await callQueueableRequestRpc("confirm_request_received_idempotent", {
     request_id: requestId,
   });
 
-  if (error) {
-    throw error;
+  if (res?.queued) {
+    const nowIso = new Date().toISOString();
+    const cached = getSnapshot(STORAGE_KEYS.REQUESTS, []);
+    const updated = (Array.isArray(cached) ? cached : []).map((row) =>
+      row?.id === requestId
+        ? { ...row, status: "COMPLETED", received_at: nowIso, updated_at: nowIso }
+        : row
+    );
+    saveSnapshot(STORAGE_KEYS.REQUESTS, updated);
+    return [{ id: requestId, status: "COMPLETED", received_at: nowIso, queued: true }];
   }
 
-  return data;
+  return res;
 };

@@ -3,8 +3,10 @@ import test from "node:test";
 
 import {
   clearUserSession,
+  getSnapshot,
   getSnapshotRevision,
   saveSnapshot,
+  saveUserSession,
   STORAGE_KEYS,
 } from "./snapshotStore.js";
 
@@ -178,12 +180,13 @@ test("terminal passcode registry saves, looks up by email/phone, and survives lo
     };
     const testHash = "salt123:hashabc456";
 
-    // 1. Save terminal passcode account
+    // 1. Save terminal passcode account (must strip plaintext session & persist encryptedSession only)
     saveTerminalPasscodeAccount({
       user: testUser,
       profile: testProfile,
       passcodeHash: testHash,
       session: { access_token: "tok1", refresh_token: "ref1" },
+      encryptedSession: { version: 1, ciphertext: "cipher-abc" },
     });
 
     // 2. Lookup by email (case-insensitive)
@@ -192,6 +195,8 @@ test("terminal passcode registry saves, looks up by email/phone, and survives lo
     assert.equal(byEmail.userId, "usr-passcode-001");
     assert.equal(byEmail.passcodeHash, testHash);
     assert.equal(byEmail.profile?.first_name, "Maria");
+    assert.equal(byEmail.session, undefined);
+    assert.equal(byEmail.encryptedSession?.ciphertext, "cipher-abc");
 
     // 3. Lookup by phone in 09 format
     const byPhoneLocal = getTerminalPasscodeAccount("09171234567");
@@ -315,4 +320,67 @@ test("terminal passcode registry indexes Gmail from user metadata and OAuth iden
     globalThis.localStorage = previousStorage;
   }
 });
+
+test("saveSnapshot gracefully degrades on localStorage QuotaExceededError while keeping full inventory in memory cache", () => {
+  const previousStorage = globalThis.localStorage;
+  const values = new Map();
+  let throwOnLarge = true;
+
+  globalThis.localStorage = {
+    getItem: (key) => values.get(key) ?? null,
+    setItem: (key, value) => {
+      if (throwOnLarge && key === STORAGE_KEYS.INVENTORY && value.length > 200) {
+        const err = new Error("QuotaExceededError");
+        err.name = "QuotaExceededError";
+        throw err;
+      }
+      values.set(key, value);
+    },
+    removeItem: (key) => values.delete(key),
+    get length() { return values.size; },
+    key: (index) => [...values.keys()][index] ?? null,
+  };
+
+  try {
+    throwOnLarge = false;
+    saveUserSession({ id: "usr-quota-1" }, { id: "usr-quota-1", role: "PHARMA_II", status: "ACTIVE" });
+    throwOnLarge = true;
+
+    const fullRows = [
+      {
+        id: "inv-1",
+        medicine_id: "med-1",
+        facility_id: "fac-1",
+        quantity_on_hand: 25,
+        facility: { id: "fac-1", name: "Very Long Facility Metadata Object ".repeat(6) },
+        medicine: { id: "med-1", generic_name: "Paracetamol", description: "Extra Metadata ".repeat(6) },
+      },
+    ];
+
+    const saved = saveSnapshot(STORAGE_KEYS.INVENTORY, fullRows);
+    assert.equal(saved, true);
+
+    const persistedRaw = values.get(STORAGE_KEYS.INVENTORY);
+    assert.ok(persistedRaw, "Slimmed inventory fallback should be persisted in localStorage");
+    const persisted = JSON.parse(persistedRaw);
+    assert.equal("facility" in persisted[0], false);
+    assert.equal("medicine" in persisted[0], false);
+
+    const readBack = getSnapshot(STORAGE_KEYS.INVENTORY, []);
+    assert.equal(readBack[0].facility?.id, "fac-1");
+    assert.equal(readBack[0].medicine?.generic_name, "Paracetamol");
+
+    // Verify saveSnapshot returns false when QuotaExceededError rejects even slim writes
+    values.set("fail_next", "1");
+    globalThis.localStorage.setItem = () => {
+      const err = new Error("QuotaExceededError");
+      err.name = "QuotaExceededError";
+      throw err;
+    };
+    assert.equal(saveSnapshot(STORAGE_KEYS.INVENTORY, fullRows), false);
+  } finally {
+    globalThis.localStorage = previousStorage;
+  }
+});
+
 

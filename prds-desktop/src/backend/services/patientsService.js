@@ -2,21 +2,36 @@ import { supabase } from "../client/supabase";
 import { saveSnapshot, getSnapshot, getCachedUserSession, STORAGE_KEYS } from "../database/snapshotStore";
 import { getSqliteDb, isTauriEnvironment } from "../database/sqliteClient";
 import { isCurrentNetworkOnline } from "../sync/networkStatus";
+import { isConnectivityError } from "../client/networkErrorUtils";
 import { createOfflineInsertPayload, enqueueMutation } from "../sync/outboxQueue";
+import { deductWalkInInventoryFefo } from "../../shared/utils/dispensingUtils";
 
 export async function persistPatientToSqlite(patient) {
   if (!isTauriEnvironment() || !patient?.id) return;
   try {
     const db = await getSqliteDb();
+    // Columns must match the SQLite `patients` schema (sqliteClient.js); all extended
+    // fields (middle_name, address, registered_by, ...) live inside data_json.
     await db.execute(
-      "INSERT OR REPLACE INTO patients (id, facility_id, first_name, last_name, philhealth_id, data_json) VALUES (?, ?, ?, ?, ?, ?)",
+      `INSERT OR REPLACE INTO patients (
+        id, facility_id, first_name, last_name, philhealth_id, patient_code,
+        date_of_birth, gender, patient_category, patient_category_other,
+        status, data_json, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       [
         patient.id,
         patient.facility_id || null,
         patient.first_name || "",
         patient.last_name || "",
-        patient.philhealth_id || patient.patient_code || "",
+        patient.philhealth_id || null,
+        patient.patient_code || "",
+        patient.date_of_birth || null,
+        patient.gender || null,
+        patient.patient_category || null,
+        patient.patient_category_other || null,
+        patient.status || "ACTIVE",
         JSON.stringify(patient),
+        patient.updated_at || new Date().toISOString(),
       ]
     );
   } catch (err) {
@@ -27,7 +42,7 @@ export function dispatchPatientsChanged(detail = null) {
   if (typeof window !== "undefined" && typeof window.dispatchEvent === "function") {
     try {
       window.dispatchEvent(new CustomEvent("prds:patients-changed", { detail }));
-    } catch (_err) {
+    } catch {
       // ignore
     }
   }
@@ -81,6 +96,8 @@ const PATIENT_SELECT = `
   date_of_birth,
   contact_number,
   address,
+  patient_category,
+  patient_category_other,
   facility_id,
   created_by,
   created_at,
@@ -163,7 +180,7 @@ export const getHealthCenterFacilities = async () => {
     }
 
     return data || [];
-  } catch (err) {
+  } catch {
     const cached = getSnapshot(STORAGE_KEYS.FACILITIES, []);
     return cached.filter((f) => f.facility_type === "HEALTH_CENTER" && f.status === "ACTIVE");
   }
@@ -176,6 +193,11 @@ export const createPatient = async (payload) => {
 
   const insertPayload = {
     ...payload,
+    patient_category: payload.patient_category || "REGULAR",
+    patient_category_other:
+      payload.patient_category === "OTHER"
+        ? (payload.patient_category_other && String(payload.patient_category_other).trim()) || null
+        : null,
     ...(creatorId ? { created_by: creatorId } : {}),
   };
 
@@ -274,8 +296,21 @@ export const createPatient = async (payload) => {
 export const updatePatient = async (patientId, payload) => {
   const isOnline = isCurrentNetworkOnline();
 
+  const sanitizedPayload = {
+    ...payload,
+    ...(payload.patient_category !== undefined
+      ? {
+          patient_category: payload.patient_category || "REGULAR",
+          patient_category_other:
+            payload.patient_category === "OTHER"
+              ? (payload.patient_category_other && String(payload.patient_category_other).trim()) || null
+              : null,
+        }
+      : {}),
+  };
+
   if (!isOnline) {
-    const updateValues = { ...payload, updated_at: new Date().toISOString() };
+    const updateValues = { ...sanitizedPayload, updated_at: new Date().toISOString() };
     await enqueueMutation({
       mutationType: "UPDATE",
       target: "patients",
@@ -300,7 +335,7 @@ export const updatePatient = async (patientId, payload) => {
   try {
     const { data, error } = await supabase
       .from("patients")
-      .update({ ...payload, updated_at: new Date().toISOString() })
+      .update({ ...sanitizedPayload, updated_at: new Date().toISOString() })
       .eq("id", patientId)
       .select(PATIENT_SELECT)
       .single();
@@ -321,11 +356,10 @@ export const updatePatient = async (patientId, payload) => {
   } catch (err) {
     const isNetworkErr =
       !isCurrentNetworkOnline() ||
-      err.message?.includes("Failed to fetch") ||
-      err.message?.includes("NetworkError");
+      isConnectivityError(err);
 
     if (isNetworkErr) {
-      const updateValues = { ...payload, updated_at: new Date().toISOString() };
+      const updateValues = { ...sanitizedPayload, updated_at: new Date().toISOString() };
       await enqueueMutation({
         mutationType: "UPDATE",
         target: "patients",
@@ -522,8 +556,15 @@ export const restorePatient = async (patientId) => {
 };
 
 export const getPatientReferenceCounts = async (patientId) => {
+  const countLocalDispensingForPatient = () => {
+    const cached = getSnapshot(STORAGE_KEYS.DISPENSING, []);
+    return (Array.isArray(cached) ? cached : []).filter(
+      (d) => String(d?.patient_id || d?.patient?.id) === String(patientId)
+    ).length;
+  };
+
   if (!isCurrentNetworkOnline()) {
-    return { dispensing: 0 };
+    return { dispensing: countLocalDispensingForPatient() };
   }
 
   try {
@@ -533,14 +574,14 @@ export const getPatientReferenceCounts = async (patientId) => {
       .eq("patient_id", patientId);
 
     if (dispensingResult.error) {
-      return { dispensing: 0 };
+      return { dispensing: countLocalDispensingForPatient() };
     }
 
     return {
-      dispensing: dispensingResult.count || 0,
+      dispensing: Math.max(dispensingResult.count || 0, countLocalDispensingForPatient()),
     };
   } catch {
-    return { dispensing: 0 };
+    return { dispensing: countLocalDispensingForPatient() };
   }
 };
 
@@ -654,6 +695,46 @@ export const getActiveFacilities = async () => {
   }
 };
 
+async function applyLocalManualDispensingDeduction({
+  facilityId,
+  medicineId,
+  releasedQuantity,
+}) {
+  const qty = Number(releasedQuantity || 0);
+  if (!facilityId || !medicineId || qty <= 0) return;
+
+  try {
+    const cachedInventory = getSnapshot(STORAGE_KEYS.INVENTORY, []);
+    if (!cachedInventory.length) return;
+
+    const prevQtyById = new Map(
+      cachedInventory.map((row) => [String(row.id), Number(row.quantity || 0)])
+    );
+    const updatedInventory = deductWalkInInventoryFefo({
+      facilityId,
+      inventoryRows: cachedInventory,
+      items: [{ medicine_id: medicineId, quantity: qty }],
+    });
+    saveSnapshot(STORAGE_KEYS.INVENTORY, updatedInventory);
+
+    if (isTauriEnvironment()) {
+      const db = await getSqliteDb();
+      const nowIso = new Date().toISOString();
+      const changedLots = updatedInventory.filter(
+        (row) => prevQtyById.get(String(row.id)) !== Number(row.quantity || 0)
+      );
+      for (const lot of changedLots) {
+        await db.execute(
+          `UPDATE inventory SET quantity = ?, data_json = ?, updated_at = ? WHERE id = ?`,
+          [lot.quantity, JSON.stringify(lot), nowIso, lot.id]
+        );
+      }
+    }
+  } catch (err) {
+    console.warn("Failed to deduct local inventory after manual dispensing:", err);
+  }
+}
+
 export const addPatientManualDispensingRecord = async ({
   date,
   dispensedBy,
@@ -665,7 +746,9 @@ export const addPatientManualDispensingRecord = async ({
   recordType = "HISTORY_ONLY",
   releasedQuantity,
 }) => {
+  const operationId = globalThis.crypto.randomUUID();
   const args = {
+    p_operation_id: operationId,
     p_dispense_date: date,
     p_dispensing_facility_id: facilityId,
     p_manual_dispensed_by: dispensedBy,
@@ -677,37 +760,83 @@ export const addPatientManualDispensingRecord = async ({
     p_record_type: recordType,
   };
 
+  const applyDeductionIfLiveRecord = async () => {
+    if (recordType === "BARANGAY_DISPENSING_LOG") {
+      await applyLocalManualDispensingDeduction({
+        facilityId,
+        medicineId,
+        releasedQuantity,
+      });
+    }
+  };
+
+  const appendLocalManualDispensingRecord = (recordId = operationId) => {
+    const existing = getSnapshot(STORAGE_KEYS.DISPENSING, []);
+    const medicines = getSnapshot(STORAGE_KEYS.MEDICINES, []);
+    const medicineObj =
+      (Array.isArray(medicines) ? medicines : []).find((m) => String(m?.id) === String(medicineId)) || null;
+    const localRecord = {
+      id: recordId,
+      dispensing_transaction_id: operationId,
+      patient_id: patientId,
+      facility_id: facilityId,
+      medicine_id: medicineId,
+      medicine: medicineObj,
+      quantity: Number(releasedQuantity),
+      needed_quantity: Number(neededQuantity),
+      prescribed_by: prescribedBy,
+      manual_dispensed_by: dispensedBy,
+      dispense_date: date,
+      record_type: recordType,
+      is_manual_record: true,
+      created_at: new Date().toISOString(),
+    };
+    const next = [
+      localRecord,
+      ...(Array.isArray(existing) ? existing : []).filter((r) => String(r?.id) !== String(recordId)),
+    ];
+    saveSnapshot(STORAGE_KEYS.DISPENSING, next);
+  };
+
   const isOnline = isCurrentNetworkOnline();
   if (!isOnline) {
     await enqueueMutation({
       mutationType: "RPC",
-      target: "add_patient_manual_dispensing_record",
+      target: "add_patient_manual_dispensing_record_idempotent",
       payload: args,
     });
-    return { success: true, offline: true };
+    await applyDeductionIfLiveRecord();
+    appendLocalManualDispensingRecord(`disp-manual-${operationId}`);
+    return { success: true, offline: true, operation_id: operationId };
   }
 
   try {
-    const { data, error } = await supabase.rpc("add_patient_manual_dispensing_record", args);
+    const { data, error } = await supabase.rpc(
+      "add_patient_manual_dispensing_record_idempotent",
+      args
+    );
 
     if (error) {
       throw new Error(error.message);
     }
 
+    await applyDeductionIfLiveRecord();
+    appendLocalManualDispensingRecord(data?.id || operationId);
     return data;
   } catch (err) {
     const isNetworkErr =
       !isCurrentNetworkOnline() ||
-      err.message?.includes("Failed to fetch") ||
-      err.message?.includes("NetworkError");
+      isConnectivityError(err);
 
     if (isNetworkErr) {
       await enqueueMutation({
         mutationType: "RPC",
-        target: "add_patient_manual_dispensing_record",
+        target: "add_patient_manual_dispensing_record_idempotent",
         payload: args,
       });
-      return { success: true, offline: true };
+      await applyDeductionIfLiveRecord();
+      appendLocalManualDispensingRecord(`disp-manual-${operationId}`);
+      return { success: true, offline: true, operation_id: operationId };
     }
     throw err;
   }

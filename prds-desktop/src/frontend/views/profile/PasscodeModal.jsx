@@ -12,7 +12,6 @@ const RESEND_COOLDOWN_SECONDS = 60;
 
 export default function PasscodeModal({
   authEmail = "",
-  hasPasscode = false,
   isOpen = false,
   mode = "setup", // 'setup' | 'change' | 'remove'
   onClose,
@@ -34,7 +33,8 @@ export default function PasscodeModal({
 
   // Initialize or reset state when modal opens
   useEffect(() => {
-    if (isOpen) {
+    if (!isOpen) return undefined;
+    const timer = setTimeout(() => {
       if (mode === "change") {
         setStep("request_change_permission");
       } else if (mode === "remove") {
@@ -50,7 +50,8 @@ export default function PasscodeModal({
       setIsSendingCode(false);
       setIsSubmitting(false);
       setSecondsRemaining(0);
-    }
+    }, 0);
+    return () => clearTimeout(timer);
   }, [isOpen, mode, authEmail]);
 
   // Resend cooldown timer

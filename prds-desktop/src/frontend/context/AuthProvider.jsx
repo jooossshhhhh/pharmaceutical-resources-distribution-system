@@ -1,30 +1,43 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { supabaseAuth } from "@backend/client/supabase";
 import {
   getSupabaseProfile,
   getProfileById,
 } from "@backend/services/auth/profileService";
+import {
+  clearRestoredSession,
+  restoreSupabaseSessionIfAvailable,
+  seedRestoredSession,
+} from "@backend/services/auth/authSessionRestore";
+import { syncTerminalPasscodeFromAuth } from "@backend/services/auth/passcodeSessionSync";
 import { logoutUser } from "@backend/services/auth/authService";
 import { AuthContext } from "./AuthContext";
 import {
   getCachedUserSession,
   saveUserSession,
   clearUserSession,
-  saveTerminalPasscodeAccount,
+  removeTerminalPasscodeAccount,
   recordLoginTimestamp,
 } from "@backend/database/snapshotStore";
-import { isCurrentNetworkOnline } from "@backend/sync/networkStatus";
-import { refreshPendingCount } from "@backend/sync/outboxQueue";
+import {
+  isCurrentNetworkOnline,
+  subscribeNetworkStatus,
+} from "@backend/sync/networkStatus";
+import {
+  getPendingMutations,
+  refreshPendingCount,
+} from "@backend/sync/outboxQueue";
 
 export const AuthProvider = ({ children }) => {
-  // Read instant persistent snapshot for 0ms offline boot
-  const cached = getCachedUserSession();
-  const [supabaseUser, setSupabaseUser] = useState(cached.user);
-  const [profile, setProfile] = useState(cached.profile);
+  // Read instant persistent snapshot once on mount for 0ms offline boot
+  const [initialCached] = useState(() => getCachedUserSession());
+  const [supabaseUser, setSupabaseUser] = useState(initialCached.user);
+  const [profile, setProfile] = useState(initialCached.profile);
   const [profileError] = useState(null);
   // Never show loading screen on boot if we already have a cached user session
   const [loading] = useState(false);
+  const isExplicitSignOutRef = useRef(false);
 
   useEffect(() => {
     let isMounted = true;
@@ -59,6 +72,16 @@ export const AuthProvider = ({ children }) => {
 
           const userProfile = await Promise.race([profilePromise, timeoutPromise]);
           if (isMounted && userProfile) {
+            if (String(userProfile.status || "").toUpperCase() === "DEACTIVATED") {
+              removeTerminalPasscodeAccount(currentSupabaseUser.id);
+              await clearUserSession();
+              await supabaseAuth.auth.signOut({ scope: "local" }).catch(() => {});
+              if (isMounted) {
+                setSupabaseUser(null);
+                setProfile(null);
+              }
+              return;
+            }
             if (currentSupabaseUser?.user_metadata?.has_passcode !== undefined) {
               userProfile.has_passcode = Boolean(currentSupabaseUser.user_metadata.has_passcode);
             }
@@ -69,14 +92,10 @@ export const AuthProvider = ({ children }) => {
             saveUserSession(currentSupabaseUser, userProfile);
             refreshPendingCount().catch(() => {});
 
-            if (currentSupabaseUser?.user_metadata?.passcode_hash) {
-              saveTerminalPasscodeAccount({
-                user: currentSupabaseUser,
-                profile: userProfile,
-                passcodeHash: currentSupabaseUser.user_metadata.passcode_hash,
-                session,
-              });
-            }
+            syncTerminalPasscodeFromAuth(
+              { user: currentSupabaseUser, session },
+              userProfile
+            ).catch(() => {});
           }
         }
       } catch (error) {
@@ -95,7 +114,19 @@ export const AuthProvider = ({ children }) => {
 
         const { data } = await Promise.race([sessionPromise, timeoutPromise]);
         if (isMounted && data?.session) {
+          seedRestoredSession(data.session);
+          syncTerminalPasscodeFromAuth({
+            user: data.session.user,
+            session: data.session,
+          }).catch(() => {});
           loadSupabaseProfile(data.session);
+        } else if (isMounted && isCurrentNetworkOnline() && getCachedUserSession().user) {
+          // If startup getSession() timed out or opened from an offline passcode boot,
+          // restore the session quietly in the background without blocking first render.
+          const restored = await restoreSupabaseSessionIfAvailable().catch(() => null);
+          if (isMounted && restored?.user) {
+            loadSupabaseProfile(restored);
+          }
         }
       } catch (err) {
         console.warn("Session check offline fallback:", err);
@@ -104,11 +135,26 @@ export const AuthProvider = ({ children }) => {
 
     checkSession();
 
+    const unsubNetwork = subscribeNetworkStatus((online) => {
+      if (!online || !isMounted) return;
+      const currentCached = getCachedUserSession();
+      if (currentCached.user) {
+        restoreSupabaseSessionIfAvailable()
+          .then((restored) => {
+            if (isMounted && restored?.user) {
+              loadSupabaseProfile(restored);
+            }
+          })
+          .catch(() => {});
+      }
+    });
+
     const {
       data: { subscription },
-    } = supabaseAuth.auth.onAuthStateChange((event, session) => {
+    } = supabaseAuth.auth.onAuthStateChange(async (event, session) => {
       if (event === "SIGNED_OUT") {
-        // If offline and an active cached session exists, retain it (network drop should not log user out)
+        // If offline or involuntary token-refresh failure while offline/queued work exists,
+        // retain cached snapshots & user session rather than erasing local work.
         if (!isCurrentNetworkOnline()) {
           const currentCached = getCachedUserSession();
           if (currentCached.user || currentCached.profile) {
@@ -116,6 +162,14 @@ export const AuthProvider = ({ children }) => {
             return;
           }
         }
+        if (!isExplicitSignOutRef.current) {
+          const pending = await getPendingMutations().catch(() => []);
+          if (Array.isArray(pending) && pending.length > 0) {
+            console.warn("Retaining local session on background SIGNED_OUT because outbox has pending work.");
+            return;
+          }
+        }
+        clearRestoredSession();
         clearUserSession().catch((error) => {
           console.warn("Failed to clear signed-out user data:", error);
         });
@@ -127,6 +181,7 @@ export const AuthProvider = ({ children }) => {
       }
 
       if (session) {
+        seedRestoredSession(session);
         if (event === "SIGNED_IN") {
           const now = new Date().toISOString();
           recordLoginTimestamp(now, session.user?.id);
@@ -134,17 +189,19 @@ export const AuthProvider = ({ children }) => {
             session.user.last_sign_in_at = now;
           }
         }
+        syncTerminalPasscodeFromAuth({ user: session.user, session }).catch(() => {});
         loadSupabaseProfile(session);
       }
     });
 
     return () => {
       isMounted = false;
+      unsubNetwork();
       subscription.unsubscribe();
     };
   }, []);
 
-  const refreshProfile = async (overrides = null) => {
+  const refreshProfile = useCallback(async (overrides = null) => {
     if (!supabaseUser?.id) {
       if (overrides) {
         setProfile((prev) => {
@@ -186,9 +243,9 @@ export const AuthProvider = ({ children }) => {
     }
 
     return profile;
-  };
+  }, [supabaseUser, profile]);
 
-  const loginWithOfflineSession = ({ user, profile: newProfile }) => {
+  const loginWithOfflineSession = useCallback(({ user, profile: newProfile }) => {
     if (user) {
       setSupabaseUser(user);
     }
@@ -197,32 +254,51 @@ export const AuthProvider = ({ children }) => {
     }
     saveUserSession(user || supabaseUser, newProfile || profile);
     refreshPendingCount().catch(() => {});
-  };
+  }, [supabaseUser, profile]);
 
-  const signOut = async () => {
-    setSupabaseUser(null);
-    setProfile(null);
+  const signOut = useCallback(async () => {
+    isExplicitSignOutRef.current = true;
     try {
+      // Clear persisted local session before React auth state flips so ProtectedRoutes
+      // never keeps the workspace mounted with profile === null.
       await logoutUser();
     } catch (err) {
       await clearUserSession();
+      setSupabaseUser(null);
+      setProfile(null);
       refreshPendingCount().catch(() => {});
+      isExplicitSignOutRef.current = false;
       throw err;
     }
+    setSupabaseUser(null);
+    setProfile(null);
     refreshPendingCount().catch(() => {});
-  };
+    isExplicitSignOutRef.current = false;
+  }, []);
 
-  const value = {
-    supabaseUser,
-    profile,
-    profileError,
-    loading,
-    isAuthenticated: Boolean(supabaseUser || profile),
-    isProfileApproved: (profile?.status ?? cached.profile?.status) === "ACTIVE",
-    loginWithOfflineSession,
-    refreshProfile,
-    signOut,
-  };
+  const value = useMemo(
+    () => ({
+      supabaseUser,
+      profile,
+      profileError,
+      loading,
+      isAuthenticated: Boolean(supabaseUser || profile),
+      isProfileApproved: (profile?.status ?? initialCached.profile?.status) === "ACTIVE",
+      loginWithOfflineSession,
+      refreshProfile,
+      signOut,
+    }),
+    [
+      supabaseUser,
+      profile,
+      profileError,
+      loading,
+      initialCached.profile?.status,
+      loginWithOfflineSession,
+      refreshProfile,
+      signOut,
+    ]
+  );
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;
 };

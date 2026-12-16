@@ -9,7 +9,6 @@ import {
   MapPin,
   Pill,
   User,
-  X,
   AlertTriangle,
   Building2,
   Phone,
@@ -33,6 +32,7 @@ import {
   formatPatientDateOfBirth,
   formatPatientName,
 } from "@shared/utils/patientUtils";
+import { PatientCategoryBadge } from "../patients/patientComponents";
 
 export default function DispensingTransactionModal({
   isOpen,
@@ -40,14 +40,10 @@ export default function DispensingTransactionModal({
   transaction,
   onVoidSuccess,
 }) {
-  if (!isOpen || !transaction) {
-    return null;
-  }
-
   const { profile } = useAuth();
   const isPharmaII = profile?.role === "PHARMA_II";
 
-  const isVoided = Boolean(transaction.voidedAt);
+  const isVoided = Boolean(transaction?.voidedAt);
   const canVoid = !isVoided && isPharmaII;
 
   const [isVoidConfirmOpen, setIsVoidConfirmOpen] = useState(false);
@@ -55,14 +51,18 @@ export default function DispensingTransactionModal({
   const [isVoiding, setIsVoiding] = useState(false);
   const [voidError, setVoidError] = useState("");
 
-  const patient = transaction.patient;
+  const patient = transaction?.patient;
   const patientName = patient ? formatPatientName(patient) : "Unassigned Patient";
   const patientCode = patient?.patient_code ? formatPatientCode(patient.patient_code) : "—";
-  const rows = transaction.rows || [];
+  const rows = useMemo(() => transaction?.rows || [], [transaction?.rows]);
 
   const totalUnits = useMemo(() => {
     return rows.reduce((sum, r) => sum + Number(r.quantity || 0), 0);
   }, [rows]);
+
+  if (!isOpen || !transaction) {
+    return null;
+  }
 
   const handleConfirmVoid = async () => {
     if (!voidReason.trim()) {
@@ -132,14 +132,6 @@ export default function DispensingTransactionModal({
               </p>
             </div>
           </div>
-          <button
-            type="button"
-            onClick={onClose}
-            className="flex h-8 w-8 items-center justify-center rounded-lg text-[#5B7077] hover:bg-[#E5EFF1] hover:text-[#1B2B30] transition cursor-pointer"
-            aria-label="Close modal"
-          >
-            <X className="h-5 w-5" />
-          </button>
         </div>
 
         {/* Modal Body */}
@@ -198,6 +190,10 @@ export default function DispensingTransactionModal({
                   <span className="font-mono text-xs font-bold text-[#34769B] bg-[#E3EEF5] border border-[#34769B]/20 px-2 py-0.5 rounded-md">
                     {patientCode}
                   </span>
+                  <PatientCategoryBadge
+                    category={patient?.patient_category}
+                    otherText={patient?.patient_category_other}
+                  />
                   {patient?.gender && (
                     <span className="text-[11px] font-bold text-[#1F4E5A] bg-white border border-[#CFDDE0] px-2 py-0.5 rounded-md">
                       {patient.gender}

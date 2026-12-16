@@ -7,6 +7,7 @@ import {
   Eye,
   EyeOff,
   FileText,
+  Info,
   Lock,
   Mail,
   ShieldAlert,
@@ -42,7 +43,6 @@ import {
 import citySeal from "@frontend/assets/city-of-naga-seal.png";
 import nagaGarbo from "@frontend/assets/naga-atong-garbo.png";
 import prdsEmblem from "@frontend/assets/prds-emblem.svg";
-import prdsLogo from "@frontend/assets/prds-logo-main.svg";
 
 const roleOptions = [
   { value: "PHARMA_I", label: "Pharmacist I" },
@@ -112,7 +112,7 @@ export default function RegisterPage() {
     const loadFacilities = async () => {
       const { data, error } = await supabase
         .from("facilities")
-        .select("id, facility_name, facility_code, status")
+        .select("id, facility_name, facility_code, status, connectivity_mode")
         .eq("status", "ACTIVE")
         .order("facility_name", { ascending: true });
 
@@ -682,7 +682,7 @@ export default function RegisterPage() {
                                   : "text-[#1B2B30] hover:bg-[#F4F8F8] hover:text-[#1F4E5A]"
                               }`}
                             >
-                              <span className="truncate">{facility.facility_name}</span>
+                              <span className="truncate pr-2">{facility.facility_name}</span>
                               {isSelected && <Check className="h-3.5 w-3.5 shrink-0 text-[#2D7A5D]" />}
                             </button>
                           );
@@ -690,6 +690,7 @@ export default function RegisterPage() {
                       )}
                     </div>
                   )}
+
                   <input type="hidden" name="facility_id" value={facilityIdValue} />
                   <input type="hidden" id="register-role" value={roleValue} readOnly />
                 </div>

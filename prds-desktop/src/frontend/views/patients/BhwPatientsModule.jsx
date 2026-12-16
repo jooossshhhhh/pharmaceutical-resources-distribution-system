@@ -61,7 +61,7 @@ export default function BhwPatientsModule() {
     try {
       const { data, error: facilityError } = await supabase
         .from("facilities")
-        .select("id, facility_name, facility_code, facility_type, address, status")
+        .select("id, facility_name, facility_code, facility_type, address, status, connectivity_mode")
         .eq("id", profileFacilityId)
         .single();
 
@@ -80,15 +80,20 @@ export default function BhwPatientsModule() {
     }
   }, [profileFacilityId]);
 
-useEffect(() => {
+  useEffect(() => {
     const handlePatientChange = () => {
       loadPatients();
     };
+    const handleFacilityChange = () => {
+      loadOwnFacility();
+    };
     window.addEventListener("prds:patients-changed", handlePatientChange);
+    window.addEventListener("prds:facilities-changed", handleFacilityChange);
     return () => {
       window.removeEventListener("prds:patients-changed", handlePatientChange);
+      window.removeEventListener("prds:facilities-changed", handleFacilityChange);
     };
-  }, [loadPatients]);
+  }, [loadOwnFacility, loadPatients]);
 
   useEffect(() => {
     const timerId = window.setTimeout(() => {

@@ -1,17 +1,18 @@
 import { supabase } from "../client/supabase.js";
 import { dataClient } from "../client/dataClient.js";
+import { isConnectivityError } from "../client/networkErrorUtils.js";
 import { isCurrentNetworkOnline } from "../sync/networkStatus.js";
+import { enqueueMutation } from "../sync/outboxQueue.js";
+import { fetchAllRows } from "../sync/syncUtils.js";
 import { getSnapshot, saveSnapshot, STORAGE_KEYS } from "../database/snapshotStore.js";
 import { getSqliteDb, isTauriEnvironment } from "../database/sqliteClient.js";
 import { restoreSupabaseSessionIfAvailable } from "./auth/authSessionRestore.js";
-import { reconcileConfirmedReturnsIntoInventory } from "./stockReturnsService.js";
 import { isChoFacility } from "../../shared/utils/facilityUtils.js";
 import { isDisposedLot } from "../../shared/utils/inventoryUtils.js";
 import {
+  allocateWalkInInventoryFefo,
   buildWalkInRpcPayload,
-  deductWalkInInventoryFefo,
   FOLLOW_UP_ACTIONS,
-  getBlockedPatientIdsFromClaimRows,
   getMonthRangeIso,
   getPatientDispensingStatus,
   getPatientMonthlyClaimsBreakdown,
@@ -47,6 +48,8 @@ const DISPENSING_SELECT = `
     suffix,
     gender,
     date_of_birth,
+    patient_category,
+    patient_category_other,
     contact_number,
     address,
     facility:facilities!patients_facility_id_fkey(id, facility_name, facility_code)
@@ -73,7 +76,9 @@ const normalizeMedicineRecord = (m) => {
   } else if (typeof m.categories_json === "string") {
     try {
       cats = JSON.parse(m.categories_json);
-    } catch {}
+    } catch {
+      // Invalid categories_json — treat as uncategorized.
+    }
   }
   return { ...m, categories: cats };
 };
@@ -138,11 +143,15 @@ const mergeInventoryLot = (existing = {}, row = {}) => {
   if (row.data_json && typeof row.data_json === "string") {
     try {
       parsedData = JSON.parse(row.data_json);
-    } catch {}
+    } catch {
+      // Malformed row data_json — ignore cached metadata.
+    }
   } else if (existing.data_json && typeof existing.data_json === "string") {
     try {
       parsedData = JSON.parse(existing.data_json);
-    } catch {}
+    } catch {
+      // Malformed existing data_json — ignore cached metadata.
+    }
   }
 
   return {
@@ -173,7 +182,9 @@ const hydrateAndSortFacilityLots = ({
     if (item.data_json && typeof item.data_json === "string") {
       try {
         parsedData = JSON.parse(item.data_json);
-      } catch {}
+      } catch {
+        // Malformed item data_json — fall back to top-level lot columns.
+      }
     }
 
     const baseMed =
@@ -561,31 +572,9 @@ export const getWalkInInventory = async (facilityId) => {
     matchesFacility,
   });
 
-  // 5. Reconcile confirmed stock returns into inventory (only applicable for CHO inventory)
-  let reconciledLots = hydratedLots;
-  if (isTargetCho) {
-    try {
-      reconciledLots = await withTimeout(
-        reconcileConfirmedReturnsIntoInventory(hydratedLots, {
-          facilities: cachedFacilities,
-          medicines: cachedMedicines,
-        }),
-        3000
-      );
-    } catch (recErr) {
-      console.warn("Could not reconcile stock returns for dispensing:", recErr);
-    }
-  }
-
-  // 6. Return sorted FEFO candidates strictly scoped to target facility with valid medicines
-  const resultLots = hydrateAndSortFacilityLots({
-    rawLots: reconciledLots || hydratedLots,
-    cachedMedicines,
-    cachedFacilities,
-    isTargetCho,
-    choFacility,
-    matchesFacility,
-  });
+  // 5. Return sorted FEFO candidates strictly scoped to target facility with valid medicines
+  // Note: confirmed returns are restored at the database layer; avoid synthesizing inv_ret_* client lots.
+  const resultLots = hydratedLots;
 
   // Update snapshot cache if we enriched or discovered valid lots
   if (resultLots.length > 0) {
@@ -601,6 +590,14 @@ export const getWalkInInventory = async (facilityId) => {
   return resultLots;
 };
 
+const getLocalTodayDateKey = () => {
+  const now = new Date();
+  const year = now.getFullYear();
+  const month = String(now.getMonth() + 1).padStart(2, "0");
+  const day = String(now.getDate()).padStart(2, "0");
+  return `${year}-${month}-${day}`;
+};
+
 export const getFacilityMedicineStockOverview = async ({ facilityId, medicineIds = [] } = {}) => {
   if (!facilityId || medicineIds.length === 0) {
     return [];
@@ -609,6 +606,7 @@ export const getFacilityMedicineStockOverview = async ({ facilityId, medicineIds
   const choUuid = "0b7e2eaa-1072-4fb1-8e14-d6fb46097aad";
   const resolvedFacilityId =
     facilityId === "CHO" || facilityId === "CHO-NAGA" ? choUuid : facilityId;
+  const todayStr = getLocalTodayDateKey();
 
   const isOnline = isCurrentNetworkOnline();
   if (isOnline) {
@@ -619,8 +617,10 @@ export const getFacilityMedicineStockOverview = async ({ facilityId, medicineIds
         .select("id, medicine_id, quantity, batch_number, expiration_date")
         .eq("facility_id", resolvedFacilityId)
         .in("medicine_id", medicineIds)
+        .eq("status", "ACTIVE")
+        .neq("intake_type", "RETURN")
         .gt("quantity", 0)
-        .gt("expiration_date", new Date().toISOString().slice(0, 10))
+        .gt("expiration_date", todayStr)
         .order("expiration_date", { ascending: true });
 
       if (!error && data) {
@@ -635,10 +635,9 @@ export const getFacilityMedicineStockOverview = async ({ facilityId, medicineIds
   if (isTauriEnvironment()) {
     try {
       const db = await getSqliteDb();
-      const todayStr = new Date().toISOString().slice(0, 10);
       const placeholders = medicineIds.map(() => "?").join(",");
       const rows = await db.select(
-        `SELECT id, medicine_id, quantity, batch_number, expiration_date FROM inventory WHERE (facility_id = ? OR facility_id = ?) AND medicine_id IN (${placeholders}) AND quantity > 0 AND (expiration_date IS NULL OR expiration_date > ?) ORDER BY expiration_date ASC`,
+        `SELECT id, medicine_id, quantity, batch_number, expiration_date FROM inventory WHERE (facility_id = ? OR facility_id = ?) AND medicine_id IN (${placeholders}) AND COALESCE(status, 'ACTIVE') = 'ACTIVE' AND COALESCE(intake_type, 'PROCUREMENT') <> 'RETURN' AND quantity > 0 AND (expiration_date IS NULL OR expiration_date > ?) ORDER BY expiration_date ASC`,
         [resolvedFacilityId, facilityId, ...medicineIds, todayStr]
       );
       if (Array.isArray(rows) && rows.length > 0) {
@@ -649,7 +648,6 @@ export const getFacilityMedicineStockOverview = async ({ facilityId, medicineIds
     }
   }
 
-  const todayStr = new Date().toISOString().slice(0, 10);
   const cachedInventory = getSnapshot(STORAGE_KEYS.INVENTORY, []);
   return cachedInventory
     .filter(
@@ -658,6 +656,8 @@ export const getFacilityMedicineStockOverview = async ({ facilityId, medicineIds
           String(inv.facility_id) === String(resolvedFacilityId) ||
           String(inv.facility_id) === String(facilityId)) &&
         medicineIds.includes(inv.medicine_id) &&
+        String(inv.status || "ACTIVE").toUpperCase() === "ACTIVE" &&
+        String(inv.intake_type || "PROCUREMENT").toUpperCase() !== "RETURN" &&
         Number(inv.quantity) > 0 &&
         (!inv.expiration_date || inv.expiration_date > todayStr)
     )
@@ -679,6 +679,8 @@ export const searchDispensingPatients = async ({ facilityId = null, keyword = ""
         date_of_birth,
         contact_number,
         address,
+        patient_category,
+        patient_category_other,
         created_at,
         facility_id,
         facility:facilities!patients_facility_id_fkey(id, facility_name, facility_code)
@@ -753,6 +755,9 @@ export const getPatientClaimStatus = async (patientId) => {
     (d) =>
       String(d.patient_id || d.patient?.id) === String(patientId) &&
       !d.voided_at &&
+      d.record_type !== "HISTORY_ONLY" &&
+      d.record_type !== "BARANGAY_DISPENSING_LOG" &&
+      !d.is_manual_record &&
       (d.dispense_date || "") >= start
   );
   return claimed;
@@ -760,7 +765,7 @@ export const getPatientClaimStatus = async (patientId) => {
 
 export const getPatientsMonthlyClaimOverview = async (
   patientIds,
-  { currentFacilityId = null, isBhw = false, today = new Date().toISOString().slice(0, 10) } = {}
+  { currentFacilityId = null, isBhw = false, today = getLocalTodayDateKey() } = {}
 ) => {
   if (!patientIds || patientIds.length === 0) {
     return new Map();
@@ -804,14 +809,33 @@ export const getPatientsMonthlyClaimOverview = async (
     }
   }
 
+  // Always merge local unsynced/queued dispensing records (e.g. `id: "disp-..."`) with any
+  // online rows so a partially-claimed patient with a pending offline Visit 2 is never allowed
+  // to bypass the monthly claim cap before the outbox drains.
+  const cachedDispensing = getSnapshot(STORAGE_KEYS.DISPENSING, []);
+  const localMatchingRows = (Array.isArray(cachedDispensing) ? cachedDispensing : []).filter(
+    (d) =>
+      patientIds.includes(d.patient_id || d.patient?.id) &&
+      !d.voided_at &&
+      (d.dispense_date || "") >= start
+  );
   if (claimRows.length === 0) {
-    const cachedDispensing = getSnapshot(STORAGE_KEYS.DISPENSING, []);
-    claimRows = cachedDispensing.filter(
-      (d) =>
-        patientIds.includes(d.patient_id || d.patient?.id) &&
-        !d.voided_at &&
-        (d.dispense_date || "") >= start
+    claimRows = localMatchingRows;
+  } else if (localMatchingRows.length > 0) {
+    const remoteRowIds = new Set(claimRows.map((r) => String(r?.id || "")));
+    const remoteTxIds = new Set(
+      claimRows.map((r) => String(r?.dispensing_transaction_id || "")).filter(Boolean)
     );
+    for (const localRow of localMatchingRows) {
+      const localId = String(localRow?.id || "");
+      const localTxId = String(localRow?.dispensing_transaction_id || "");
+      if (
+        !remoteRowIds.has(localId) &&
+        (!localTxId || !remoteTxIds.has(localTxId))
+      ) {
+        claimRows.push(localRow);
+      }
+    }
   }
 
   const overviewMap = new Map();
@@ -896,6 +920,8 @@ export const updateDispensingFollowUp = async ({
     referred_facility_id: followUpAction === FOLLOW_UP_ACTIONS.refer ? referredFacilityId : null,
   };
 
+  let shouldQueueOffline = !isOnline;
+
   if (isOnline) {
     let query = supabase.from("medicine_dispensing").update(updatePayload);
     if (dispensingIds.length > 0) {
@@ -912,7 +938,11 @@ export const updateDispensingFollowUp = async ({
 
     const { error } = await query;
     if (error) {
-      throw error;
+      if (isConnectivityError(error)) {
+        shouldQueueOffline = true;
+      } else {
+        throw error;
+      }
     }
   }
 
@@ -923,6 +953,7 @@ export const updateDispensingFollowUp = async ({
     const facilityMap = new Map(cachedFacilities.map((f) => [String(f.id), f]));
 
     const targetFacility = referredFacilityId ? facilityMap.get(String(referredFacilityId)) : null;
+    const matchedRecordIds = [];
 
     const updatedDispensing = cachedDispensing.map((record) => {
       const matchesId = dispensingIds.length > 0 && dispensingIds.includes(record.id);
@@ -932,6 +963,9 @@ export const updateDispensingFollowUp = async ({
         String(record.patient_id || record.patient?.id) === String(patientId);
 
       if (matchesId || matchesPatient) {
+        if (record.id && !String(record.id).startsWith("disp-")) {
+          matchedRecordIds.push(record.id);
+        }
         return {
           ...record,
           follow_up_action: updatePayload.follow_up_action,
@@ -946,6 +980,19 @@ export const updateDispensingFollowUp = async ({
     });
 
     saveSnapshot(STORAGE_KEYS.DISPENSING, updatedDispensing);
+
+    if (shouldQueueOffline) {
+      const idsToQueue = dispensingIds.length > 0 ? dispensingIds : matchedRecordIds;
+      for (const id of idsToQueue) {
+        if (id && !String(id).startsWith("disp-")) {
+          await enqueueMutation({
+            mutationType: "UPDATE",
+            target: "medicine_dispensing",
+            payload: { id, ...updatePayload },
+          });
+        }
+      }
+    }
   } catch (snapErr) {
     console.warn("Failed to update snapshot store for follow-up update:", snapErr);
   }
@@ -953,7 +1000,7 @@ export const updateDispensingFollowUp = async ({
   return { success: true };
 };
 
-export const getDispensingHistory = async ({ facilityId, patientId } = {}) => {
+export const getDispensingHistory = async ({ facilityId, patientId, limit = null } = {}) => {
   const cachedInventory = getSnapshot(STORAGE_KEYS.INVENTORY, []);
   const invMap = new Map(cachedInventory.map((i) => [String(i.id), i]));
   const enrichRow = (r) => {
@@ -989,22 +1036,34 @@ export const getDispensingHistory = async ({ facilityId, patientId } = {}) => {
   const isOnline = isCurrentNetworkOnline();
   if (isOnline) {
     try {
-      let query = supabase
-        .from("medicine_dispensing")
-        .select(DISPENSING_SELECT)
-        .order("dispense_date", { ascending: false });
+      const buildQuery = () => {
+        let query = supabase
+          .from("medicine_dispensing")
+          .select(DISPENSING_SELECT)
+          .order("dispense_date", { ascending: false })
+          .order("id", { ascending: false });
 
-      if (facilityId) {
-        query = query.eq("facility_id", facilityId);
-      }
+        if (facilityId) {
+          query = query.eq("facility_id", facilityId);
+        }
 
-      if (patientId) {
-        query = query.eq("patient_id", patientId);
-      }
+        if (patientId) {
+          query = query.eq("patient_id", patientId);
+        }
 
-      const { data, error } = await query;
-      if (!error && data) {
-        return data.map(enrichRow);
+        return query;
+      };
+
+      if (Number.isFinite(limit) && limit > 0) {
+        const { data, error } = await buildQuery().limit(limit);
+        if (!error && data) {
+          return data.map(enrichRow);
+        }
+      } else {
+        const data = await fetchAllRows(buildQuery, 1000);
+        if (Array.isArray(data)) {
+          return data.map(enrichRow);
+        }
       }
     } catch (err) {
       console.warn("Online dispensing history fetch failed, falling back to snapshot:", err);
@@ -1027,9 +1086,10 @@ export const getDispensingHistory = async ({ facilityId, patientId } = {}) => {
 };
 
 export const completeWalkInDispensing = async ({ facilityId, items, patientId, prescribedBy }) => {
+  const operationId = globalThis.crypto.randomUUID();
   const rpcPayload = buildWalkInRpcPayload({
     items,
-    operationId: globalThis.crypto.randomUUID(),
+    operationId,
     patientId,
     prescribedBy,
   });
@@ -1044,22 +1104,24 @@ export const completeWalkInDispensing = async ({ facilityId, items, patientId, p
   try {
     const cachedInventory = getSnapshot(STORAGE_KEYS.INVENTORY, []);
     const dispensingFacilityId = data?.facility_id || facilityId;
-    const updatedInventory = deductWalkInInventoryFefo({
+    const { updatedInventory, allocationsByMedicine } = allocateWalkInInventoryFefo({
       facilityId: dispensingFacilityId,
       inventoryRows: cachedInventory,
       items,
     });
     saveSnapshot(STORAGE_KEYS.INVENTORY, updatedInventory);
 
-    // Also optimistically record dispensing event in snapshot
-    const txId = isOfflineQueued
-      ? `OFFLINE-${Date.now().toString(36).toUpperCase()}`
-      : data?.transaction_id || `TX-${Date.now()}`;
+    // Also optimistically record dispensing event in snapshot using deterministic UUID transaction_id
+    const txId = data?.transaction_id || operationId;
     const cachedDispensing = getSnapshot(STORAGE_KEYS.DISPENSING, []);
     const cachedMedicines = getSnapshot(STORAGE_KEYS.MEDICINES, []);
     const medicinesMap = new Map(cachedMedicines.map((m) => [String(m.id), m]));
+    const cachedPatients = getSnapshot(STORAGE_KEYS.PATIENTS, []);
+    const pat = cachedPatients.find((p) => String(p.id) === String(patientId)) || null;
+    const nowTimestamp = Date.now();
+    const nowIso = new Date(nowTimestamp).toISOString();
 
-    const newDispenseRecords = items.map((item) => {
+    const newDispenseRecords = items.flatMap((item) => {
       const med =
         item.medicine ||
         medicinesMap.get(String(item.medicine_id)) ||
@@ -1069,16 +1131,24 @@ export const completeWalkInDispensing = async ({ facilityId, items, patientId, p
       const dosage = (med.dosage || item.dosage || "").trim();
       const unit = (med.unit_of_measure || item.unit_of_measure || "").trim();
       const unitCost = Number(med.unit_cost ?? item.unit_cost ?? 0);
+      const neededQty = Number(item.needed_quantity ?? item.quantity);
+      const requestedQty = Number(item.quantity || 0);
+      const allocationEntry =
+        allocationsByMedicine.get(item.medicine_id) ||
+        allocationsByMedicine.get(String(item.medicine_id)) ||
+        {};
+      const medAllocations = Array.isArray(allocationEntry.allocations)
+        ? allocationEntry.allocations
+        : [];
 
-      return {
-        id: `disp-${Date.now()}-${item.medicine_id}`,
+      const baseRecord = {
         dispensing_transaction_id: txId,
         facility_id: dispensingFacilityId,
         patient_id: patientId,
+        patient: pat,
         medicine_id: item.medicine_id,
-        needed_quantity: Number(item.needed_quantity ?? item.quantity),
-        quantity: Number(item.quantity),
-        dispense_date: new Date().toISOString(),
+        needed_quantity: neededQty,
+        dispense_date: nowIso,
         prescribed_by: prescribedBy,
         follow_up_action: item.follow_up_action || null,
         follow_up_date: item.follow_up_date || null,
@@ -1098,8 +1168,76 @@ export const completeWalkInDispensing = async ({ facilityId, items, patientId, p
           unit_cost: unitCost,
         },
       };
+
+      const rows = medAllocations.map((alloc, allocIndex) => ({
+        ...baseRecord,
+        id: `disp-${nowTimestamp}-${item.medicine_id}-${allocIndex}`,
+        inventory_id: alloc.inventory_id,
+        quantity: alloc.quantity,
+        batch: {
+          batch_number: alloc.batch_number,
+          expiration_date: alloc.expiration_date,
+        },
+      }));
+
+      const allocatedTotal = medAllocations.reduce((sum, alloc) => sum + Number(alloc.quantity || 0), 0);
+      const deficitRemainder = requestedQty - allocatedTotal;
+      if (deficitRemainder > 0) {
+        rows.push({
+          ...baseRecord,
+          id: `disp-${nowTimestamp}-${item.medicine_id}-deficit`,
+          inventory_id: null,
+          quantity: deficitRemainder,
+          is_deficit: true,
+          batch: null,
+        });
+      }
+
+      return rows;
     });
     saveSnapshot(STORAGE_KEYS.DISPENSING, [...newDispenseRecords, ...cachedDispensing]);
+
+    if (isTauriEnvironment()) {
+      try {
+        const db = await getSqliteDb();
+        const touchedMedIds = new Set(items.map((it) => String(it.medicine_id)));
+        const affectedLots = updatedInventory.filter(
+          (row) =>
+            String(row.facility_id) === String(dispensingFacilityId) &&
+            touchedMedIds.has(String(row.medicine_id))
+        );
+        for (const lot of affectedLots) {
+          await db.execute(
+            `UPDATE inventory SET quantity = ?, data_json = ?, updated_at = ? WHERE id = ?`,
+            [lot.quantity, JSON.stringify(lot), nowIso, lot.id]
+          );
+        }
+        const isSyncedFlag = isOfflineQueued ? 0 : 1;
+        for (const rec of newDispenseRecords) {
+          await db.execute(
+            `INSERT OR REPLACE INTO dispensing_records (
+              id, dispensing_transaction_id, facility_id, patient_id, medicine_id,
+              quantity, dispensed_by, data_json, created_at, updated_at, is_synced
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+            [
+              rec.id,
+              rec.dispensing_transaction_id,
+              rec.facility_id,
+              rec.patient_id,
+              rec.medicine_id,
+              rec.quantity,
+              rec.prescribed_by || null,
+              JSON.stringify(rec),
+              rec.dispense_date || nowIso,
+              nowIso,
+              isSyncedFlag,
+            ]
+          );
+        }
+      } catch (sqliteErr) {
+        console.warn("Failed to update local SQLite records after walk-in dispensing:", sqliteErr);
+      }
+    }
   } catch (optErr) {
     console.warn("Optimistic local inventory update failed:", optErr);
   }
@@ -1107,7 +1245,7 @@ export const completeWalkInDispensing = async ({ facilityId, items, patientId, p
   if (isOfflineQueued) {
     return {
       dispensed_at: new Date().toISOString(),
-      transaction_id: `OFFLINE-${Date.now().toString(36).toUpperCase()}`,
+      transaction_id: operationId,
       queued: true,
     };
   }
@@ -1136,6 +1274,7 @@ export const voidDispensingTransaction = async ({ reason, transactionId }) => {
 
     if (matchingRows.length > 0) {
       const nowIso = new Date().toISOString();
+      const unvoidedMatchingRows = matchingRows.filter((d) => !d.voided_at);
       const updatedDispensing = cachedDispensing.map((d) => {
         if (
           String(d.dispensing_transaction_id) === String(transactionId) ||
@@ -1151,26 +1290,88 @@ export const voidDispensingTransaction = async ({ reason, transactionId }) => {
       });
       saveSnapshot(STORAGE_KEYS.DISPENSING, updatedDispensing);
 
-      // Restore returned stock quantities to local inventory snapshot
+      // Restore returned stock quantities to local inventory snapshot & SQLite,
+      // subtracting any unrecovered stock_deficit_audits quantity (matching PostgreSQL void_dispensing_transaction).
       const cachedInventory = getSnapshot(STORAGE_KEYS.INVENTORY, []);
-      if (cachedInventory.length > 0) {
-        const updatedInventory = cachedInventory.map((inv) => {
-          const matchedVoidRow = matchingRows.find(
-            (vr) =>
-              (vr.inventory_id && String(vr.inventory_id) === String(inv.id)) ||
-              (String(vr.facility_id) === String(inv.facility_id) &&
-                String(vr.medicine_id) === String(inv.medicine_id) &&
-                (!vr.batch?.batch_number || vr.batch.batch_number === inv.batch_number))
-          );
-          if (matchedVoidRow) {
-            return {
-              ...inv,
-              quantity: Number(inv.quantity || 0) + Number(matchedVoidRow.quantity || 0),
-            };
+      if (cachedInventory.length > 0 && unvoidedMatchingRows.length > 0) {
+        const cachedDeficitAudits = getSnapshot(STORAGE_KEYS.DEFICIT_AUDITS, []);
+        const deficitByRecordId = new Map();
+        const deficitByTxAndBatch = new Map();
+        for (const audit of Array.isArray(cachedDeficitAudits) ? cachedDeficitAudits : []) {
+          if (!audit || audit.reconciliation_action === "DEDUCTED_FROM_RESTOCK") continue;
+          const defQty = Math.max(0, Number(audit.deficit_quantity || 0));
+          if (defQty <= 0) continue;
+          if (audit.dispensing_id) {
+            const k = String(audit.dispensing_id);
+            deficitByRecordId.set(k, (deficitByRecordId.get(k) || 0) + defQty);
           }
-          return inv;
-        });
-        saveSnapshot(STORAGE_KEYS.INVENTORY, updatedInventory);
+          if (audit.dispensing_transaction_id && audit.inventory_batch_id) {
+            const tk = `${audit.dispensing_transaction_id}:${audit.inventory_batch_id}`;
+            deficitByTxAndBatch.set(tk, (deficitByTxAndBatch.get(tk) || 0) + defQty);
+          }
+        }
+
+        const restoreByInventoryId = new Map();
+
+        for (const vr of unvoidedMatchingRows) {
+          const rawQty = Number(vr.quantity || 0);
+          if (vr.is_deficit || rawQty <= 0) {
+            continue;
+          }
+          const matchedLotId =
+            vr.inventory_id ||
+            (vr.batch?.batch_number
+              ? cachedInventory.find(
+                  (inv) =>
+                    String(vr.facility_id) === String(inv.facility_id) &&
+                    String(vr.medicine_id) === String(inv.medicine_id) &&
+                    String(inv.batch_number || "") === String(vr.batch.batch_number)
+                )?.id
+              : null);
+          const unrecoveredDeficit =
+            (vr.id ? deficitByRecordId.get(String(vr.id)) : 0) ||
+            (vr.dispensing_transaction_id && matchedLotId
+              ? deficitByTxAndBatch.get(`${vr.dispensing_transaction_id}:${matchedLotId}`)
+              : 0) ||
+            0;
+          const restoreQty = Math.max(0, rawQty - unrecoveredDeficit);
+          if (restoreQty <= 0 || !matchedLotId) {
+            continue;
+          }
+          const key = String(matchedLotId);
+          restoreByInventoryId.set(key, (restoreByInventoryId.get(key) || 0) + restoreQty);
+        }
+
+        if (restoreByInventoryId.size > 0) {
+          const restoredLots = [];
+          const updatedInventory = cachedInventory.map((inv) => {
+            const restoreQty = restoreByInventoryId.get(String(inv.id)) || 0;
+            if (restoreQty <= 0) {
+              return inv;
+            }
+            const nextLot = {
+              ...inv,
+              quantity: Number(inv.quantity || 0) + restoreQty,
+            };
+            restoredLots.push(nextLot);
+            return nextLot;
+          });
+          saveSnapshot(STORAGE_KEYS.INVENTORY, updatedInventory);
+
+          if (isTauriEnvironment() && restoredLots.length > 0) {
+            try {
+              const db = await getSqliteDb();
+              for (const lot of restoredLots) {
+                await db.execute(
+                  `UPDATE inventory SET quantity = ?, data_json = ?, updated_at = ? WHERE id = ?`,
+                  [lot.quantity, JSON.stringify(lot), nowIso, lot.id]
+                );
+              }
+            } catch (sqliteErr) {
+              console.warn("Failed to update local SQLite inventory after void:", sqliteErr);
+            }
+          }
+        }
       }
     }
   } catch (snapErr) {

@@ -4,6 +4,7 @@ import test from "node:test";
 import {
   buildFefoBatchAllocations,
   buildRequestsCsv,
+  buildSupplyRequestConfirmSummary,
   getAllocationValidationError,
   getAllocatedQuantityForItem,
   getAverageApprovalTimeLabel,
@@ -28,6 +29,7 @@ import {
   normalizeRequestErrorMessage,
   validateChoRequestAvailability,
   validateManualPaperRequest,
+  validateSupplyRequestSubmission,
   requestContainsMedicine,
   sortRequests,
 } from "./requestUtils.js";
@@ -664,4 +666,142 @@ test("builds a csv export from request history", () => {
   assert.equal(lines[0], "Request Number,Source,Date,Status,Items,Total Quantity,Remarks");
   assert.match(lines[1], /^#RQ-ABCDEF12,Online Request,/);
   assert.equal(lines.length, 3);
+});
+
+test("validateSupplyRequestSubmission enforces facility, valid items, uniqueness, and CHO stock", () => {
+  const sampleMeds = [
+    {
+      id: "med-a",
+      generic_name: "Amoxicillin",
+      brand_name: "Amoxil",
+      dosage: "500 mg",
+      unit_of_measure: "capsule",
+      available_quantity: 50,
+    },
+  ];
+  const availMap = getChoAvailabilityMap(sampleMeds);
+
+  assert.deepEqual(
+    validateSupplyRequestSubmission({
+      profileId: "",
+      facilityId: "fac-1",
+      requestItems: [{ medicine_id: "med-a", quantity: 10 }],
+      medicines: sampleMeds,
+      choAvailabilityMap: availMap,
+    }),
+    {
+      valid: false,
+      error: "Your account is not assigned to a facility.",
+      validItems: [],
+    }
+  );
+
+  assert.deepEqual(
+    validateSupplyRequestSubmission({
+      profileId: "user-1",
+      facilityId: "fac-1",
+      requestItems: [{ medicine_id: "med-a", quantity: 0 }],
+      medicines: sampleMeds,
+      choAvailabilityMap: availMap,
+    }),
+    {
+      valid: false,
+      error: "Please add at least one medicine and quantity.",
+      validItems: [],
+    }
+  );
+
+  assert.deepEqual(
+    validateSupplyRequestSubmission({
+      profileId: "user-1",
+      facilityId: "fac-1",
+      requestItems: [
+        { medicine_id: "med-a", quantity: 5 },
+        { medicine_id: "med-a", quantity: 10 },
+      ],
+      medicines: sampleMeds,
+      choAvailabilityMap: availMap,
+    }),
+    {
+      valid: false,
+      error:
+        "Each medicine can appear only once per request. Update the quantity for Amoxil 500 mg instead.",
+      validItems: [],
+    }
+  );
+
+  assert.deepEqual(
+    validateSupplyRequestSubmission({
+      profileId: "user-1",
+      facilityId: "fac-1",
+      requestItems: [{ medicine_id: "med-a", quantity: 80 }],
+      medicines: sampleMeds,
+      choAvailabilityMap: availMap,
+    }),
+    {
+      valid: false,
+      error: "Requested quantity exceeds the 50 units currently available at CHO.",
+      validItems: [],
+    }
+  );
+
+  assert.deepEqual(
+    validateSupplyRequestSubmission({
+      profileId: "user-1",
+      facilityId: "fac-1",
+      requestItems: [
+        { medicine_id: "med-a", quantity: 20 },
+        { medicine_id: "", quantity: "" },
+      ],
+      medicines: sampleMeds,
+      choAvailabilityMap: availMap,
+    }),
+    {
+      valid: true,
+      error: "",
+      validItems: [{ medicine_id: "med-a", quantity: 20 }],
+    }
+  );
+});
+
+test("buildSupplyRequestConfirmSummary builds itemized confirmation summary for valid items", () => {
+  const sampleMeds = [
+    {
+      id: "med-a",
+      generic_name: "Amoxicillin",
+      brand_name: "Amoxil",
+      dosage: "500 mg",
+      unit_of_measure: "capsule",
+      available_quantity: 120,
+    },
+    {
+      id: "med-b",
+      generic_name: "Paracetamol",
+      brand_name: "",
+      dosage: "500 mg",
+      unit_of_measure: "tablet",
+      available_quantity: 300,
+    },
+  ];
+  const availMap = getChoAvailabilityMap(sampleMeds);
+
+  const summary = buildSupplyRequestConfirmSummary({
+    facilityName: "Inayagan Barangay Health Center",
+    requestItems: [
+      { medicine_id: "med-a", quantity: 40 },
+      { medicine_id: "", quantity: "" },
+      { medicine_id: "med-b", quantity: 60 },
+    ],
+    medicines: sampleMeds,
+    choAvailabilityMap: availMap,
+    remarks: "  Monthly restock  ",
+  });
+
+  assert.equal(summary.facilityName, "Inayagan Barangay Health Center");
+  assert.equal(summary.remarks, "Monthly restock");
+  assert.equal(summary.itemCount, 2);
+  assert.equal(summary.totalUnits, 100);
+  assert.equal(summary.lineItems[0].genericName, "Amoxicillin");
+  assert.equal(summary.lineItems[0].choAvailable, 120);
+  assert.equal(summary.lineItems[1].unitOfMeasure, "tablet");
 });

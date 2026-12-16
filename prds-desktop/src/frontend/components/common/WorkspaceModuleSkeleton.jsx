@@ -22,8 +22,8 @@ const MODULE_META = {
   },
   "/facilities": {
     tag: "Facilities Management",
-    title: "Health Facilities & Stations",
-    subtitle: "Manage City Health Office locations and Barangay Health Station branches.",
+    title: "Health Facilities & Centers",
+    subtitle: "Manage City Health Office locations and Barangay Health Center branches.",
   },
   "/stock-returns": {
     tag: "Stock Operations",
@@ -74,6 +74,11 @@ const MODULE_META = {
     tag: "Account",
     title: "Profile & Account Settings",
     subtitle: "Manage your profile details, security preferences, and login credentials.",
+  },
+  "/faq": {
+    tag: "Help Center",
+    title: "PRDS FAQ & User Tutorials",
+    subtitle: "Search system guides, module instructions, role workflows, and common troubleshooting tips.",
   },
 };
 

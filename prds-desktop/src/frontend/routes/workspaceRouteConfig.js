@@ -64,6 +64,10 @@ export const WORKSPACE_ROUTE_CONFIG = [
     path: "/profile-settings",
     label: "Profile Settings",
   },
+  {
+    path: "/faq",
+    label: "Help & FAQ",
+  },
 ];
 
 export const WORKSPACE_ROUTE_ALIASES = {
@@ -74,6 +78,7 @@ export const WORKSPACE_ROUTE_ALIASES = {
   "/users/accounts": "/users",
   "/users/change-requests": "/users",
   "/profile": "/profile-settings",
+  "/help": "/faq",
 };
 
 export const resolveCanonicalPath = (pathname = "") => {

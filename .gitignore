@@ -2,6 +2,12 @@
 .env
 .env.*
 !.env.example
+!.env.staging.example
+!.env.backup.example
+
+# Local database backups (contains sensitive health/patient data — NEVER commit)
+backups/
+**/backups/
 
 # OpenCode config (contains API keys)
 opencode.json

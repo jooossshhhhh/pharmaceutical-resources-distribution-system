@@ -92,9 +92,11 @@ export default function UserAccountsTable({
                     <RoleBadge>{getRoleLabel(user.role)}</RoleBadge>
                   </td>
                   <td className="px-4 py-4">
-                    <p className="max-w-[240px] truncate font-semibold text-[#5B7077]" title={formatFacilityLabel(user.facility)}>
-                      {formatFacilityLabel(user.facility)}
-                    </p>
+                    <div className="flex flex-col gap-0.5">
+                      <p className="max-w-[240px] truncate font-semibold text-[#1B2B30]" title={formatFacilityLabel(user.facility)}>
+                        {formatFacilityLabel(user.facility)}
+                      </p>
+                    </div>
                   </td>
                   <td className="px-4 py-4">
                     <UserStatusBadge status={user.status} />

@@ -44,9 +44,11 @@ export default function FacilityDistributionChart({
         <h3 className="text-sm font-bold text-[#1B2B30]">
           {title}
         </h3>
-        <span className="text-[11px] font-medium text-[#5B7077]">
-          {subtitle}
-        </span>
+        {subtitle ? (
+          <span className="text-[11px] font-medium text-[#5B7077]">
+            {subtitle}
+          </span>
+        ) : null}
       </div>
 
       <div className="flex flex-col sm:flex-row items-center gap-3 h-[210px]">

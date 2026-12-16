@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   Download,
   RotateCcw,
@@ -7,7 +7,6 @@ import {
   Sparkles,
   ArrowRight,
   RefreshCw,
-  X,
   ExternalLink,
   ShieldCheck,
   Package,
@@ -23,7 +22,7 @@ import {
 
 export default function AppUpdateModal({ isOpen, onClose, initialCheck = true }) {
   const [status, setStatus] = useState("checking"); // 'checking' | 'up_to_date' | 'update_available' | 'downloading' | 'ready_to_restart' | 'error'
-  const [currentVersion, setCurrentVersion] = useState("1.0.0");
+  const [currentVersion, setCurrentVersion] = useState("1.0.4");
   const [newVersion, setNewVersion] = useState(null);
   const [releaseDate, setReleaseDate] = useState("");
   const [releaseNotes, setReleaseNotes] = useState("");
@@ -36,7 +35,12 @@ export default function AppUpdateModal({ isOpen, onClose, initialCheck = true })
   });
   const [errorMessage, setErrorMessage] = useState("");
 
-  const runUpdateCheck = async () => {
+  const statusRef = useRef(status);
+  useEffect(() => {
+    statusRef.current = status;
+  }, [status]);
+
+  const runUpdateCheck = useCallback(async () => {
     setStatus("checking");
     setErrorMessage("");
     setProgress({ percent: 0, downloadedBytes: 0, totalBytes: 0, formattedProgress: "" });
@@ -66,20 +70,21 @@ export default function AppUpdateModal({ isOpen, onClose, initialCheck = true })
       setErrorMessage(err?.message || "Failed to check for updates.");
       setStatus("error");
     }
-  };
+  }, []);
 
   useEffect(() => {
-    if (isOpen) {
-      if (initialCheck) {
-        runUpdateCheck();
-      }
-    } else {
-      // Reset non-critical states on close if not currently downloading
-      if (status !== "downloading") {
+    const timer = setTimeout(() => {
+      if (isOpen) {
+        if (initialCheck) {
+          runUpdateCheck();
+        }
+      } else if (statusRef.current !== "downloading") {
+        // Reset non-critical states on close if not currently downloading
         setErrorMessage("");
       }
-    }
-  }, [isOpen]);
+    }, 0);
+    return () => clearTimeout(timer);
+  }, [isOpen, initialCheck, runUpdateCheck]);
 
   if (!isOpen) return null;
 
@@ -124,8 +129,6 @@ export default function AppUpdateModal({ isOpen, onClose, initialCheck = true })
     }
   };
 
-  const isDownloading = status === "downloading";
-
   return (
     <div
       role="dialog"
@@ -155,17 +158,6 @@ export default function AppUpdateModal({ isOpen, onClose, initialCheck = true })
               </p>
             </div>
           </div>
-
-          {!isDownloading && (
-            <button
-              type="button"
-              onClick={onClose}
-              className="flex h-8 w-8 items-center justify-center rounded-xl text-[#5f6673] hover:bg-[#eef1f5] hover:text-[#0d1117] transition cursor-pointer"
-              aria-label="Close update window"
-            >
-              <X className="h-4 w-4" />
-            </button>
-          )}
         </div>
 
         {/* Content Body */}
@@ -183,7 +175,7 @@ export default function AppUpdateModal({ isOpen, onClose, initialCheck = true })
               <div className="space-y-1">
                 <h3 className="text-sm font-black text-[#0d1117]">Checking for updates...</h3>
                 <p className="text-xs text-[#5f6673] max-w-xs mx-auto">
-                  Connecting to GitHub releases to verify integrity and version compatibility.
+                  Connecting to the official PRDS update channel to verify integrity and version compatibility.
                 </p>
               </div>
             </div>
@@ -395,14 +387,23 @@ export default function AppUpdateModal({ isOpen, onClose, initialCheck = true })
             )}
 
             {status === "ready_to_restart" && (
-              <button
-                type="button"
-                onClick={handleRestartNow}
-                className="flex h-9 items-center gap-2 rounded-xl bg-[#007f5f] px-6 text-xs font-black text-white hover:bg-[#00694e] shadow-md shadow-emerald-700/20 transition cursor-pointer"
-              >
-                <RotateCcw className="h-4 w-4" />
-                Restart Application
-              </button>
+              <>
+                <button
+                  type="button"
+                  onClick={onClose}
+                  className="h-9 rounded-xl border border-[#d8dadc] bg-white px-4 text-xs font-bold text-[#42474e] hover:bg-[#f1f3f5] transition cursor-pointer"
+                >
+                  Later
+                </button>
+                <button
+                  type="button"
+                  onClick={handleRestartNow}
+                  className="flex h-9 items-center gap-2 rounded-xl bg-[#007f5f] px-6 text-xs font-black text-white hover:bg-[#00694e] shadow-md shadow-emerald-700/20 transition cursor-pointer"
+                >
+                  <RotateCcw className="h-4 w-4" />
+                  Restart Application
+                </button>
+              </>
             )}
 
             {status === "error" && (

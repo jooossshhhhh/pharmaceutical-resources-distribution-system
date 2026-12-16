@@ -4,13 +4,18 @@ import test from "node:test";
 import {
   assertMutationAffectedRow,
   enqueueMutation,
+  extractMutationDependencyKeys,
   createOfflineInsertPayload,
   filterMutationsForUser,
   getFailedMutationCount,
   getPendingMutations,
   isRetiredTransferMutation,
+  markMutationsSyncedBatch,
   mergeMutationQueues,
+  refreshPendingCount,
   retryFailedMutations,
+  subscribeOutboxQueue,
+  subscribeQueueCount,
 } from "./outboxQueue.js";
 
 test("outbox queue merge retains local-only entries and reconciles duplicate statuses", () => {
@@ -339,5 +344,222 @@ test("user queue isolation ensures BHW session never sees or reprocesses CHO mut
     globalThis.localStorage = originalStorage;
   }
 });
+
+test("mergeMutationQueues normalizes space-separated SQLite created_at timestamps to ISO-8601 for deterministic FIFO order", () => {
+  const sqlite = [
+    { id: "sqlite-earlier", status: "PENDING", user_id: "user-1", created_at: "2026-11-15 08:00:00", payload_json: "{}" },
+  ];
+  const local = [
+    { id: "local-later", status: "PENDING", user_id: "user-1", created_at: "2026-11-15T08:05:00.000Z", payload: {} },
+  ];
+
+  const merged = mergeMutationQueues(sqlite, local);
+  assert.equal(merged[0].created_at, "2026-11-15T08:00:00Z");
+});
+
+test("getProtectedOutboxRecordIds extracts entity IDs from PENDING and FAILED mutations to prevent premature tombstone eviction", async () => {
+  const { getProtectedOutboxRecordIds } = await import("./outboxQueue.js");
+
+  const originalStorage = globalThis.localStorage;
+  const stored = new Map([
+    ["prds_desktop_user_session", JSON.stringify({ id: "user-1" })],
+    ["prds_desktop_user_profile", JSON.stringify({ id: "user-1" })],
+    ["prds_offline_outbox_queue", JSON.stringify([
+      {
+        id: "mut-1",
+        user_id: "user-1",
+        status: "PENDING",
+        target: "patients",
+        payload_json: JSON.stringify({ id: "pat-offline-edit-1", values: { contact_number: "09171234567" } }),
+        created_at: "2026-11-15T10:00:00Z",
+      },
+      {
+        id: "mut-2",
+        user_id: "user-1",
+        status: "FAILED",
+        target: "facility_medicine_thresholds",
+        payload_json: JSON.stringify({ record_id: "thresh-failed-2", min_threshold: 50 }),
+        created_at: "2026-11-15T10:05:00Z",
+      },
+      {
+        id: "mut-3",
+        user_id: "user-1",
+        status: "SYNCED",
+        target: "patients",
+        payload_json: JSON.stringify({ id: "pat-already-synced-3" }),
+        created_at: "2026-11-15T10:10:00Z",
+      },
+    ])],
+  ]);
+
+  globalThis.localStorage = {
+    getItem: (key) => stored.get(key) || null,
+    setItem: (key, value) => stored.set(key, value),
+    get length() { return stored.size; },
+    key: (index) => [...stored.keys()][index] || null,
+  };
+
+  try {
+    const protectedIds = await getProtectedOutboxRecordIds("user-1");
+    assert.equal(protectedIds.has("pat-offline-edit-1"), true);
+    assert.equal(protectedIds.has("thresh-failed-2"), true);
+    assert.equal(protectedIds.has("pat-already-synced-3"), false);
+  } finally {
+    globalThis.localStorage = originalStorage;
+  }
+});
+
+test("refreshPendingCount does not trigger outbox queue subscribers by default (prevents badge feedback loops)", async () => {
+  const originalStorage = globalThis.localStorage;
+  const stored = new Map([
+    ["prds_desktop_user_session", JSON.stringify({ id: "user-1" })],
+    ["prds_desktop_user_profile", JSON.stringify({ id: "user-1" })],
+    ["prds_offline_outbox_queue", JSON.stringify([
+      {
+        id: "mut-pending-1",
+        user_id: "user-1",
+        status: "PENDING",
+        target: "patients",
+        payload_json: JSON.stringify({ id: "p-1" }),
+        created_at: "2026-11-15T10:00:00Z",
+      },
+    ])],
+  ]);
+
+  globalThis.localStorage = {
+    getItem: (key) => stored.get(key) || null,
+    setItem: (key, value) => stored.set(key, value),
+    get length() { return stored.size; },
+    key: (index) => [...stored.keys()][index] || null,
+  };
+
+  const countValues = [];
+  let outboxNotified = 0;
+  const unsubCount = subscribeQueueCount((value) => {
+    countValues.push(value);
+  });
+  const unsubOutbox = subscribeOutboxQueue(() => {
+    outboxNotified += 1;
+  });
+
+  try {
+    const count = await refreshPendingCount();
+    assert.equal(count, 1);
+    assert.equal(countValues[countValues.length - 1], 1);
+    assert.equal(outboxNotified, 0);
+  } finally {
+    unsubCount();
+    unsubOutbox();
+    globalThis.localStorage = originalStorage;
+  }
+});
+
+test("extractMutationDependencyKeys groups linked entity/batch operations while leaving unrelated entities independent", () => {
+  const keysA = extractMutationDependencyKeys({ medicine_id: "med-1", batch_id: "b-1" }, { target: "inventory" });
+  const keysB = extractMutationDependencyKeys({ p_medicine_id: "med-1", id: "disp-99" }, { target: "dispensing" });
+  const keysC = extractMutationDependencyKeys({ medicine_id: "med-2", id: "inv-2" }, { target: "inventory" });
+
+  assert.equal(keysA.has("med:global:med-1"), true);
+  assert.equal(keysB.has("med:global:med-1"), true);
+  assert.equal([...keysA].some((k) => keysB.has(k)), true);
+  assert.equal([...keysC].some((k) => keysA.has(k)), false);
+});
+
+test("crash-safe SYNCED tombstones suppress stale SQLite PENDING rows and markMutationsSyncedBatch clears queue cleanly", async () => {
+  const originalStorage = globalThis.localStorage;
+  const stored = new Map([
+    ["prds_desktop_user_session", JSON.stringify({ id: "user-crash-1" })],
+    [
+      "prds_offline_outbox_queue",
+      JSON.stringify([
+        { id: "mut-1", user_id: "user-crash-1", status: "PENDING", target: "patients" },
+        { id: "mut-2", user_id: "user-crash-1", status: "PENDING", target: "patients" },
+      ]),
+    ],
+  ]);
+
+  globalThis.localStorage = {
+    getItem: (key) => stored.get(key) ?? null,
+    setItem: (key, val) => stored.set(key, String(val)),
+    removeItem: (key) => stored.delete(key),
+    get length() { return stored.size; },
+    key: (idx) => [...stored.keys()][idx] ?? null,
+  };
+
+  try {
+    await markMutationsSyncedBatch(["mut-1"]);
+    const remainingPending = await getPendingMutations();
+    assert.deepEqual(
+      remainingPending.map((m) => m.id),
+      ["mut-2"]
+    );
+
+    // Even if SQLite still had mut-1 as PENDING before crash recovery, a SYNCED local tombstone prevents resurrection
+    const merged = mergeMutationQueues(
+      [
+        { id: "mut-1", user_id: "user-crash-1", status: "PENDING", target: "patients" },
+        { id: "mut-2", user_id: "user-crash-1", status: "PENDING", target: "patients" },
+      ],
+      [{ id: "mut-1", user_id: "user-crash-1", status: "SYNCED" }]
+    );
+    assert.equal(merged.find((m) => m.id === "mut-1")?.status, "SYNCED");
+    assert.equal(merged.find((m) => m.id === "mut-2")?.status, "PENDING");
+  } finally {
+    globalThis.localStorage = originalStorage;
+  }
+});
+
+test("getOutboxSummaryByOwnership separates current user queued changes from other shared-terminal users", async () => {
+  const { getOutboxSummaryByOwnership } = await import("./outboxQueue.js");
+
+  const originalStorage = globalThis.localStorage;
+  const stored = new Map([
+    ["prds_desktop_user_session", JSON.stringify({ id: "user-a" })],
+    ["prds_desktop_user_profile", JSON.stringify({ id: "user-a" })],
+    ["prds_offline_outbox_queue", JSON.stringify([
+      { id: "m-1", user_id: "user-a", status: "PENDING", target: "patients", payload_json: "{}" },
+      { id: "m-2", user_id: "user-a", status: "FAILED", target: "inventory", payload_json: "{}" },
+      { id: "m-3", user_id: "user-b", status: "PENDING", target: "dispensing", payload_json: "{}" },
+      { id: "m-4", user_id: "user-b", status: "PENDING", target: "requests", payload_json: "{}" },
+      { id: "m-5", user_id: "user-c", status: "FAILED", target: "patients", payload_json: "{}" },
+      { id: "m-6", user_id: "user-b", status: "SYNCED", target: "patients", payload_json: "{}" },
+    ])],
+  ]);
+
+  globalThis.localStorage = {
+    getItem: (key) => stored.get(key) || null,
+    setItem: (key, value) => stored.set(key, value),
+    get length() { return stored.size; },
+    key: (index) => [...stored.keys()][index] || null,
+  };
+
+  try {
+    const summary = await getOutboxSummaryByOwnership("user-a");
+    assert.deepEqual(summary, {
+      ownPendingCount: 1,
+      ownFailedCount: 1,
+      otherPendingCount: 2,
+      otherFailedCount: 1,
+    });
+
+    const { getOtherUsersOutboxEntries, dismissOtherUserMutation } = await import("./outboxQueue.js");
+    const otherEntries = await getOtherUsersOutboxEntries("user-a");
+    assert.deepEqual(
+      otherEntries.map((entry) => entry.id),
+      ["m-3", "m-4", "m-5"]
+    );
+
+    await dismissOtherUserMutation("m-3");
+    const afterDismiss = await getOtherUsersOutboxEntries("user-a");
+    assert.deepEqual(
+      afterDismiss.map((entry) => entry.id),
+      ["m-4", "m-5"]
+    );
+  } finally {
+    globalThis.localStorage = originalStorage;
+  }
+});
+
+
 
 
