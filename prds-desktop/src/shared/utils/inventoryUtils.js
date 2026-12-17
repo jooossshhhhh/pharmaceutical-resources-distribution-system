@@ -229,8 +229,8 @@ export const getExistingRecordsByLotNumber = (
   excludeId = null,
   facilityId = null
 ) => {
-  const normalized = normalizeLotNumber(lotNumber);
-  if (!normalized || !Array.isArray(existingInventory)) return [];
+  const normalizedKey = getLotComparisonKey(lotNumber);
+  if (!normalizedKey || !Array.isArray(existingInventory)) return [];
 
   return existingInventory
     .filter((item) => {
@@ -240,8 +240,8 @@ export const getExistingRecordsByLotNumber = (
       if (facilityId && item?.facility_id && String(item.facility_id) !== String(facilityId)) {
         return false;
       }
-      const itemLot = normalizeLotNumber(item?.batch_number);
-      return itemLot === normalized;
+      const itemLotKey = getLotComparisonKey(item?.batch_number);
+      return itemLotKey === normalizedKey;
     })
     .sort((a, b) => {
       const dateA = String(a?.date_received || "");
@@ -273,13 +273,13 @@ export const findDuplicateLotsInBatch = (items = []) => {
   const duplicateIndices = new Set();
 
   items.forEach((item, index) => {
-    const lot = normalizeLotNumber(item?.batch_number);
-    if (lot) {
-      if (seen.has(lot)) {
+    const lotKey = getLotComparisonKey(item?.batch_number);
+    if (lotKey) {
+      if (seen.has(lotKey)) {
         duplicateIndices.add(index);
-        duplicateIndices.add(seen.get(lot));
+        duplicateIndices.add(seen.get(lotKey));
       } else {
-        seen.set(lot, index);
+        seen.set(lotKey, index);
       }
     }
   });
@@ -290,9 +290,16 @@ export const findDuplicateLotsInBatch = (items = []) => {
 export const pageSize = 10;
 
 export const normalizeLotNumber = (value) =>
-  String(value || "")
-    .replace(/[^a-zA-Z0-9]/g, "")
-    .toUpperCase();
+  Array.from(String(value || ""))
+    .filter((ch) => {
+      const code = ch.charCodeAt(0);
+      return code >= 32 && code !== 127;
+    })
+    .join("")
+    .replace(/\s+/g, " ")
+    .trim();
+
+export const getLotComparisonKey = (value) => normalizeLotNumber(value).toLowerCase();
 
 export const inventoryImportTemplate = [
   "medicine,lot_number,supplier,quantity,threshold,date_received,expiration_date",

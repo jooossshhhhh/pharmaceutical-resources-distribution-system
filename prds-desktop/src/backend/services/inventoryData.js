@@ -1184,12 +1184,7 @@ export function useInventoryData({ isBhw = false }) {
     const { name, value } = event.target;
     setFormValues((currentValues) => ({
       ...currentValues,
-      [name]:
-        name === "batch_number"
-          ? normalizeLotNumber(value)
-          : name === "po_number"
-            ? normalizePoNumber(value)
-            : value,
+      [name]: name === "po_number" ? normalizePoNumber(value) : value,
     }));
   };
 
@@ -1198,14 +1193,10 @@ export function useInventoryData({ isBhw = false }) {
       const currentItems = currentValues.items || [];
       const updatedItems = currentItems.map((item) => {
         if (item.id !== itemId) return item;
-        let formattedValue = value;
-        if (field === "batch_number") {
-          formattedValue = normalizeLotNumber(value);
-        }
 
         const nextItem = {
           ...item,
-          [field]: formattedValue,
+          [field]: value,
         };
 
         if (field === "medicine_id") {
@@ -1325,13 +1316,14 @@ export function useInventoryData({ isBhw = false }) {
 
         const normLot = normalizeLotNumber(item.batch_number);
         if (!normLot) {
-          return `Line #${rowNum}: Lot Number is required and must contain alphanumeric characters.`;
+          return `Line #${rowNum}: Lot Number is required.`;
         }
 
-        if (seenLots.has(normLot)) {
+        const lotKey = normLot.toLowerCase();
+        if (seenLots.has(lotKey)) {
           return `Line #${rowNum}: Duplicate Lot Number "${item.batch_number}" detected in this PO batch. Each medicine box must have a unique Lot Number.`;
         }
-        seenLots.add(normLot);
+        seenLots.add(lotKey);
 
         if (
           isLotNumberUsedInPo(
@@ -1382,7 +1374,7 @@ export function useInventoryData({ isBhw = false }) {
     }
 
     if (!normalizeLotNumber(formValues.batch_number)) {
-      return "Lot Number must contain letters and numbers only.";
+      return "Lot Number is required.";
     }
 
     const isEditing = Boolean(selectedItem?.id);
