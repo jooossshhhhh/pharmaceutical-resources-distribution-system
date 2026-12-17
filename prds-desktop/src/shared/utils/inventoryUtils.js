@@ -163,6 +163,21 @@ export const getTomorrowDateString = (referenceDate = new Date()) => {
   return `${year}-${month}-${day}`;
 };
 
+export const parseIntegerInputString = (rawValue) => {
+  if (rawValue === null || rawValue === undefined) return "";
+  const digits = String(rawValue).replace(/[^\d]/g, "");
+  if (!digits) return "";
+  // Strip redundant leading zeros unless the value is literally "0"
+  return digits.replace(/^0+(?=\d)/, "");
+};
+
+export const formatIntegerInputWithCommas = (value) => {
+  if (value === null || value === undefined || value === "") return "";
+  const normalized = parseIntegerInputString(value);
+  if (!normalized) return "";
+  return normalized.replace(/\B(?=(\d{3})+(?!\d))/g, ",");
+};
+
 export const parseDecimalInputString = (rawValue, maxDecimals = 4) => {
   if (rawValue === null || rawValue === undefined) return "";
   const cleaned = String(rawValue).replace(/,/g, "").replace(/[^\d.]/g, "");

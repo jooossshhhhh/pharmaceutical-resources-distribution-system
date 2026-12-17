@@ -27,11 +27,13 @@ import {
   isLotExpired,
   isLotNumberUsed,
   formatDecimalInputWithCommas,
+  formatIntegerInputWithCommas,
   getExistingRecordsByLotNumber,
   getExistingRecordsByPoNumber,
   isLotNumberUsedInPo,
   isPoNumberUsed,
   parseDecimalInputString,
+  parseIntegerInputString,
   isReturnedLot,
   mergeRemoteInventoryMetadata,
   normalizeLotNumber,
@@ -489,6 +491,20 @@ test("formatDecimalInputWithCommas and parseDecimalInputString handle thousands 
   assert.equal(formatDecimalInputWithCommas("6213."), "6,213.");
   assert.equal(formatDecimalInputWithCommas(1234567.89), "1,234,567.89");
   assert.equal(formatDecimalInputWithCommas(""), "");
+});
+
+test("formatIntegerInputWithCommas and parseIntegerInputString format quantities with thousands commas", () => {
+  assert.equal(parseIntegerInputString("200,000"), "200000");
+  assert.equal(parseIntegerInputString("133,898,890"), "133898890");
+  assert.equal(parseIntegerInputString("0002,000"), "2000");
+  assert.equal(parseIntegerInputString("0"), "0");
+  assert.equal(parseIntegerInputString(""), "");
+
+  assert.equal(formatIntegerInputWithCommas("200000"), "200,000");
+  assert.equal(formatIntegerInputWithCommas("2000"), "2,000");
+  assert.equal(formatIntegerInputWithCommas("133898890"), "133,898,890");
+  assert.equal(formatIntegerInputWithCommas(231232), "231,232");
+  assert.equal(formatIntegerInputWithCommas(""), "");
 });
 
 test("buildInventoryMedicineRows resolves brand_name from lots onto grouped row", () => {
