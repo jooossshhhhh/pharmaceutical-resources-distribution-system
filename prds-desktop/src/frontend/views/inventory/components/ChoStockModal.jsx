@@ -25,6 +25,7 @@ import {
   formatDate,
   formatDecimalInputWithCommas,
   formatNumber,
+  getExistingRecordsByLotNumber,
   getExistingRecordsByPoNumber,
   getThresholdCalculationDetails,
   getExpiredDays,
@@ -33,7 +34,7 @@ import {
   getStockStatus,
   getTomorrowDateString,
   isLotExpired,
-  isLotNumberUsed,
+  isLotNumberUsedInPo,
   isStrictlyFutureDate,
   normalizeLotNumber,
   parseDecimalInputString,
@@ -67,6 +68,7 @@ export function ChoStockModal({
   const [step, setStep] = useState("input"); // "input" | "preview"
   const [stepError, setStepError] = useState("");
   const [duplicatePoConfirmed, setDuplicatePoConfirmed] = useState(false);
+  const [duplicateLotConfirmed, setDuplicateLotConfirmed] = useState(false);
   const [itemErrors, setItemErrors] = useState({});
   const [itemWarnings, setItemWarnings] = useState({});
   const brandWarningAcknowledgedRef = useRef(false);
@@ -132,6 +134,7 @@ export function ChoStockModal({
       setStep("input");
       setStepError("");
       setDuplicatePoConfirmed(false);
+      setDuplicateLotConfirmed(false);
     });
   }, [mode, selectedItem?.id]);
 
@@ -164,6 +167,39 @@ export function ChoStockModal({
       ),
     [formValues, inventory, isEditing, selectedItem?.id]
   );
+
+  const existingLotMatches = useMemo(() => {
+    if (mode !== "create") return [];
+    const items = formValues?.items || [];
+    const matches = [];
+    items.forEach((item, idx) => {
+      if (!item?.batch_number?.trim()) return;
+      const found = getExistingRecordsByLotNumber(
+        item.batch_number,
+        inventory,
+        null,
+        formValues?.facility_id
+      );
+      found.forEach((rec) => {
+        const medicineMismatch = Boolean(
+          item.medicine_id && rec.medicine_id && String(item.medicine_id) !== String(rec.medicine_id)
+        );
+        const expiryMismatch = Boolean(
+          item.expiration_date &&
+            rec.expiration_date &&
+            String(item.expiration_date).slice(0, 10) !== String(rec.expiration_date).slice(0, 10)
+        );
+        matches.push({
+          lineNumber: idx + 1,
+          inputItem: item,
+          existingRecord: rec,
+          medicineMismatch,
+          expiryMismatch,
+        });
+      });
+    });
+    return matches;
+  }, [mode, formValues, inventory]);
 
   const editLotSubtotal = useMemo(() => {
     const qty = Number(formValues?.quantity || 0);
@@ -226,9 +262,17 @@ export function ChoStockModal({
       }
       seenLots.add(normLot);
 
-      if (isLotNumberUsed(item.batch_number, inventory, null, formValues.facility_id)) {
+      if (
+        isLotNumberUsedInPo(
+          item.batch_number,
+          formValues.po_number,
+          inventory,
+          null,
+          formValues.facility_id
+        )
+      ) {
         setStepError(
-          `Line #${rowNum}: Lot Number "${item.batch_number}" is already used in existing inventory. Lot numbers must be unique.`
+          `Line #${rowNum}: Lot Number "${item.batch_number}" is already used under PO "${formValues.po_number}" in existing inventory.`
         );
         return;
       }
@@ -268,6 +312,7 @@ export function ChoStockModal({
 
     setStepError("");
     setDuplicatePoConfirmed(false);
+    setDuplicateLotConfirmed(false);
     transitionLockRef.current = Date.now() + 600;
     setStep("preview");
   };
@@ -289,6 +334,17 @@ export function ChoStockModal({
     ) {
       setStepError(
         `Please review the existing records for PO "${formValues.po_number}" and check the confirmation box before saving.`
+      );
+      return;
+    }
+    if (
+      mode === "create" &&
+      step === "preview" &&
+      existingLotMatches.length > 0 &&
+      !duplicateLotConfirmed
+    ) {
+      setStepError(
+        "Please review the existing Lot Number record(s) and check the confirmation box before saving."
       );
       return;
     }
@@ -680,6 +736,37 @@ export function ChoStockModal({
                                           </button>
                                         </div>
                                       )}
+                                      {!itemErrors[itemId]?.batch_number &&
+                                        (() => {
+                                          const lineLotMatches = getExistingRecordsByLotNumber(
+                                            item.batch_number,
+                                            inventory,
+                                            null,
+                                            formValues.facility_id
+                                          );
+                                          if (lineLotMatches.length === 0) return null;
+                                          const poList = [
+                                            ...new Set(
+                                              lineLotMatches
+                                                .map((r) => r.po_number)
+                                                .filter(Boolean)
+                                            ),
+                                          ].join(", ");
+                                          return (
+                                            <div className="mt-1.5 flex items-start gap-1.5 rounded-lg border border-amber-200 bg-amber-50 px-2.5 py-1.5 text-[11px] font-semibold text-amber-800">
+                                              <AlertTriangle className="h-3.5 w-3.5 shrink-0 mt-0.5 text-amber-600" />
+                                              <span>
+                                                Lot <strong>{item.batch_number.trim()}</strong> already exists
+                                                {poList ? (
+                                                  <>
+                                                    {" "}under PO <strong className="font-mono">{poList}</strong>
+                                                  </>
+                                                ) : null}
+                                                . You will review it in Step 2 (Preview).
+                                              </span>
+                                            </div>
+                                          );
+                                        })()}
                                     </div>
                                   </div>
 
@@ -955,6 +1042,12 @@ export function ChoStockModal({
                     setDuplicatePoConfirmed(checked);
                     if (checked) setStepError("");
                   }}
+                  existingLotMatches={existingLotMatches}
+                  duplicateLotConfirmed={duplicateLotConfirmed}
+                  onToggleDuplicateLotConfirm={(checked) => {
+                    setDuplicateLotConfirmed(checked);
+                    if (checked) setStepError("");
+                  }}
                 />
               )}
             </div>
@@ -1164,7 +1257,11 @@ export function ChoStockModal({
                     (mode === "create" &&
                       step === "preview" &&
                       existingPoRecords.length > 0 &&
-                      !duplicatePoConfirmed)
+                      !duplicatePoConfirmed) ||
+                    (mode === "create" &&
+                      step === "preview" &&
+                      existingLotMatches.length > 0 &&
+                      !duplicateLotConfirmed)
                   }
                   className="btn-primary inline-flex h-9.5 items-center gap-2 rounded-lg disabled:opacity-50 disabled:cursor-not-allowed px-6 text-sm font-bold text-white shadow-xs transition cursor-pointer"
                 >
@@ -1188,6 +1285,9 @@ function StockIntakePreview({
   existingPoRecords = [],
   duplicatePoConfirmed = false,
   onToggleDuplicatePoConfirm,
+  existingLotMatches = [],
+  duplicateLotConfirmed = false,
+  onToggleDuplicateLotConfirm,
 }) {
   const formattedDate = formValues.date_received
     ? new Date(formValues.date_received).toLocaleDateString("en-US", {
@@ -1394,6 +1494,125 @@ function StockIntakePreview({
               I have reviewed the existing entries for PO{" "}
               <span className="font-mono underline">{formValues.po_number?.trim()}</span> above and
               confirm this is a separate/additional stock delivery (not a duplicate recording).
+            </span>
+          </label>
+        </div>
+      )}
+
+      {/* Existing Lot Number Overview & Confirmation (Same Manufacturer Batch Under Different PO) */}
+      {existingLotMatches.length > 0 && (
+        <div className="rounded-xl border border-amber-300 bg-amber-50/60 shadow-2xs overflow-hidden">
+          <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 border-b border-amber-200 bg-amber-100/70 px-4 py-3">
+            <div className="flex items-start gap-2.5">
+              <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-amber-600 text-white shadow-2xs mt-0.5">
+                <AlertTriangle className="h-4 w-4" />
+              </div>
+              <div>
+                <p className="text-xs font-black uppercase tracking-wider text-amber-950">
+                  Existing Lot Number Detected — Previously Recorded Batch ({existingLotMatches.length})
+                </p>
+                <p className="mt-0.5 text-[11px] font-medium text-amber-900">
+                  One or more inputted lot numbers already exist in inventory under another Purchase Order (same manufacturer batch). Review the existing medicine, expiration date, and PO details below before confirming.
+                </p>
+              </div>
+            </div>
+          </div>
+
+          <div className="max-h-56 overflow-y-auto overflow-x-auto bg-white">
+            <table className="w-full text-left text-xs">
+              <thead className="sticky top-0 border-b border-amber-200/80 bg-amber-50/90 text-[10px] font-bold uppercase tracking-wider text-amber-900">
+                <tr>
+                  <th className="px-3 py-2 text-center w-12">Line</th>
+                  <th className="px-3 py-2">Existing PO</th>
+                  <th className="px-3 py-2">Medicine</th>
+                  <th className="px-3 py-2">Brand</th>
+                  <th className="px-3 py-2">Lot Number</th>
+                  <th className="px-3 py-2 text-right">Qty</th>
+                  <th className="px-3 py-2 text-center">Date Received</th>
+                  <th className="px-3 py-2 text-center">Expiration</th>
+                  <th className="px-3 py-2 text-center">Check</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-amber-100 text-neutral-800">
+                {existingLotMatches.map((match, idx) => {
+                  const rec = match.existingRecord;
+                  const med =
+                    rec?.medicine ||
+                    medicines.find((m) => m.id === rec?.medicine_id) ||
+                    null;
+                  const medName =
+                    med?.generic_name || getMedicineName(rec) || "Unknown Medicine";
+                  const hasMismatch = match.medicineMismatch || match.expiryMismatch;
+                  return (
+                    <tr
+                      key={`${match.lineNumber}-${rec.id || idx}`}
+                      className={hasMismatch ? "bg-red-50/40 hover:bg-red-50/70 transition" : "hover:bg-amber-50/40 transition"}
+                    >
+                      <td className="px-3 py-2 text-center font-black text-amber-800">
+                        #{match.lineNumber}
+                      </td>
+                      <td className="px-3 py-2 font-mono font-bold text-neutral-800">
+                        {rec.po_number || "—"}
+                      </td>
+                      <td className="px-3 py-2">
+                        <p className="font-bold text-neutral-900">{medName}</p>
+                        {(med?.dosage || med?.unit_of_measure) && (
+                          <p className="text-[11px] text-neutral-500">
+                            {med?.dosage ? `${med.dosage}` : ""}
+                            {med?.dosage && med?.unit_of_measure ? " • " : ""}
+                            {med?.unit_of_measure || ""}
+                          </p>
+                        )}
+                      </td>
+                      <td className="px-3 py-2 font-medium text-neutral-700">
+                        {rec.brand_name || med?.brand_name || "—"}
+                      </td>
+                      <td className="px-3 py-2 font-mono">
+                        <span className="inline-block rounded-md bg-neutral-100 border border-neutral-200 px-2 py-0.5 text-[11px] font-bold text-neutral-800">
+                          {rec.batch_number || "—"}
+                        </span>
+                      </td>
+                      <td className="px-3 py-2 text-right font-black text-neutral-900">
+                        {formatNumber(rec.quantity || 0)}
+                      </td>
+                      <td className="px-3 py-2 text-center font-semibold text-neutral-800">
+                        {rec.date_received ? formatDate(rec.date_received) : "—"}
+                      </td>
+                      <td className="px-3 py-2 text-center font-medium text-neutral-700">
+                        {rec.expiration_date ? formatDate(rec.expiration_date) : "—"}
+                      </td>
+                      <td className="px-3 py-2 text-center">
+                        {hasMismatch ? (
+                          <span className="inline-flex items-center gap-1 rounded-full bg-red-100 px-2 py-0.5 text-[10px] font-black text-red-700">
+                            {match.medicineMismatch && match.expiryMismatch
+                              ? "Med & Expiry Diff"
+                              : match.medicineMismatch
+                              ? "Medicine Diff"
+                              : "Expiry Diff"}
+                          </span>
+                        ) : (
+                          <span className="inline-flex items-center gap-1 rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-black text-amber-800">
+                            Same Batch
+                          </span>
+                        )}
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+
+          <label className="flex items-start gap-2.5 border-t border-amber-200 bg-amber-50/90 px-4 py-3 cursor-pointer select-none">
+            <input
+              type="checkbox"
+              checked={duplicateLotConfirmed}
+              onChange={(e) => onToggleDuplicateLotConfirm?.(e.target.checked)}
+              className="mt-0.5 h-4 w-4 rounded border-amber-400 text-amber-700 focus:ring-amber-500 cursor-pointer"
+            />
+            <span className="text-xs font-bold text-amber-950 leading-snug">
+              I have reviewed the existing lot record(s) above and confirm this is a separate procurement under PO{" "}
+              <span className="font-mono underline">{formValues.po_number?.trim()}</span> from the same manufacturer batch.
             </span>
           </label>
         </div>

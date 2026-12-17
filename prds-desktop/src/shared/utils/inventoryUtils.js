@@ -223,20 +223,49 @@ export const getExistingRecordsByPoNumber = (
 export const isPoNumberUsed = (poNumber, existingInventory = [], excludeId = null, facilityId = null) =>
   getExistingRecordsByPoNumber(poNumber, existingInventory, excludeId, facilityId).length > 0;
 
-export const isLotNumberUsed = (lotNumber, existingInventory = [], excludeId = null, facilityId = null) => {
+export const getExistingRecordsByLotNumber = (
+  lotNumber,
+  existingInventory = [],
+  excludeId = null,
+  facilityId = null
+) => {
   const normalized = normalizeLotNumber(lotNumber);
-  if (!normalized) return false;
+  if (!normalized || !Array.isArray(existingInventory)) return [];
 
-  return existingInventory.some((item) => {
-    if (excludeId && String(item?.id) === String(excludeId)) {
-      return false;
-    }
-    if (facilityId && item?.facility_id && String(item.facility_id) !== String(facilityId)) {
-      return false;
-    }
-    const itemLot = normalizeLotNumber(item?.batch_number);
-    return itemLot === normalized;
-  });
+  return existingInventory
+    .filter((item) => {
+      if (excludeId && String(item?.id) === String(excludeId)) {
+        return false;
+      }
+      if (facilityId && item?.facility_id && String(item.facility_id) !== String(facilityId)) {
+        return false;
+      }
+      const itemLot = normalizeLotNumber(item?.batch_number);
+      return itemLot === normalized;
+    })
+    .sort((a, b) => {
+      const dateA = String(a?.date_received || "");
+      const dateB = String(b?.date_received || "");
+      if (dateA !== dateB) return dateB.localeCompare(dateA);
+      return String(a?.po_number || "").localeCompare(String(b?.po_number || ""));
+    });
+};
+
+export const isLotNumberUsed = (lotNumber, existingInventory = [], excludeId = null, facilityId = null) =>
+  getExistingRecordsByLotNumber(lotNumber, existingInventory, excludeId, facilityId).length > 0;
+
+export const isLotNumberUsedInPo = (
+  lotNumber,
+  poNumber,
+  existingInventory = [],
+  excludeId = null,
+  facilityId = null
+) => {
+  const normalizedPo = normalizePoNumber(poNumber).toUpperCase();
+  const matches = getExistingRecordsByLotNumber(lotNumber, existingInventory, excludeId, facilityId);
+  return matches.some(
+    (item) => normalizePoNumber(item?.po_number).toUpperCase() === normalizedPo
+  );
 };
 
 export const findDuplicateLotsInBatch = (items = []) => {

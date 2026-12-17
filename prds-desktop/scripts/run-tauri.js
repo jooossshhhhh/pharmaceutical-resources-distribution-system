@@ -115,7 +115,7 @@ function generateLatestManifest() {
 
     const manifest = {
       version,
-      notes: `PRDS Naga Desktop v${version} — Keyboard Up/Down/Enter navigation in Add Stock medicine search, comma-formatted Unit Cost input, Forecasting sidebar simplified (removed category tab), and disabled Escape-to-close on popup modals to prevent accidental data loss.`,
+      notes: `PRDS Naga Desktop v${version} — Supports recording the same manufacturer Lot Number under different Purchase Orders with a Step 2 Preview overview, medicine/expiry mismatch detection, and required pharmacist confirmation.`,
       pub_date: new Date().toISOString(),
       platforms: {
         "windows-x86_64": {
