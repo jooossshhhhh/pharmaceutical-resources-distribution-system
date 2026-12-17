@@ -115,7 +115,7 @@ function generateLatestManifest() {
 
     const manifest = {
       version,
-      notes: `PRDS Naga Desktop v${version} — Flexible PO Number input supporting spaces and CHO reference formats (e.g. "PR GF-021-26") while keeping case-insensitive duplicate PO detection.`,
+      notes: `PRDS Naga Desktop v${version} — Fixed ghost Low/Critical Stock alerts when adding batches, simplified Add Stock by auto-adjusting medicine thresholds in the background, and added live thousands-comma formatting to Quantity inputs.`,
       pub_date: new Date().toISOString(),
       platforms: {
         "windows-x86_64": {

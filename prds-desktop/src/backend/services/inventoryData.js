@@ -1450,28 +1450,60 @@ export function useInventoryData({ isBhw = false }) {
       const supplierAddress = (formValues.supplier_address || "").trim() || null;
       const supplierContact = (formValues.supplier_contact || "").trim() || null;
 
-      const thresholdsToUpsert = (formValues.items || []).map((item) => ({
-        facility_id: formValues.facility_id,
-        medicine_id: item.medicine_id,
-        threshold:
-          item.threshold !== ""
-            ? Number(item.threshold)
-            : calculateDynamicThreshold({
-                adc: consumptionByMedicine[item.medicine_id],
-                quantity: item.quantity,
-              }),
-        is_custom: Boolean(item.is_threshold_custom),
-        updated_at: new Date().toISOString(),
-      }));
-      // Deduplicate by (facility_id, medicine_id) so a multi-lot PO with two batches of the same
-      // medicine never sends duplicate conflict keys in a single `.upsert()` call (Postgres 21000).
-      const thresholdByKey = new Map();
-      for (const thr of thresholdsToUpsert) {
-        if (thr?.facility_id && thr?.medicine_id) {
-          thresholdByKey.set(`${thr.facility_id}:${thr.medicine_id}`, thr);
-        }
+      const existingThresholdSnapshot = getSnapshot(STORAGE_KEYS.THRESHOLDS, []);
+      const existingThresholdByKey = new Map(
+        (Array.isArray(existingThresholdSnapshot) ? existingThresholdSnapshot : [])
+          .filter((t) => t?.facility_id && t?.medicine_id)
+          .map((t) => [`${t.facility_id}:${t.medicine_id}`, t])
+      );
+
+      // Aggregate newly added quantity per medicine in this PO batch
+      const addedQtyByMedicine = new Map();
+      for (const item of formValues.items || []) {
+        if (!item?.medicine_id) continue;
+        addedQtyByMedicine.set(
+          item.medicine_id,
+          (addedQtyByMedicine.get(item.medicine_id) || 0) + (Number(item.quantity) || 0)
+        );
       }
-      const uniqueThresholdsToUpsert = Array.from(thresholdByKey.values());
+
+      // Compute combined active stock (existing non-return active unexpired stock + newly added qty)
+      // and auto-adjust threshold only when the medicine is NOT using a custom threshold.
+      const nowTimestamp = new Date().toISOString();
+      const uniqueThresholdsToUpsert = [];
+      for (const [medicineId, addedQty] of addedQtyByMedicine.entries()) {
+        const key = `${formValues.facility_id}:${medicineId}`;
+        const existingThr = existingThresholdByKey.get(key);
+        if (existingThr?.is_custom) {
+          continue;
+        }
+
+        const existingActiveQty = (inventory || []).reduce((sum, inv) => {
+          if (
+            String(inv?.facility_id) === String(formValues.facility_id) &&
+            String(inv?.medicine_id) === String(medicineId) &&
+            String(inv?.status || "ACTIVE").toUpperCase() === "ACTIVE" &&
+            String(inv?.intake_type || "PROCUREMENT").toUpperCase() !== "RETURN" &&
+            !inv?.origin_facility_id &&
+            !isLotExpired(inv)
+          ) {
+            return sum + (Number(inv?.quantity) || 0);
+          }
+          return sum;
+        }, 0);
+
+        const combinedTotalQty = existingActiveQty + addedQty;
+        uniqueThresholdsToUpsert.push({
+          facility_id: formValues.facility_id,
+          medicine_id: medicineId,
+          threshold: calculateDynamicThreshold({
+            adc: consumptionByMedicine[medicineId],
+            quantity: combinedTotalQty,
+          }),
+          is_custom: false,
+          updated_at: nowTimestamp,
+        });
+      }
       const syncThresholdsSnapshotLocally = (thresholdEntries) => {
         if (!Array.isArray(thresholdEntries) || thresholdEntries.length === 0) return;
         const existingThresholds = getSnapshot(STORAGE_KEYS.THRESHOLDS, []);
@@ -1622,26 +1654,8 @@ export function useInventoryData({ isBhw = false }) {
       }
 
       try {
-        if (uniqueThresholdsToUpsert.length > 0) {
-          try {
-            const { error: thrErr } = await supabase
-              .from("facility_medicine_thresholds")
-              .upsert(uniqueThresholdsToUpsert, { onConflict: "facility_id,medicine_id" });
-            if (thrErr) {
-              console.warn("Could not upsert facility_medicine_thresholds:", thrErr);
-              if (!isCurrentNetworkOnline() || isConnectivityError(thrErr)) {
-                await enqueueCustomThresholds(uniqueThresholdsToUpsert);
-              }
-            }
-          } catch (thrErr) {
-            console.warn("Could not upsert facility_medicine_thresholds:", thrErr);
-            if (!isCurrentNetworkOnline() || isConnectivityError(thrErr)) {
-              await enqueueCustomThresholds(uniqueThresholdsToUpsert);
-            }
-          }
-          syncThresholdsSnapshotLocally(uniqueThresholdsToUpsert);
-        }
-
+        // Insert new inventory batches FIRST so DB stock-alert triggers evaluate the new combined
+        // total stock before auto-adjusted thresholds are upserted (prevents ghost Low/Critical alerts).
         let insertRes = await supabase.from("inventory").insert(recordsToInsert);
 
         if (insertRes.error) {
@@ -1676,6 +1690,26 @@ export function useInventoryData({ isBhw = false }) {
 
         if (insertRes.error) {
           throw insertRes.error;
+        }
+
+        if (uniqueThresholdsToUpsert.length > 0) {
+          try {
+            const { error: thrErr } = await supabase
+              .from("facility_medicine_thresholds")
+              .upsert(uniqueThresholdsToUpsert, { onConflict: "facility_id,medicine_id" });
+            if (thrErr) {
+              console.warn("Could not upsert facility_medicine_thresholds:", thrErr);
+              if (!isCurrentNetworkOnline() || isConnectivityError(thrErr)) {
+                await enqueueCustomThresholds(uniqueThresholdsToUpsert);
+              }
+            }
+          } catch (thrErr) {
+            console.warn("Could not upsert facility_medicine_thresholds:", thrErr);
+            if (!isCurrentNetworkOnline() || isConnectivityError(thrErr)) {
+              await enqueueCustomThresholds(uniqueThresholdsToUpsert);
+            }
+          }
+          syncThresholdsSnapshotLocally(uniqueThresholdsToUpsert);
         }
 
         try {
