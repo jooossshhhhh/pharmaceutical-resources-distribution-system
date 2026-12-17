@@ -115,7 +115,7 @@ function generateLatestManifest() {
 
     const manifest = {
       version,
-      notes: `PRDS Naga Desktop v${version} — Supports recording the same manufacturer Lot Number under different Purchase Orders with a Step 2 Preview overview and mismatch check, plus flexible Lot Number input preserving lowercase letters and symbols (-, *, /, etc.).`,
+      notes: `PRDS Naga Desktop v${version} — Flexible PO Number input supporting spaces and CHO reference formats (e.g. "PR GF-021-26") while keeping case-insensitive duplicate PO detection.`,
       pub_date: new Date().toISOString(),
       platforms: {
         "windows-x86_64": {

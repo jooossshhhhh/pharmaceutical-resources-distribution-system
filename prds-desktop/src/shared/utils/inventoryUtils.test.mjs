@@ -224,9 +224,10 @@ test("getLotStatus accurately determines lot viability and shelf-life status", (
   assert.equal(getLotStatus({ quantity: 50, expiration_date: inTenDays }).key, "EXPIRING");
 });
 
-test("normalizePoNumber cleans invalid punctuation while retaining hyphens and spaces", () => {
+test("normalizePoNumber preserves spaces, hyphens, and reference symbols while trimming whitespace", () => {
   assert.equal(normalizePoNumber("08-92-26"), "08-92-26");
-  assert.equal(normalizePoNumber("  PO #04-21-26!  "), "PO 04-21-26");
+  assert.equal(normalizePoNumber("  PR   GF-021-26  "), "PR GF-021-26");
+  assert.equal(normalizePoNumber("  PO #04-21-26  "), "PO #04-21-26");
   assert.equal(normalizePoNumber(""), "");
   assert.equal(normalizePoNumber(null), "");
 });

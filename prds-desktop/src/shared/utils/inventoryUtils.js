@@ -72,9 +72,14 @@ export const emptyReturnReceiptForm = {
 };
 
 export const normalizePoNumber = (value) =>
-  String(value || "")
-    .trim()
-    .replace(/[^\w\s-]/gi, "");
+  Array.from(String(value || ""))
+    .filter((ch) => {
+      const code = ch.charCodeAt(0);
+      return code >= 32 && code !== 127;
+    })
+    .join("")
+    .replace(/\s+/g, " ")
+    .trim();
 
 /**
  * Formats/normalizes any Return ID into the compact standard format: RET-XXXXXXXX

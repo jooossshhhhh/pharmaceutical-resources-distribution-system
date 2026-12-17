@@ -1184,7 +1184,7 @@ export function useInventoryData({ isBhw = false }) {
     const { name, value } = event.target;
     setFormValues((currentValues) => ({
       ...currentValues,
-      [name]: name === "po_number" ? normalizePoNumber(value) : value,
+      [name]: value,
     }));
   };
 

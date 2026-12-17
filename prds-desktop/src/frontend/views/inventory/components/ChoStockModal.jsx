@@ -471,7 +471,7 @@ export function ChoStockModal({
                         <Field
                           label="PO Number"
                           name="po_number"
-                          placeholder="e.g. 08-92-26"
+                          placeholder="e.g. 08-92-26 or PR GF-021-26"
                           value={formValues.po_number || ""}
                           onChange={onChange}
                           required
@@ -1128,7 +1128,7 @@ export function ChoStockModal({
                       <Field
                         label="PO Number"
                         name="po_number"
-                        placeholder="e.g. 08-92-26"
+                        placeholder="e.g. 08-92-26 or PR GF-021-26"
                         value={formValues.po_number || ""}
                         onChange={onChange}
                       />
