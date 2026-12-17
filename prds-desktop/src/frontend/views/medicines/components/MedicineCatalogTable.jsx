@@ -79,14 +79,18 @@ export default function MedicineCatalogTable({
                   </td>
                   <td className="px-5 py-4">
                     <div className="flex max-w-sm flex-wrap gap-1.5">
-                      {(medicine.categories || []).map((category) => (
-                        <span
-                          key={category}
-                          className="rounded-full bg-emerald-50 px-2.5 py-1 text-xs font-black text-emerald-700"
-                        >
-                          {category}
-                        </span>
-                      ))}
+                      {(medicine.categories || []).length > 0 ? (
+                        (medicine.categories || []).map((category) => (
+                          <span
+                            key={category}
+                            className="rounded-full bg-emerald-50 px-2.5 py-1 text-xs font-black text-emerald-700"
+                          >
+                            {category}
+                          </span>
+                        ))
+                      ) : (
+                        <span className="text-xs font-medium text-neutral-400">—</span>
+                      )}
                     </div>
                   </td>
                 </tr>

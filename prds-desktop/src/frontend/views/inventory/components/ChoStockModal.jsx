@@ -24,6 +24,7 @@ import {
   formatCurrency,
   formatDate,
   formatNumber,
+  getExistingRecordsByPoNumber,
   getThresholdCalculationDetails,
   getExpiredDays,
   getExpiryStatus,
@@ -32,7 +33,6 @@ import {
   getTomorrowDateString,
   isLotExpired,
   isLotNumberUsed,
-  isPoNumberUsed,
   isStrictlyFutureDate,
   normalizeLotNumber,
 } from "@shared/utils/inventoryUtils";
@@ -64,6 +64,7 @@ export function ChoStockModal({
   const transitionLockRef = useRef(0);
   const [step, setStep] = useState("input"); // "input" | "preview"
   const [stepError, setStepError] = useState("");
+  const [duplicatePoConfirmed, setDuplicatePoConfirmed] = useState(false);
   const [itemErrors, setItemErrors] = useState({});
   const [itemWarnings, setItemWarnings] = useState({});
   const brandWarningAcknowledgedRef = useRef(false);
@@ -128,8 +129,15 @@ export function ChoStockModal({
     queueMicrotask(() => {
       setStep("input");
       setStepError("");
+      setDuplicatePoConfirmed(false);
     });
   }, [mode, selectedItem?.id]);
+
+  useEffect(() => {
+    queueMicrotask(() => {
+      setDuplicatePoConfirmed(false);
+    });
+  }, [formValues?.po_number]);
 
   useEffect(() => {
     if (error) {
@@ -142,6 +150,17 @@ export function ChoStockModal({
   const poTotals = useMemo(
     () => calculatePoTotals(formValues?.items || []),
     [formValues]
+  );
+
+  const existingPoRecords = useMemo(
+    () =>
+      getExistingRecordsByPoNumber(
+        formValues?.po_number,
+        inventory,
+        isEditing ? selectedItem?.id : null,
+        formValues?.facility_id
+      ),
+    [formValues, inventory, isEditing, selectedItem?.id]
   );
 
   const editLotSubtotal = useMemo(() => {
@@ -162,11 +181,6 @@ export function ChoStockModal({
 
     if (!formValues.po_number?.trim()) {
       setStepError("Purchase Order (PO) number is required.");
-      return;
-    }
-
-    if (isPoNumberUsed(formValues.po_number, inventory, null, formValues.facility_id)) {
-      setStepError(`Purchase Order (PO) number "${formValues.po_number}" is already used in existing inventory. PO numbers must be unique.`);
       return;
     }
 
@@ -251,6 +265,7 @@ export function ChoStockModal({
     }
 
     setStepError("");
+    setDuplicatePoConfirmed(false);
     transitionLockRef.current = Date.now() + 600;
     setStep("preview");
   };
@@ -262,6 +277,17 @@ export function ChoStockModal({
     }
     // Prevent accidental click bleed-through immediately after switching to preview
     if (Date.now() < transitionLockRef.current) {
+      return;
+    }
+    if (
+      mode === "create" &&
+      step === "preview" &&
+      existingPoRecords.length > 0 &&
+      !duplicatePoConfirmed
+    ) {
+      setStepError(
+        `Please review the existing records for PO "${formValues.po_number}" and check the confirmation box before saving.`
+      );
       return;
     }
     onSubmit(e);
@@ -382,14 +408,27 @@ export function ChoStockModal({
                     </div>
 
                     <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-                      <Field
-                        label="PO Number"
-                        name="po_number"
-                        placeholder="e.g. 08-92-26"
-                        value={formValues.po_number || ""}
-                        onChange={onChange}
-                        required
-                      />
+                      <div>
+                        <Field
+                          label="PO Number"
+                          name="po_number"
+                          placeholder="e.g. 08-92-26"
+                          value={formValues.po_number || ""}
+                          onChange={onChange}
+                          required
+                        />
+                        {existingPoRecords.length > 0 && (
+                          <div className="mt-1.5 flex items-start gap-1.5 rounded-lg border border-amber-200 bg-amber-50 px-2.5 py-1.5 text-[11px] font-semibold text-amber-800">
+                            <AlertTriangle className="h-3.5 w-3.5 shrink-0 mt-0.5 text-amber-600" />
+                            <span>
+                              PO <strong>{formValues.po_number.trim()}</strong> already has{" "}
+                              <strong>{existingPoRecords.length}</strong> recorded{" "}
+                              {existingPoRecords.length === 1 ? "item" : "items"}. You can review{" "}
+                              {existingPoRecords.length === 1 ? "it" : "them"} in Step 2 (Preview) before confirming.
+                            </span>
+                          </div>
+                        )}
+                      </div>
 
                       <Field
                         label="Date Received"
@@ -908,6 +947,12 @@ export function ChoStockModal({
                   suppliers={suppliers}
                   facilities={facilities}
                   poTotals={poTotals}
+                  existingPoRecords={existingPoRecords}
+                  duplicatePoConfirmed={duplicatePoConfirmed}
+                  onToggleDuplicatePoConfirm={(checked) => {
+                    setDuplicatePoConfirmed(checked);
+                    if (checked) setStepError("");
+                  }}
                 />
               )}
             </div>
@@ -1110,8 +1155,14 @@ export function ChoStockModal({
                   key="btn-step-confirm"
                   type="button"
                   onClick={handleConfirmSubmit}
-                  disabled={isSaving}
-                  className="btn-primary inline-flex h-9.5 items-center gap-2 rounded-lg disabled:opacity-50 px-6 text-sm font-bold text-white shadow-xs transition cursor-pointer"
+                  disabled={
+                    isSaving ||
+                    (mode === "create" &&
+                      step === "preview" &&
+                      existingPoRecords.length > 0 &&
+                      !duplicatePoConfirmed)
+                  }
+                  className="btn-primary inline-flex h-9.5 items-center gap-2 rounded-lg disabled:opacity-50 disabled:cursor-not-allowed px-6 text-sm font-bold text-white shadow-xs transition cursor-pointer"
                 >
                   <Check className="h-4 w-4" />
                   {isSaving ? "Confirming..." : "Confirm"}
@@ -1130,6 +1181,9 @@ function StockIntakePreview({
   medicines = [],
   _suppliers = [],
   poTotals,
+  existingPoRecords = [],
+  duplicatePoConfirmed = false,
+  onToggleDuplicatePoConfirm,
 }) {
   const formattedDate = formValues.date_received
     ? new Date(formValues.date_received).toLocaleDateString("en-US", {
@@ -1140,6 +1194,10 @@ function StockIntakePreview({
     : "—";
 
   const validItems = (formValues.items || []).filter((item) => item.medicine_id);
+  const existingPoTotalUnits = existingPoRecords.reduce(
+    (sum, rec) => sum + (Number(rec?.quantity) || 0),
+    0
+  );
 
   return (
     <div className="space-y-4">
@@ -1234,6 +1292,108 @@ function StockIntakePreview({
           </div>
         </div>
       </div>
+
+      {/* Existing PO Records Overview & Confirmation */}
+      {existingPoRecords.length > 0 && (
+        <div className="rounded-xl border border-amber-300 bg-amber-50/60 shadow-2xs overflow-hidden">
+          <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 border-b border-amber-200 bg-amber-100/70 px-4 py-3">
+            <div className="flex items-start gap-2.5">
+              <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-amber-600 text-white shadow-2xs mt-0.5">
+                <AlertTriangle className="h-4 w-4" />
+              </div>
+              <div>
+                <p className="text-xs font-black uppercase tracking-wider text-amber-950">
+                  Existing PO Number Detected — Previously Recorded Entries ({existingPoRecords.length})
+                </p>
+                <p className="mt-0.5 text-[11px] font-medium text-amber-900">
+                  PO <strong className="font-mono">{formValues.po_number?.trim()}</strong> already has{" "}
+                  <strong>{existingPoRecords.length}</strong>{" "}
+                  {existingPoRecords.length === 1 ? "medicine entry" : "medicine entries"} (
+                  <strong>{formatNumber(existingPoTotalUnits)} units</strong>) in inventory. Review the existing items below before confirming an additional delivery.
+                </p>
+              </div>
+            </div>
+          </div>
+
+          <div className="max-h-52 overflow-y-auto overflow-x-auto bg-white">
+            <table className="w-full text-left text-xs">
+              <thead className="sticky top-0 border-b border-amber-200/80 bg-amber-50/90 text-[10px] font-bold uppercase tracking-wider text-amber-900">
+                <tr>
+                  <th className="px-3 py-2 text-center w-9">#</th>
+                  <th className="px-3 py-2">Medicine</th>
+                  <th className="px-3 py-2">Brand</th>
+                  <th className="px-3 py-2">Lot Number</th>
+                  <th className="px-3 py-2 text-right">Qty</th>
+                  <th className="px-3 py-2 text-right">Unit Cost</th>
+                  <th className="px-3 py-2 text-center">Date Received</th>
+                  <th className="px-3 py-2 text-center">Expiration</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-amber-100 text-neutral-800">
+                {existingPoRecords.map((rec, idx) => {
+                  const med =
+                    rec?.medicine ||
+                    medicines.find((m) => m.id === rec?.medicine_id) ||
+                    null;
+                  const medName =
+                    med?.generic_name || getMedicineName(rec) || "Unknown Medicine";
+                  return (
+                    <tr key={rec.id || idx} className="hover:bg-amber-50/40 transition">
+                      <td className="px-3 py-2 text-center font-bold text-amber-700/70">
+                        {idx + 1}
+                      </td>
+                      <td className="px-3 py-2">
+                        <p className="font-bold text-neutral-900">{medName}</p>
+                        {(med?.dosage || med?.unit_of_measure) && (
+                          <p className="text-[11px] text-neutral-500">
+                            {med?.dosage ? `${med.dosage}` : ""}
+                            {med?.dosage && med?.unit_of_measure ? " • " : ""}
+                            {med?.unit_of_measure || ""}
+                          </p>
+                        )}
+                      </td>
+                      <td className="px-3 py-2 font-medium text-neutral-700">
+                        {rec.brand_name || med?.brand_name || "—"}
+                      </td>
+                      <td className="px-3 py-2 font-mono">
+                        <span className="inline-block rounded-md bg-neutral-100 border border-neutral-200 px-2 py-0.5 text-[11px] font-bold text-neutral-800">
+                          {rec.batch_number || "—"}
+                        </span>
+                      </td>
+                      <td className="px-3 py-2 text-right font-black text-neutral-900">
+                        {formatNumber(rec.quantity || 0)}
+                      </td>
+                      <td className="px-3 py-2 text-right font-medium text-neutral-700">
+                        {rec.unit_cost != null ? formatCurrency(rec.unit_cost) : "—"}
+                      </td>
+                      <td className="px-3 py-2 text-center font-semibold text-neutral-800">
+                        {rec.date_received ? formatDate(rec.date_received) : "—"}
+                      </td>
+                      <td className="px-3 py-2 text-center font-medium text-neutral-700">
+                        {rec.expiration_date ? formatDate(rec.expiration_date) : "—"}
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+
+          <label className="flex items-start gap-2.5 border-t border-amber-200 bg-amber-50/90 px-4 py-3 cursor-pointer select-none">
+            <input
+              type="checkbox"
+              checked={duplicatePoConfirmed}
+              onChange={(e) => onToggleDuplicatePoConfirm?.(e.target.checked)}
+              className="mt-0.5 h-4 w-4 rounded border-amber-400 text-amber-700 focus:ring-amber-500 cursor-pointer"
+            />
+            <span className="text-xs font-bold text-amber-950 leading-snug">
+              I have reviewed the existing entries for PO{" "}
+              <span className="font-mono underline">{formValues.po_number?.trim()}</span> above and
+              confirm this is a separate/additional stock delivery (not a duplicate recording).
+            </span>
+          </label>
+        </div>
+      )}
 
       {/* Medicines Preview Table */}
       <div className="rounded-xl border border-neutral-200 bg-white shadow-2xs overflow-hidden">

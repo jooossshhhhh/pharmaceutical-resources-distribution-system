@@ -35,7 +35,6 @@ import {
   isDisposedLot,
   isLotExpired,
   isLotNumberUsed,
-  isPoNumberUsed,
   isReturnedLot,
   isStrictlyFutureDate,
   mergeRemoteInventoryMetadata,
@@ -1302,10 +1301,6 @@ export function useInventoryData({ isBhw = false }) {
         return "Purchase Order (PO) number is required.";
       }
 
-      if (isPoNumberUsed(formValues.po_number, inventory, null, formValues.facility_id)) {
-        return `Purchase Order (PO) number "${formValues.po_number}" is already used in existing inventory. PO numbers must be unique.`;
-      }
-
       if (!formValues.supplier_name?.trim()) {
         return "Supplier name is required for this Purchase Order.";
       }
@@ -1393,18 +1388,6 @@ export function useInventoryData({ isBhw = false }) {
       isLotNumberUsed(formValues.batch_number, inventory, selectedItem?.id, formValues.facility_id)
     ) {
       return `Lot Number "${formValues.batch_number}" is already used in another inventory record.`;
-    }
-
-    const isPoChanged =
-      isEditing &&
-      normalizePoNumber(formValues.po_number) !== normalizePoNumber(selectedItem?.po_number);
-
-    if (
-      (!isEditing || isPoChanged) &&
-      formValues.po_number &&
-      isPoNumberUsed(formValues.po_number, inventory, selectedItem?.id, formValues.facility_id)
-    ) {
-      return `Purchase Order (PO) number "${formValues.po_number}" is already used in another inventory record.`;
     }
 
     if (Number(formValues.quantity) < 0 || formValues.quantity === "") {
