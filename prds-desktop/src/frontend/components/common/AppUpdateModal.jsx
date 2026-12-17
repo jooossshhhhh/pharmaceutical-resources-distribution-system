@@ -22,7 +22,7 @@ import {
 
 export default function AppUpdateModal({ isOpen, onClose, initialCheck = true }) {
   const [status, setStatus] = useState("checking"); // 'checking' | 'up_to_date' | 'update_available' | 'downloading' | 'ready_to_restart' | 'error'
-  const [currentVersion, setCurrentVersion] = useState("1.2.1");
+  const [currentVersion, setCurrentVersion] = useState("1.2.2");
   const [newVersion, setNewVersion] = useState(null);
   const [releaseDate, setReleaseDate] = useState("");
   const [releaseNotes, setReleaseNotes] = useState("");

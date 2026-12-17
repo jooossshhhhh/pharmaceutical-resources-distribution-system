@@ -24,7 +24,7 @@ export default function SystemPreferencesModal({ isOpen, onClose }) {
   const [isPickingFolder, setIsPickingFolder] = useState(false);
   const [showFolderModal, setShowFolderModal] = useState(false);
   const [showUpdateModal, setShowUpdateModal] = useState(false);
-  const [appVersion, setAppVersion] = useState("1.2.1");
+  const [appVersion, setAppVersion] = useState("1.2.2");
 
   const [initialScale, setInitialScale] = useState("medium");
   const [uiScale, setUiScale] = useState("medium");

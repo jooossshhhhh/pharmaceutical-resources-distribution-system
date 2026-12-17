@@ -158,21 +158,36 @@ export const getTomorrowDateString = (referenceDate = new Date()) => {
   return `${year}-${month}-${day}`;
 };
 
-export const isPoNumberUsed = (poNumber, existingInventory = [], excludeId = null, facilityId = null) => {
+export const getExistingRecordsByPoNumber = (
+  poNumber,
+  existingInventory = [],
+  excludeId = null,
+  facilityId = null
+) => {
   const normalized = normalizePoNumber(poNumber).toUpperCase();
-  if (!normalized) return false;
+  if (!normalized || !Array.isArray(existingInventory)) return [];
 
-  return existingInventory.some((item) => {
-    if (excludeId && String(item?.id) === String(excludeId)) {
-      return false;
-    }
-    if (facilityId && item?.facility_id && String(item.facility_id) !== String(facilityId)) {
-      return false;
-    }
-    const itemPo = normalizePoNumber(item?.po_number).toUpperCase();
-    return itemPo === normalized;
-  });
+  return existingInventory
+    .filter((item) => {
+      if (excludeId && String(item?.id) === String(excludeId)) {
+        return false;
+      }
+      if (facilityId && item?.facility_id && String(item.facility_id) !== String(facilityId)) {
+        return false;
+      }
+      const itemPo = normalizePoNumber(item?.po_number).toUpperCase();
+      return itemPo === normalized;
+    })
+    .sort((a, b) => {
+      const dateA = String(a?.date_received || "");
+      const dateB = String(b?.date_received || "");
+      if (dateA !== dateB) return dateB.localeCompare(dateA);
+      return String(a?.batch_number || "").localeCompare(String(b?.batch_number || ""));
+    });
 };
+
+export const isPoNumberUsed = (poNumber, existingInventory = [], excludeId = null, facilityId = null) =>
+  getExistingRecordsByPoNumber(poNumber, existingInventory, excludeId, facilityId).length > 0;
 
 export const isLotNumberUsed = (lotNumber, existingInventory = [], excludeId = null, facilityId = null) => {
   const normalized = normalizeLotNumber(lotNumber);

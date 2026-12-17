@@ -115,7 +115,7 @@ function generateLatestManifest() {
 
     const manifest = {
       version,
-      notes: `PRDS Naga Desktop v${version} — Minor stability fixes and production maintenance update.`,
+      notes: `PRDS Naga Desktop v${version} — Duplicate PO number review & confirmation in Add Stock preview for staggered CHO deliveries, and optional Category field when adding or editing medicines.`,
       pub_date: new Date().toISOString(),
       platforms: {
         "windows-x86_64": {

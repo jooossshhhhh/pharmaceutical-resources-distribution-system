@@ -240,8 +240,6 @@ export default function MedicinesModule() {
       setFieldErrors((prev) => ({ ...prev, unit_of_measure: "Unit is required." }));
     } else if (name === "dosage" && !trimmed) {
       setFieldErrors((prev) => ({ ...prev, dosage: "Dosage is required." }));
-    } else if (name === "categories" && parseMedicineCategories(value).length === 0) {
-      setFieldErrors((prev) => ({ ...prev, categories: "Category is required." }));
     }
   };
 
@@ -256,10 +254,6 @@ export default function MedicinesModule() {
 
     if (!formValues.dosage.trim()) {
       return "Dosage is required.";
-    }
-
-    if (parseMedicineCategories(formValues.categories).length === 0) {
-      return "Category is required.";
     }
 
     return "";

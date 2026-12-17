@@ -104,7 +104,7 @@ export default function MedicineFormModal({
                 showCustomUnit={showCustomUnit}
               />
               <Field
-                label="Category"
+                label="Category (Optional)"
                 name="categories"
                 value={formValues.categories}
                 onChange={onChange}
@@ -112,7 +112,6 @@ export default function MedicineFormModal({
                 disabled={isReadOnly}
                 error={fieldErrors.categories}
                 placeholder="e.g., Anti-Infectives, HIV Program"
-                required
               />
             </div>
           </section>

@@ -26,6 +26,7 @@ import {
   isDisposedLot,
   isLotExpired,
   isLotNumberUsed,
+  getExistingRecordsByPoNumber,
   isPoNumberUsed,
   isReturnedLot,
   mergeRemoteInventoryMetadata,
@@ -401,6 +402,32 @@ test("isPoNumberUsed respects excludeId and facilityId scoping", () => {
 
   // Brand new PO -> false
   assert.equal(isPoNumberUsed("PO-NEW-1234", inventory, null, "cho-1"), false);
+});
+
+test("getExistingRecordsByPoNumber returns matching facility lots sorted by date_received desc", () => {
+  const inventory = [
+    { id: "rec-1", facility_id: "cho-1", po_number: "12-12-25", batch_number: "LOT-A", date_received: "2026-11-10" },
+    { id: "rec-2", facility_id: "cho-1", po_number: " 12-12-25 ", batch_number: "LOT-B", date_received: "2026-12-15" },
+    { id: "rec-3", facility_id: "bhw-1", po_number: "12-12-25", batch_number: "LOT-C", date_received: "2026-12-16" },
+    { id: "rec-4", facility_id: "cho-1", po_number: "05-024-24", batch_number: "LOT-D", date_received: "2026-12-17" },
+  ];
+
+  const matches = getExistingRecordsByPoNumber("12-12-25", inventory, null, "cho-1");
+  assert.deepEqual(
+    matches.map((m) => m.id),
+    ["rec-2", "rec-1"]
+  );
+
+  // Respects excludeId
+  const excluded = getExistingRecordsByPoNumber("12-12-25", inventory, "rec-2", "cho-1");
+  assert.deepEqual(
+    excluded.map((m) => m.id),
+    ["rec-1"]
+  );
+
+  // Empty or non-matching PO returns []
+  assert.deepEqual(getExistingRecordsByPoNumber("", inventory, null, "cho-1"), []);
+  assert.deepEqual(getExistingRecordsByPoNumber("99-99-99", inventory, null, "cho-1"), []);
 });
 
 test("buildInventoryMedicineRows resolves brand_name from lots onto grouped row", () => {
