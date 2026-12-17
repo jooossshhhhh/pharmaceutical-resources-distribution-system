@@ -1,8 +1,6 @@
 import { useMemo, useState } from "react";
 import {
   AlertTriangle,
-  Check,
-  Folder,
   Layers,
   Minus,
   Search,
@@ -14,26 +12,12 @@ import { formatNumber } from "@shared/utils/dashboardUtils";
 import { getSimpleStockStatus } from "@shared/utils/forecastingUtils";
 
 export default function MedicineSelectList({
-  mode = "medicine",
-  onModeChange,
   medicines = [],
   selectedMedicineId = "",
   onSelectMedicine,
-  categories = [],
-  selectedCategory = "",
-  onSelectCategory,
 }) {
   const [query, setQuery] = useState("");
   const [statusFilter, setStatusFilter] = useState("all"); // "all" | "low" | "rising"
-
-  // Reset query and filter when switching tabs
-  const handleTabChange = (newMode) => {
-    if (newMode !== mode) {
-      setQuery("");
-      setStatusFilter("all");
-      onModeChange?.(newMode);
-    }
-  };
 
   // Medicine items filtered by query & quick filter
   const filteredMedicines = useMemo(() => {
@@ -41,7 +25,7 @@ export default function MedicineSelectList({
     return medicines.filter((m) => {
       // 1. Text filter
       if (q) {
-        const full = `${m.genericName || ""} ${m.brandName || ""} ${m.dosage || ""} ${m.category || ""}`.toLowerCase();
+        const full = `${m.genericName || ""} ${m.brandName || ""} ${m.dosage || ""}`.toLowerCase();
         if (!full.includes(q)) return false;
       }
 
@@ -61,16 +45,6 @@ export default function MedicineSelectList({
       return true;
     });
   }, [medicines, query, statusFilter]);
-
-  // Category items filtered by query
-  const filteredCategories = useMemo(() => {
-    const q = query.trim().toLowerCase();
-    if (!q) return categories;
-    return categories.filter((c) => {
-      const catName = typeof c === "string" ? c : c.category;
-      return String(catName).toLowerCase().includes(q);
-    });
-  }, [categories, query]);
 
   const getStatusBadge = (med) => getSimpleStockStatus(med);
 
@@ -96,38 +70,12 @@ export default function MedicineSelectList({
           <div className="flex items-center gap-1.5">
             <Layers className="h-4 w-4 text-[#1F4E5A]" />
             <h2 className="text-[11px] font-black uppercase tracking-wider text-[#1B2B30]">
-              {mode === "category" ? "Categories" : "Medicines"}
+              Medicines
             </h2>
           </div>
           <span className="inline-flex items-center rounded-md bg-[#E5EFF1] px-1.5 py-0.5 text-[10px] font-black text-[#1F4E5A]">
-            {mode === "category" ? categories.length : medicines.length}
+            {medicines.length}
           </span>
-        </div>
-
-        {/* Mode Switch: [ Medicine ] [ Category ] */}
-        <div className="grid grid-cols-2 rounded-lg bg-[#E5EFF1] p-0.5 text-xs font-bold">
-          <button
-            type="button"
-            onClick={() => handleTabChange("medicine")}
-            className={`rounded-md px-2 py-1.5 transition cursor-pointer ${
-              mode === "medicine"
-                ? "bg-[#F9FBFB] text-[#1F4E5A] shadow-xs"
-                : "text-[#5B7077] hover:text-[#1B2B30]"
-            }`}
-          >
-            By Medicine
-          </button>
-          <button
-            type="button"
-            onClick={() => handleTabChange("category")}
-            className={`rounded-md px-2 py-1.5 transition cursor-pointer ${
-              mode === "category"
-                ? "bg-[#F9FBFB] text-[#1F4E5A] shadow-xs"
-                : "text-[#5B7077] hover:text-[#1B2B30]"
-            }`}
-          >
-            By Category
-          </button>
         </div>
 
         {/* Search Input (Filters list below directly) */}
@@ -137,11 +85,7 @@ export default function MedicineSelectList({
             type="text"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            placeholder={
-              mode === "category"
-                ? "Filter categories..."
-                : "Search medicine or category..."
-            }
+            placeholder="Search medicine..."
             className="h-8.5 w-full rounded-lg border border-[#CFDDE0] bg-[#F4F8F8] pl-8 pr-8 text-xs font-semibold text-[#1B2B30] outline-none transition placeholder:text-[#5B7077] focus:border-[#1F4E5A] focus:ring-2 focus:ring-[#1F4E5A]/20"
           />
           {query && (
@@ -156,9 +100,8 @@ export default function MedicineSelectList({
           )}
         </div>
 
-        {/* Quick Filter Chips (Medicine Mode Only) */}
-        {mode === "medicine" && (
-          <div className="flex items-center gap-1.5 pt-0.5">
+        {/* Quick Filter Chips */}
+        <div className="flex items-center gap-1.5 pt-0.5">
             <button
               type="button"
               onClick={() => setStatusFilter("all")}
@@ -195,13 +138,11 @@ export default function MedicineSelectList({
               Rising ({risingCount})
             </button>
           </div>
-        )}
       </div>
 
-      {/* Interactive Medicine/Category List */}
+      {/* Interactive Medicine List */}
       <div className="max-h-[460px] overflow-y-auto divide-y divide-[#CFDDE0]/50 pr-0.5 custom-scrollbar">
-        {mode === "medicine" ? (
-          filteredMedicines.length === 0 ? (
+        {filteredMedicines.length === 0 ? (
             <div className="p-8 text-center">
               <p className="text-xs font-semibold text-[#5B7077]">No medicines match filters</p>
               {(query || statusFilter !== "all") && (
@@ -273,59 +214,7 @@ export default function MedicineSelectList({
                 </button>
               );
             })
-          )
-        ) : (
-          filteredCategories.length === 0 ? (
-            <div className="p-8 text-center">
-              <p className="text-xs font-semibold text-[#5B7077]">No categories match filters</p>
-              {query && (
-                <button
-                  type="button"
-                  onClick={() => setQuery("")}
-                  className="mt-2 text-xs font-bold text-[#1F4E5A] hover:underline cursor-pointer"
-                >
-                  Clear search
-                </button>
-              )}
-            </div>
-          ) : (
-            filteredCategories.map((c) => {
-              const catName = typeof c === "string" ? c : c.category;
-              const catCount = typeof c === "string" ? null : c.count;
-              const isSelected = catName === selectedCategory;
-
-              return (
-                <button
-                  key={catName}
-                  type="button"
-                  onClick={() => onSelectCategory(catName)}
-                  className={`group flex w-full items-center justify-between px-3.5 py-2.5 text-left transition cursor-pointer ${
-                    isSelected
-                      ? "border-l-4 border-[#1F4E5A] bg-[#EBF3F5]"
-                      : "border-l-4 border-transparent hover:bg-[#F4F8F8]"
-                  }`}
-                >
-                  <div className="flex items-center gap-2 min-w-0 flex-1 pr-2">
-                    <Folder className={`h-3.5 w-3.5 shrink-0 ${isSelected ? "text-[#1F4E5A]" : "text-[#5B7077]"}`} />
-                    <p
-                      className={`truncate text-xs font-bold ${
-                        isSelected ? "text-[#1F4E5A]" : "text-[#1B2B30] group-hover:text-[#1F4E5A]"
-                      }`}
-                    >
-                      {catName}
-                    </p>
-                  </div>
-
-                  {catCount != null && (
-                    <span className="shrink-0 rounded-md bg-[#E5EFF1] px-1.5 py-0.5 text-[10px] font-black text-[#1F4E5A]">
-                      {catCount} {catCount === 1 ? "item" : "items"}
-                    </span>
-                  )}
-                </button>
-              );
-            })
-          )
-        )}
+          )}
       </div>
     </section>
   );

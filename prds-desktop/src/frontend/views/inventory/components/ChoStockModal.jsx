@@ -23,6 +23,7 @@ import {
   calculatePoTotals,
   formatCurrency,
   formatDate,
+  formatDecimalInputWithCommas,
   formatNumber,
   getExistingRecordsByPoNumber,
   getThresholdCalculationDetails,
@@ -35,6 +36,7 @@ import {
   isLotNumberUsed,
   isStrictlyFutureDate,
   normalizeLotNumber,
+  parseDecimalInputString,
 } from "@shared/utils/inventoryUtils";
 import { formatMedicineCategories } from "@shared/utils/medicineUtils";
 
@@ -800,14 +802,14 @@ export function ChoStockModal({
                                           ₱
                                         </span>
                                         <input
-                                          type="number"
+                                          type="text"
+                                          inputMode="decimal"
                                           autoComplete="off"
-                                          min="0"
-                                          step="0.01"
                                           placeholder="0.00"
-                                          value={item.unit_cost}
+                                          value={formatDecimalInputWithCommas(item.unit_cost)}
                                           onChange={(e) => {
-                                            onPoItemChange(item.id, "unit_cost", e.target.value);
+                                            const raw = parseDecimalInputString(e.target.value);
+                                            onPoItemChange(item.id, "unit_cost", raw);
                                             clearItemError(itemId, "unit_cost");
                                           }}
                                           className={`h-10 w-full rounded-lg border bg-white pl-7 pr-3 text-sm font-bold text-[#0d1117] outline-none transition placeholder:text-neutral-400 ${
@@ -1064,12 +1066,14 @@ export function ChoStockModal({
                       <Field
                         label="Unit Cost (₱)"
                         name="unit_cost"
-                        type="number"
-                        min="0"
-                        step="0.01"
+                        type="text"
+                        inputMode="decimal"
                         placeholder="0.00"
-                        value={formValues.unit_cost ?? ""}
-                        onChange={onChange}
+                        value={formatDecimalInputWithCommas(formValues.unit_cost ?? "")}
+                        onChange={(e) => {
+                          const raw = parseDecimalInputString(e.target.value);
+                          onChange({ target: { name: "unit_cost", value: raw } });
+                        }}
                       />
                     </div>
 
@@ -1517,8 +1521,10 @@ function SearchableMedicinePicker({
 }) {
   const [isOpen, setIsOpen] = useState(false);
   const [searchTerm, setSearchTerm] = useState("");
+  const [highlightedIndex, setHighlightedIndex] = useState(0);
   const containerRef = useRef(null);
   const inputRef = useRef(null);
+  const optionRefs = useRef([]);
 
   const selectedMedicine = useMemo(() => {
     return medicines.find((m) => m.id === value) || null;
@@ -1622,6 +1628,8 @@ function SearchableMedicinePicker({
 
   const handleFocus = () => {
     if (!disabled) {
+      const selectedIdx = filteredMedicines.findIndex((m) => m.id === value);
+      setHighlightedIndex(selectedIdx >= 0 ? selectedIdx : 0);
       setIsOpen(true);
       inputRef.current?.select();
     }
@@ -1630,6 +1638,7 @@ function SearchableMedicinePicker({
   const handleInputChange = (e) => {
     const nextVal = e.target.value;
     setSearchTerm(nextVal);
+    setHighlightedIndex(0);
     if (!isOpen) {
       setIsOpen(true);
     }
@@ -1642,15 +1651,54 @@ function SearchableMedicinePicker({
     }
   };
 
+  const activeIndex =
+    filteredMedicines.length > 0
+      ? Math.min(Math.max(highlightedIndex, 0), filteredMedicines.length - 1)
+      : -1;
+
+  useEffect(() => {
+    if (!isOpen || activeIndex < 0) return;
+    const activeEl = optionRefs.current[activeIndex];
+    if (activeEl && typeof activeEl.scrollIntoView === "function") {
+      activeEl.scrollIntoView({ block: "nearest" });
+    }
+  }, [isOpen, activeIndex]);
+
   const handleInputKeyDown = (e) => {
-    if (e.key === "Enter") {
+    if (e.key === "ArrowDown") {
       e.preventDefault();
-      if (isOpen && filteredMedicines.length > 0) {
-        handleSelect(filteredMedicines[0]);
+      if (!isOpen) {
+        const selectedIdx = filteredMedicines.findIndex((m) => m.id === value);
+        setHighlightedIndex(selectedIdx >= 0 ? selectedIdx : 0);
+        setIsOpen(true);
+        return;
       }
-    } else if (e.key === "ArrowDown" && !isOpen) {
+      if (filteredMedicines.length > 0) {
+        setHighlightedIndex((prev) => {
+          const current = Math.min(Math.max(prev, 0), filteredMedicines.length - 1);
+          return (current + 1) % filteredMedicines.length;
+        });
+      }
+    } else if (e.key === "ArrowUp") {
       e.preventDefault();
-      setIsOpen(true);
+      if (!isOpen) {
+        setHighlightedIndex(Math.max(filteredMedicines.length - 1, 0));
+        setIsOpen(true);
+        return;
+      }
+      if (filteredMedicines.length > 0) {
+        setHighlightedIndex((prev) => {
+          const current = Math.min(Math.max(prev, 0), filteredMedicines.length - 1);
+          return (current - 1 + filteredMedicines.length) % filteredMedicines.length;
+        });
+      }
+    } else if (e.key === "Enter") {
+      e.preventDefault();
+      if (isOpen && activeIndex >= 0 && filteredMedicines[activeIndex]) {
+        handleSelect(filteredMedicines[activeIndex]);
+      }
+    } else if (e.key === "Tab") {
+      setIsOpen(false);
     }
   };
 
@@ -1733,18 +1781,25 @@ function SearchableMedicinePicker({
                 </p>
               </div>
             ) : (
-              filteredMedicines.map((medicine) => {
+              filteredMedicines.map((medicine, idx) => {
                 const isSelected = medicine.id === value;
+                const isHighlighted = idx === activeIndex;
                 return (
                   <button
                     key={medicine.id}
+                    ref={(el) => {
+                      optionRefs.current[idx] = el;
+                    }}
                     type="button"
+                    onMouseEnter={() => setHighlightedIndex(idx)}
                     onMouseDown={(e) => {
                       e.preventDefault();
                       handleSelect(medicine);
                     }}
                     className={`flex w-full items-center justify-between gap-2 rounded-lg px-3 py-2 text-left transition cursor-pointer ${
-                      isSelected
+                      isHighlighted
+                        ? "bg-emerald-100/80 ring-1 ring-inset ring-emerald-300 text-emerald-950"
+                        : isSelected
                         ? "bg-emerald-50 font-bold text-emerald-900"
                         : "text-neutral-800 hover:bg-neutral-50"
                     }`}
