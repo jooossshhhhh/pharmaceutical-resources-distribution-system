@@ -27,7 +27,9 @@ import {
   isLotExpired,
   isLotNumberUsed,
   formatDecimalInputWithCommas,
+  getExistingRecordsByLotNumber,
   getExistingRecordsByPoNumber,
+  isLotNumberUsedInPo,
   isPoNumberUsed,
   parseDecimalInputString,
   isReturnedLot,
@@ -385,6 +387,48 @@ test("isLotNumberUsed respects excludeId and facilityId scoping", () => {
 
   // Normalization works (spaces and hyphens stripped, case insensitive)
   assert.equal(isLotNumberUsed("4324-fa4", inventory, null, "cho-1"), true);
+});
+
+test("getExistingRecordsByLotNumber and isLotNumberUsedInPo distinguish same PO vs different PO", () => {
+  const inventory = [
+    {
+      id: "lot-1",
+      facility_id: "cho-1",
+      medicine_id: "med-1",
+      batch_number: "E254728A",
+      po_number: "12-12-25",
+      date_received: "2026-11-15",
+    },
+    {
+      id: "lot-2",
+      facility_id: "cho-1",
+      medicine_id: "med-1",
+      batch_number: "E254728A",
+      po_number: "01-10-26",
+      date_received: "2026-12-10",
+    },
+    {
+      id: "lot-3",
+      facility_id: "bhw-1",
+      medicine_id: "med-1",
+      batch_number: "E254728A",
+      po_number: "12-12-25",
+      date_received: "2026-12-12",
+    },
+  ];
+
+  const matches = getExistingRecordsByLotNumber("e254-728a", inventory, null, "cho-1");
+  assert.deepEqual(
+    matches.map((m) => m.id),
+    ["lot-2", "lot-1"]
+  );
+
+  // Same lot + same PO -> true (hard-blocked duplicate)
+  assert.equal(isLotNumberUsedInPo("E254728A", "12-12-25", inventory, null, "cho-1"), true);
+  // Same lot + different PO -> false (allowed with Preview review)
+  assert.equal(isLotNumberUsedInPo("E254728A", "02-20-26", inventory, null, "cho-1"), false);
+  // Editing lot-1 keeping its own PO -> false
+  assert.equal(isLotNumberUsedInPo("E254728A", "12-12-25", inventory, "lot-1", "cho-1"), false);
 });
 
 test("isPoNumberUsed respects excludeId and facilityId scoping", () => {

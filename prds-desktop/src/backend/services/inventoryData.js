@@ -34,7 +34,7 @@ import {
   isCommercialInventoryRow,
   isDisposedLot,
   isLotExpired,
-  isLotNumberUsed,
+  isLotNumberUsedInPo,
   isReturnedLot,
   isStrictlyFutureDate,
   mergeRemoteInventoryMetadata,
@@ -1333,8 +1333,16 @@ export function useInventoryData({ isBhw = false }) {
         }
         seenLots.add(normLot);
 
-        if (isLotNumberUsed(item.batch_number, inventory, null, formValues.facility_id)) {
-          return `Line #${rowNum}: Lot Number "${item.batch_number}" is already used in existing inventory. Lot numbers must be unique.`;
+        if (
+          isLotNumberUsedInPo(
+            item.batch_number,
+            formValues.po_number,
+            inventory,
+            null,
+            formValues.facility_id
+          )
+        ) {
+          return `Line #${rowNum}: Lot Number "${item.batch_number}" is already used under PO "${formValues.po_number}" in existing inventory.`;
         }
 
         if (item.quantity === "" || Number(item.quantity) <= 0) {
@@ -1385,9 +1393,15 @@ export function useInventoryData({ isBhw = false }) {
     if (
       (!isEditing || isLotChanged) &&
       formValues.batch_number &&
-      isLotNumberUsed(formValues.batch_number, inventory, selectedItem?.id, formValues.facility_id)
+      isLotNumberUsedInPo(
+        formValues.batch_number,
+        formValues.po_number,
+        inventory,
+        selectedItem?.id,
+        formValues.facility_id
+      )
     ) {
-      return `Lot Number "${formValues.batch_number}" is already used in another inventory record.`;
+      return `Lot Number "${formValues.batch_number}" is already used under PO "${formValues.po_number || "None"}" in another inventory record.`;
     }
 
     if (Number(formValues.quantity) < 0 || formValues.quantity === "") {
