@@ -26,8 +26,10 @@ import {
   isDisposedLot,
   isLotExpired,
   isLotNumberUsed,
+  formatDecimalInputWithCommas,
   getExistingRecordsByPoNumber,
   isPoNumberUsed,
+  parseDecimalInputString,
   isReturnedLot,
   mergeRemoteInventoryMetadata,
   normalizeLotNumber,
@@ -428,6 +430,20 @@ test("getExistingRecordsByPoNumber returns matching facility lots sorted by date
   // Empty or non-matching PO returns []
   assert.deepEqual(getExistingRecordsByPoNumber("", inventory, null, "cho-1"), []);
   assert.deepEqual(getExistingRecordsByPoNumber("99-99-99", inventory, null, "cho-1"), []);
+});
+
+test("formatDecimalInputWithCommas and parseDecimalInputString handle thousands and decimals cleanly", () => {
+  assert.equal(parseDecimalInputString("6,213"), "6213");
+  assert.equal(parseDecimalInputString("6,213.50"), "6213.50");
+  assert.equal(parseDecimalInputString("₱ 12,345.67899"), "12345.6789");
+  assert.equal(parseDecimalInputString("6,213."), "6213.");
+  assert.equal(parseDecimalInputString(""), "");
+
+  assert.equal(formatDecimalInputWithCommas("6213"), "6,213");
+  assert.equal(formatDecimalInputWithCommas("6213.50"), "6,213.50");
+  assert.equal(formatDecimalInputWithCommas("6213."), "6,213.");
+  assert.equal(formatDecimalInputWithCommas(1234567.89), "1,234,567.89");
+  assert.equal(formatDecimalInputWithCommas(""), "");
 });
 
 test("buildInventoryMedicineRows resolves brand_name from lots onto grouped row", () => {

@@ -24,7 +24,7 @@ export default function SystemPreferencesModal({ isOpen, onClose }) {
   const [isPickingFolder, setIsPickingFolder] = useState(false);
   const [showFolderModal, setShowFolderModal] = useState(false);
   const [showUpdateModal, setShowUpdateModal] = useState(false);
-  const [appVersion, setAppVersion] = useState("1.2.2");
+  const [appVersion, setAppVersion] = useState("1.2.3");
 
   const [initialScale, setInitialScale] = useState("medium");
   const [uiScale, setUiScale] = useState("medium");
@@ -63,27 +63,6 @@ export default function SystemPreferencesModal({ isOpen, onClose }) {
     applyUiScale(initialScale);
     onClose();
   }, [initialScale, onClose]);
-
-  useEffect(() => {
-    if (!isOpen) return undefined;
-    const handleKeyDown = (event) => {
-      if (event.key !== "Escape") return;
-      if (showFolderModal) {
-        event.preventDefault();
-        setShowFolderModal(false);
-        return;
-      }
-      if (showUpdateModal) {
-        event.preventDefault();
-        setShowUpdateModal(false);
-        return;
-      }
-      event.preventDefault();
-      handleCancel();
-    };
-    window.addEventListener("keydown", handleKeyDown);
-    return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [isOpen, showFolderModal, showUpdateModal, handleCancel]);
 
   if (!isOpen) return null;
 

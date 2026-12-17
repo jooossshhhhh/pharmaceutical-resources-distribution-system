@@ -31,7 +31,6 @@ import { isCurrentNetworkOnline } from "@backend/sync/networkStatus";
 import { formatUserFacingError } from "@backend/sync/syncUtils";
 import { formatDateTime, formatNumber } from "@shared/utils/dashboardUtils";
 import {
-  buildCategoryForecastRows,
   buildFacilityStockComparison,
   buildForecastAnalytics,
   buildMedicineActionFindings,
@@ -42,7 +41,6 @@ import {
   getSimpleStockStatus,
 } from "@shared/utils/forecastingUtils";
 import { buildForecastPrintTitle } from "@shared/utils/forecastingPrintUtils";
-import { parseMedicineCategories } from "@shared/utils/medicineUtils";
 import { isChoFacility } from "@shared/utils/facilityUtils";
 
 import ForecastingProjectionChart from "./components/charts/ForecastingProjectionChart";
@@ -122,8 +120,6 @@ export default function ForecastingModule() {
   );
 
   // Filters
-  const [selectionMode, setSelectionMode] = useState("medicine"); // "medicine" | "category"
-  const [selectedCategory, setSelectedCategory] = useState("");
   const [monthHorizon, setMonthHorizon] = useState(6); // 3, 6, or 12 months
   const [selectedMedicineId, setSelectedMedicineId] = useState("");
   const [choFacilityId, setChoFacilityId] = useState(profile?.facility_id || "");
@@ -559,26 +555,6 @@ export default function ForecastingModule() {
     [programMedicineRows, medicinesById, selectedFacilityId]
   );
 
-  const categoriesWithCounts = useMemo(() => {
-    const counts = new Map();
-    catalogMedicines.forEach((med) => {
-      const cats = parseMedicineCategories(med.categories);
-      cats.forEach((cat) => {
-        counts.set(cat, (counts.get(cat) || 0) + 1);
-      });
-    });
-
-    return [...counts.entries()]
-      .map(([category, count]) => ({ category, count }))
-      .sort((a, b) => a.category.localeCompare(b.category));
-  }, [catalogMedicines]);
-
-  const categoryOptions = useMemo(() => {
-    return categoriesWithCounts.map((c) => c.category);
-  }, [categoriesWithCounts]);
-
-  const effectiveCategory = selectedCategory || categoryOptions[0] || "";
-
   const selectedFacilityObj = useMemo(
     () => facilities.find((facility) => facility.id === selectedFacilityId) || null,
     [facilities, selectedFacilityId]
@@ -632,49 +608,6 @@ export default function ForecastingModule() {
     return baseAnalytics?.trendingMedicines || [];
   }, [baseAnalytics]);
 
-  // Category aggregate analytics when in category mode (only affects the graph!)
-  const categoryForecastRow = useMemo(() => {
-    if (selectionMode !== "category" || !effectiveCategory) return null;
-
-    const catRows = buildCategoryForecastRows({
-      category: effectiveCategory,
-      dispensingRows: scopedDispensingRows,
-      forecastRows: scopedForecastRows,
-      inventoryRows: scopedInventoryRows,
-      thresholdRows: scopedThresholdRows,
-      pendingRequestRows: effectivePendingRequestRows,
-      programRows: scopedProgramMedicineRows,
-      medicines: catalogMedicines,
-    });
-
-    const catTrends = buildMedicineTrendRows({
-      ...catRows,
-      facilities: scopedFacilities,
-      medicines: catalogMedicines,
-      monthWindow: monthHorizon,
-      isCho: !isBhw,
-      targetIsChoFacility,
-      referenceDate,
-    });
-
-    return catTrends?.[0] || null;
-  }, [
-    selectionMode,
-    effectiveCategory,
-    scopedDispensingRows,
-    scopedForecastRows,
-    scopedInventoryRows,
-    scopedThresholdRows,
-    effectivePendingRequestRows,
-    scopedProgramMedicineRows,
-    scopedFacilities,
-    catalogMedicines,
-    monthHorizon,
-    isBhw,
-    targetIsChoFacility,
-    referenceDate,
-  ]);
-
   // Set default selected medicine
   useEffect(() => {
     if (allTrendingMedicines.length > 0) {
@@ -690,29 +623,14 @@ export default function ForecastingModule() {
     return undefined;
   }, [allTrendingMedicines, selectedMedicineId]);
 
-  // Set default selected category
-  useEffect(() => {
-    if (!selectedCategory && categoryOptions.length > 0) {
-      const nextCategory = categoryOptions[0];
-      const timer = setTimeout(() => {
-        setSelectedCategory(nextCategory);
-      }, 0);
-      return () => clearTimeout(timer);
-    }
-    return undefined;
-  }, [categoryOptions, selectedCategory]);
-
-  // Currently selected row driving the graph & action findings (category aggregate OR individual medicine)
+  // Currently selected medicine driving the graph & action findings
   const selectedRow = useMemo(() => {
-    if (selectionMode === "category") {
-      return categoryForecastRow;
-    }
     return (
       allTrendingMedicines.find((r) => r.medicineId === selectedMedicineId) ||
       allTrendingMedicines[0] ||
       null
     );
-  }, [selectionMode, categoryForecastRow, allTrendingMedicines, selectedMedicineId]);
+  }, [allTrendingMedicines, selectedMedicineId]);
 
   // Chart data for selected row (affects the graph only)
   const chartSeriesData = useMemo(() => {
@@ -739,9 +657,9 @@ export default function ForecastingModule() {
     return buildMedicineActionFindings(selectedRow, { isCho: !isBhw, targetIsChoFacility });
   }, [isBhw, selectedRow, targetIsChoFacility]);
 
-  // Individual medicine used for Barangay Health Stations Stock Check (unaffected by category filtering)
+  // Individual medicine used for Barangay Health Stations Stock Check
   const stockComparisonMedicine = useMemo(() => {
-    if (selectionMode === "medicine" && selectedRow?.medicineId && !selectedRow.medicineId.startsWith("category:")) {
+    if (selectedRow?.medicineId && !selectedRow.medicineId.startsWith("category:")) {
       return selectedRow;
     }
     return (
@@ -749,7 +667,7 @@ export default function ForecastingModule() {
       allTrendingMedicines[0] ||
       null
     );
-  }, [selectionMode, selectedRow, allTrendingMedicines, selectedMedicineId]);
+  }, [selectedRow, allTrendingMedicines, selectedMedicineId]);
 
   // Cross-facility stock balance for Barangay Health Stations only (excludes CHO Central Office)
   const facilityStockBalance = useMemo(() => {
@@ -870,12 +788,9 @@ export default function ForecastingModule() {
         thresholdVal > 0 &&
         (maxChartVal === 0 || thresholdVal <= Math.max(maxChartVal * 2.5, 100));
 
-      const selectedTitle =
-        selectionMode === "category"
-          ? `Category: ${effectiveCategory}`
-          : selectedRow
-          ? `${selectedRow.genericName} ${selectedRow.dosage || ""}`.trim()
-          : "Medicine Forecast";
+      const selectedTitle = selectedRow
+        ? `${selectedRow.genericName} ${selectedRow.dosage || ""}`.trim()
+        : "Medicine Forecast";
 
       const printedByLabel = [
         profile?.full_name || [profile?.first_name, profile?.last_name].filter(Boolean).join(" "),
@@ -897,7 +812,7 @@ export default function ForecastingModule() {
         increasingCount: analytics.increasingCount ?? 0,
         avgForecastAccuracy: analytics.avgForecastAccuracy ?? null,
         selectedTitle,
-        selectedCategory: selectionMode === "category" ? "" : selectedRow?.category || "",
+        selectedCategory: selectedRow?.category || "",
         selectedFacilityName: selectedRow?.facilityName || selectedFacilityLabel,
         selectedRow,
         actionFindings,
@@ -935,7 +850,6 @@ export default function ForecastingModule() {
     analytics.stockoutRiskPercent,
     analytics.totalProjectedDemand,
     chartSeriesData,
-    effectiveCategory,
     facilityStockBalance,
     healthyStockCount,
     isBhw,
@@ -945,7 +859,6 @@ export default function ForecastingModule() {
     profile,
     selectedFacilityLabel,
     selectedRow,
-    selectionMode,
     stockComparisonMedicine,
     targetIsChoFacility,
   ]);
@@ -1138,17 +1051,9 @@ export default function ForecastingModule() {
           {/* Left: Select Medicine List */}
           <div className="lg:col-span-4 xl:col-span-3">
             <MedicineSelectList
-              mode={selectionMode}
-              onModeChange={setSelectionMode}
               medicines={allTrendingMedicines}
               selectedMedicineId={selectedMedicineId}
-              onSelectMedicine={(medId) => {
-                setSelectedMedicineId(medId);
-                setSelectionMode("medicine");
-              }}
-              categories={categoriesWithCounts}
-              selectedCategory={effectiveCategory}
-              onSelectCategory={setSelectedCategory}
+              onSelectMedicine={setSelectedMedicineId}
             />
           </div>
 
@@ -1159,13 +1064,11 @@ export default function ForecastingModule() {
                 <div className="space-y-1">
                   <div className="flex flex-wrap items-center gap-2">
                     <h2 className="text-lg font-black text-[#1B2B30]">
-                      {selectionMode === "category"
-                        ? `Category: ${effectiveCategory}`
-                        : selectedRow
+                      {selectedRow
                         ? `${selectedRow.genericName} ${selectedRow.dosage || ""}`.trim()
                         : "Select a medicine"}
                     </h2>
-                    {selectedRow?.category && selectionMode !== "category" && (
+                    {selectedRow?.category && (
                       <span className="rounded-md bg-[#E5EFF1] px-2 py-0.5 text-[10px] font-bold text-[#1F4E5A]">
                         {selectedRow.category}
                       </span>
@@ -1549,10 +1452,7 @@ export default function ForecastingModule() {
             selectedMedicineId={selectedMedicineId}
             isCho={!isBhw}
             targetIsChoFacility={targetIsChoFacility}
-            onSelectMedicine={(medId) => {
-              setSelectedMedicineId(medId);
-              setSelectionMode("medicine");
-            }}
+            onSelectMedicine={setSelectedMedicineId}
           />
         </section>
       </div>

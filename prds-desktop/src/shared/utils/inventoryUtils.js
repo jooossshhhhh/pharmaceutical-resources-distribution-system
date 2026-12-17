@@ -158,6 +158,40 @@ export const getTomorrowDateString = (referenceDate = new Date()) => {
   return `${year}-${month}-${day}`;
 };
 
+export const parseDecimalInputString = (rawValue, maxDecimals = 4) => {
+  if (rawValue === null || rawValue === undefined) return "";
+  const cleaned = String(rawValue).replace(/,/g, "").replace(/[^\d.]/g, "");
+  if (!cleaned) return "";
+
+  const dotIndex = cleaned.indexOf(".");
+  if (dotIndex === -1) {
+    return cleaned;
+  }
+
+  const intPart = cleaned.slice(0, dotIndex);
+  const decPart = cleaned
+    .slice(dotIndex + 1)
+    .replace(/\./g, "")
+    .slice(0, maxDecimals);
+  return `${intPart}.${decPart}`;
+};
+
+export const formatDecimalInputWithCommas = (value) => {
+  if (value === null || value === undefined || value === "") return "";
+  const normalized = parseDecimalInputString(value);
+  if (!normalized) return "";
+
+  const dotIndex = normalized.indexOf(".");
+  const rawInt = dotIndex === -1 ? normalized : normalized.slice(0, dotIndex);
+  const formattedInt = rawInt.replace(/\B(?=(\d{3})+(?!\d))/g, ",");
+
+  if (dotIndex === -1) {
+    return formattedInt;
+  }
+
+  return `${formattedInt}.${normalized.slice(dotIndex + 1)}`;
+};
+
 export const getExistingRecordsByPoNumber = (
   poNumber,
   existingInventory = [],

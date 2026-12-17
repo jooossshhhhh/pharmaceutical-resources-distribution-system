@@ -115,7 +115,7 @@ function generateLatestManifest() {
 
     const manifest = {
       version,
-      notes: `PRDS Naga Desktop v${version} — Duplicate PO number review & confirmation in Add Stock preview for staggered CHO deliveries, and optional Category field when adding or editing medicines.`,
+      notes: `PRDS Naga Desktop v${version} — Keyboard Up/Down/Enter navigation in Add Stock medicine search, comma-formatted Unit Cost input, Forecasting sidebar simplified (removed category tab), and disabled Escape-to-close on popup modals to prevent accidental data loss.`,
       pub_date: new Date().toISOString(),
       platforms: {
         "windows-x86_64": {

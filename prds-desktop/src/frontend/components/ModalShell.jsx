@@ -15,13 +15,11 @@ export default function ModalShell({
   children,
   closing = false,
   labelledBy,
-  onClose,
   overlayClassName = "bg-[radial-gradient(ellipse_at_center,_rgba(51,65,85,0.20)_0%,_rgba(30,41,59,0.32)_100%)] backdrop-blur-[1.5px] backdrop-saturate-[70%]",
   panelClassName = "",
 }) {
   const panelRef = useRef(null);
   const previouslyFocusedRef = useRef(null);
-  const onCloseRef = useRef(onClose);
   const context = useContext(ModalContainerContext);
   const modalContainer = context?.container !== undefined ? context.container : context;
   const setModalOpen = context?.setModalOpen;
@@ -33,10 +31,6 @@ export default function ModalShell({
   useEffect(() => {
     isViewActiveRef.current = isViewActive;
   }, [isViewActive]);
-
-  useEffect(() => {
-    onCloseRef.current = onClose;
-  });
 
   useEffect(() => {
     if (typeof setModalOpen === "function") {
@@ -64,14 +58,6 @@ export default function ModalShell({
     const handleKeyDown = (event) => {
       // If modal or panel is hidden (e.g. inactive tab in KeepAliveWorkspace), ignore keyboard shortcuts
       if (!isViewActiveRef.current || !panelRef.current || panelRef.current.offsetParent === null) {
-        return;
-      }
-
-      if (event.key === "Escape") {
-        event.preventDefault();
-        event.stopPropagation();
-        event.stopImmediatePropagation?.();
-        onCloseRef.current?.();
         return;
       }
 
