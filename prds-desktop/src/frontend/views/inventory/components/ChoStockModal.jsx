@@ -250,17 +250,18 @@ export function ChoStockModal({
 
       const normLot = normalizeLotNumber(item.batch_number);
       if (!normLot) {
-        setStepError(`Line #${rowNum}: Lot Number is required and must contain alphanumeric characters.`);
+        setStepError(`Line #${rowNum}: Lot Number is required.`);
         return;
       }
 
-      if (seenLots.has(normLot)) {
+      const lotKey = normLot.toLowerCase();
+      if (seenLots.has(lotKey)) {
         setStepError(
           `Line #${rowNum}: Duplicate Lot Number "${item.batch_number}" detected in this PO batch. Each medicine box must have a unique Lot Number.`
         );
         return;
       }
-      seenLots.add(normLot);
+      seenLots.add(lotKey);
 
       if (
         isLotNumberUsedInPo(
@@ -710,7 +711,7 @@ export function ChoStockModal({
                                           onPoItemChange(item.id, "batch_number", e.target.value);
                                           clearItemError(itemId, "batch_number");
                                         }}
-                                        className={`h-10 w-full rounded-lg border bg-white px-3 font-mono text-sm font-bold uppercase tracking-wider text-[#0d1117] outline-none transition placeholder:font-sans placeholder:normal-case placeholder:tracking-normal placeholder:text-neutral-400 ${
+                                        className={`h-10 w-full rounded-lg border bg-white px-3 font-mono text-sm font-bold tracking-wider text-[#0d1117] outline-none transition placeholder:font-sans placeholder:normal-case placeholder:tracking-normal placeholder:text-neutral-400 ${
                                           itemErrors[itemId]?.batch_number
                                             ? "border-red-400 bg-red-50/20 focus:border-red-500 focus:ring-2 focus:ring-red-100"
                                             : "border-neutral-200 focus:border-emerald-500 focus:ring-2 focus:ring-emerald-100"

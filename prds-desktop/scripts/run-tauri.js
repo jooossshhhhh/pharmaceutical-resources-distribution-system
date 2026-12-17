@@ -115,7 +115,7 @@ function generateLatestManifest() {
 
     const manifest = {
       version,
-      notes: `PRDS Naga Desktop v${version} — Supports recording the same manufacturer Lot Number under different Purchase Orders with a Step 2 Preview overview, medicine/expiry mismatch detection, and required pharmacist confirmation.`,
+      notes: `PRDS Naga Desktop v${version} — Supports recording the same manufacturer Lot Number under different Purchase Orders with a Step 2 Preview overview and mismatch check, plus flexible Lot Number input preserving lowercase letters and symbols (-, *, /, etc.).`,
       pub_date: new Date().toISOString(),
       platforms: {
         "windows-x86_64": {
