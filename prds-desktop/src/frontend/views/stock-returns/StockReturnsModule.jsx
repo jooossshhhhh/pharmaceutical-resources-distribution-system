@@ -257,7 +257,9 @@ export default function StockReturnsModule() {
     setNotice(
       isDirectlyConfirmed
         ? `Stock return ${returnId} (${count} ${count === 1 ? "medicine" : "medicines"}) recorded and confirmed.`
-        : `Stock return ${returnId} (${count} ${count === 1 ? "medicine" : "medicines"}) submitted to CHO (Pending confirmation).`
+        : isBhw
+          ? `Stock return ${returnId} (${count} ${count === 1 ? "medicine" : "medicines"}) submitted to CHO (Pending confirmation).`
+          : `Stock return ${returnId} (${count} ${count === 1 ? "medicine" : "medicines"}) added under Pending Confirmation. Open it to confirm.`
     );
     loadData();
   };

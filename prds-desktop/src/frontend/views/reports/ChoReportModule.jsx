@@ -757,6 +757,7 @@ export default function ChoReportModule() {
       await exportDailyRisExcel({
         dispensingRows: filteredDispensing,
         requestRows: isChoSelected ? filteredRequests : [],
+        otherProgramsRows: isChoSelected ? otherProgramsRows : [],
         selectedDate,
         facilityName: isChoSelected
           ? "VICENTE MENDIOLA CENTER FOR HEALTH"

@@ -16,6 +16,7 @@ import {
   getMonthRangeIso,
   getPatientDispensingStatus,
   getPatientMonthlyClaimsBreakdown,
+  normalizeBacklogDispenseDateIso,
 } from "../../shared/utils/dispensingUtils.js";
 
 const DISPENSING_SELECT = `
@@ -1085,9 +1086,17 @@ export const getDispensingHistory = async ({ facilityId, patientId, limit = null
   return filtered.map(enrichRow);
 };
 
-export const completeWalkInDispensing = async ({ facilityId, items, patientId, prescribedBy }) => {
+export const completeWalkInDispensing = async ({
+  dispenseDate = null,
+  facilityId,
+  items,
+  patientId,
+  prescribedBy,
+}) => {
   const operationId = globalThis.crypto.randomUUID();
+  const normalizedDispenseDate = normalizeBacklogDispenseDateIso(dispenseDate);
   const rpcPayload = buildWalkInRpcPayload({
+    dispenseDate: normalizedDispenseDate,
     items,
     operationId,
     patientId,
@@ -1099,6 +1108,10 @@ export const completeWalkInDispensing = async ({ facilityId, items, patientId, p
   if (error) {
     throw error;
   }
+
+  const nowTimestamp = Date.now();
+  const nowIso = new Date(nowTimestamp).toISOString();
+  const effectiveDispenseIso = normalizedDispenseDate || data?.dispensed_at || nowIso;
 
   // Optimistically update local inventory snapshot
   try {
@@ -1118,8 +1131,6 @@ export const completeWalkInDispensing = async ({ facilityId, items, patientId, p
     const medicinesMap = new Map(cachedMedicines.map((m) => [String(m.id), m]));
     const cachedPatients = getSnapshot(STORAGE_KEYS.PATIENTS, []);
     const pat = cachedPatients.find((p) => String(p.id) === String(patientId)) || null;
-    const nowTimestamp = Date.now();
-    const nowIso = new Date(nowTimestamp).toISOString();
 
     const newDispenseRecords = items.flatMap((item) => {
       const med =
@@ -1148,7 +1159,7 @@ export const completeWalkInDispensing = async ({ facilityId, items, patientId, p
         patient: pat,
         medicine_id: item.medicine_id,
         needed_quantity: neededQty,
-        dispense_date: nowIso,
+        dispense_date: effectiveDispenseIso,
         prescribed_by: prescribedBy,
         follow_up_action: item.follow_up_action || null,
         follow_up_date: item.follow_up_date || null,
@@ -1244,7 +1255,7 @@ export const completeWalkInDispensing = async ({ facilityId, items, patientId, p
 
   if (isOfflineQueued) {
     return {
-      dispensed_at: new Date().toISOString(),
+      dispensed_at: effectiveDispenseIso,
       transaction_id: operationId,
       queued: true,
     };

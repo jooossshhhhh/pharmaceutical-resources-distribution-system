@@ -115,7 +115,7 @@ function generateLatestManifest() {
 
     const manifest = {
       version,
-      notes: `PRDS Naga Desktop v${version} — Fixed ghost Low/Critical Stock alerts when adding batches, simplified Add Stock by auto-adjusting medicine thresholds in the background, and added live thousands-comma formatting to Quantity inputs.`,
+      notes: `PRDS Naga Desktop v${version} — Added full Backlog Recording across Dispensing (dedicated Record Backlog modal in History), Medicine Requests (CHO Completion Date), Stock Returns (2-step Pending Confirmation with chronological Return/Confirmation dates), and Other Programs (past Scheduled Date + Stage 3 Completion Date & single-modal switching); included completed Other Programs in CHO Daily RIS Excel exports; fixed Request Release Quantity leading-zero input and Completed modal date subtitle.`,
       pub_date: new Date().toISOString(),
       platforms: {
         "windows-x86_64": {

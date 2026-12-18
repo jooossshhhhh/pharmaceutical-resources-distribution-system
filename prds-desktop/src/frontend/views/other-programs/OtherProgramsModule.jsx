@@ -4,6 +4,7 @@ import {
   AlertTriangle,
   BellRing,
   Boxes,
+  CalendarClock,
   CalendarDays,
   Check,
   CheckCircle2,
@@ -463,6 +464,7 @@ export default function OtherProgramsModule() {
   const [pendingAction, setPendingAction] = useState(null);
   const [reconcilingProgram, setReconcilingProgram] = useState(null);
   const [returnInputs, setReturnInputs] = useState({});
+  const [reconcileCompletionDate, setReconcileCompletionDate] = useState(() => getTodayIso());
   const [isActionSaving, setIsActionSaving] = useState(false);
   const [form, setForm] = useState(emptyForm);
 
@@ -811,6 +813,7 @@ export default function OtherProgramsModule() {
       initialReturns[item.medicine_id] = String(Number(item.quantity_returned || 0));
     });
     setReturnInputs(initialReturns);
+    setReconcileCompletionDate(getTodayIso());
     setReconcilingProgram(program);
   };
 
@@ -898,8 +901,6 @@ export default function OtherProgramsModule() {
   // Validate form errors in real time
   const formValidation = useMemo(() => {
     const lines = form.medicines.filter((line) => line.medicine_id);
-    const isEditingOngoing =
-      editingProgram && getProgramStatus(editingProgram) === "ONGOING";
     let errorMsg = "";
     let hasOverAllocation = false;
 
@@ -907,8 +908,6 @@ export default function OtherProgramsModule() {
       errorMsg = "Program name is required.";
     } else if (!form.program_date) {
       errorMsg = "Scheduled date is required.";
-    } else if (!isEditingOngoing && form.program_date < getTodayIso()) {
-      errorMsg = "Program date cannot be in the past.";
     } else if (lines.length === 0) {
       errorMsg = "Add at least one medicine allocation.";
     } else if (
@@ -941,7 +940,7 @@ export default function OtherProgramsModule() {
       totalUnits,
       totalMedicines: lines.length,
     };
-  }, [form, getAvailableStock, editingProgram]);
+  }, [form, getAvailableStock]);
 
   const saveProgram = async (event) => {
     event.preventDefault();
@@ -1160,8 +1159,37 @@ export default function OtherProgramsModule() {
     };
   }, [reconcilingProgram, returnInputs]);
 
+  const reconcileDateError = useMemo(() => {
+    if (!reconcilingProgram) return "";
+    const today = getTodayIso();
+    if (!reconcileCompletionDate) {
+      return "Select a completion date to finalize this program.";
+    }
+    if (reconcileCompletionDate > today) {
+      return "Completion date cannot be in the future.";
+    }
+    if (reconcilingProgram.program_date && reconcileCompletionDate < reconcilingProgram.program_date) {
+      return `Completion date cannot be earlier than the scheduled program date (${formatDate(reconcilingProgram.program_date)}).`;
+    }
+    return "";
+  }, [reconcileCompletionDate, reconcilingProgram]);
+
+  const isBackdatedProgramCompletion = Boolean(
+    reconcilingProgram &&
+      reconcileCompletionDate &&
+      reconcileCompletionDate < todayIso &&
+      !reconcileDateError
+  );
+
   const handleConfirmReconcileAndComplete = async () => {
-    if (!reconcilingProgram || !reconciliationSummary.isValid || isActionSaving) return;
+    if (
+      !reconcilingProgram ||
+      !reconciliationSummary.isValid ||
+      Boolean(reconcileDateError) ||
+      isActionSaving
+    ) {
+      return;
+    }
 
     setIsActionSaving(true);
     setError("");
@@ -1171,9 +1199,12 @@ export default function OtherProgramsModule() {
         quantity_returned: line.returned,
       }));
 
+      const backdatedDate = isBackdatedProgramCompletion ? reconcileCompletionDate : null;
+
       const result = await completeOtherProgram({
         programId: reconcilingProgram.id,
         returns: returnsPayload,
+        completedAt: backdatedDate,
         profile,
         program: reconcilingProgram,
       });
@@ -1879,7 +1910,7 @@ export default function OtherProgramsModule() {
       {/* ========================================================================= */}
       {/* ADD / EDIT PROGRAM MODAL                                                  */}
       {/* ========================================================================= */}
-      {isModalOpen && (
+      {!pendingAction && !reconcilingProgram && isModalOpen && (
         <ModalShell
           labelledBy="program-modal-title"
           onClose={closeModal}
@@ -1965,11 +1996,6 @@ export default function OtherProgramsModule() {
                     </span>
                     <input
                       type="date"
-                      min={
-                        editingProgram && getProgramStatus(editingProgram) === "ONGOING"
-                          ? undefined
-                          : getTodayIso()
-                      }
                       value={form.program_date}
                       onChange={(event) =>
                         updateForm("program_date", event.target.value)
@@ -1980,8 +2006,8 @@ export default function OtherProgramsModule() {
                     {form.program_date &&
                       !(editingProgram && getProgramStatus(editingProgram) === "ONGOING") &&
                       form.program_date < getTodayIso() && (
-                        <p className="mt-1 text-xs font-bold text-[#D9826B]">
-                          Date cannot be in past.
+                        <p className="mt-1 text-[11px] font-semibold text-amber-700">
+                          Past date selected — will start as In Progress so you can reconcile &amp; complete it.
                         </p>
                       )}
                   </label>
@@ -2238,7 +2264,7 @@ export default function OtherProgramsModule() {
       {/* ========================================================================= */}
       {/* VIEW PROGRAM DETAILS MODAL                                                */}
       {/* ========================================================================= */}
-      {viewingProgram && (
+      {!pendingAction && !reconcilingProgram && !isModalOpen && viewingProgram && (
         <ModalShell
           labelledBy="program-details-title"
           onClose={() => setViewingProgram(null)}
@@ -2621,7 +2647,7 @@ export default function OtherProgramsModule() {
       {/* ========================================================================= */}
       {/* COMPLETE & RECONCILE STOCK MODAL (Stage 3 Finalization)                   */}
       {/* ========================================================================= */}
-      {reconcilingProgram && (
+      {!pendingAction && reconcilingProgram && (
         <ModalShell
           labelledBy="reconcile-program-title"
           onClose={() => !isActionSaving && setReconcilingProgram(null)}
@@ -2790,6 +2816,78 @@ export default function OtherProgramsModule() {
                   </tbody>
                 </table>
               </div>
+
+              {/* CHO Completion Date Picker (defaults to Today; supports past dates for backlog recording) */}
+              <div
+                className={`rounded-xl border p-3.5 transition ${
+                  isBackdatedProgramCompletion
+                    ? "border-amber-300 bg-amber-50/75"
+                    : "border-[#CFDDE0] bg-[#F9FBFB]"
+                }`}
+              >
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                  <div className="space-y-0.5">
+                    <label
+                      htmlFor="cho-program-completion-date"
+                      className="flex items-center gap-1.5 text-[11px] font-black uppercase tracking-wider text-[#1B2B30]"
+                    >
+                      <CalendarClock
+                        className={`h-3.5 w-3.5 ${
+                          isBackdatedProgramCompletion ? "text-amber-700" : "text-[#1F4E5A]"
+                        }`}
+                      />
+                      <span>
+                        Completion Date <span className="text-[#D9826B]">*</span>
+                      </span>
+                    </label>
+                    <p className="text-[11px] text-[#5B7077]">
+                      Defaults to Today. Select a past date (on or after scheduled date) for backlog recording.
+                    </p>
+                  </div>
+
+                  <div className="flex items-center gap-2 shrink-0">
+                    <input
+                      id="cho-program-completion-date"
+                      type="date"
+                      value={reconcileCompletionDate}
+                      min={reconcilingProgram.program_date || undefined}
+                      max={todayIso}
+                      onChange={(e) => setReconcileCompletionDate(e.target.value)}
+                      className={`h-9 rounded-lg border bg-white px-3 text-xs font-bold text-[#1B2B30] outline-none transition focus:ring-2 ${
+                        reconcileDateError
+                          ? "border-red-300 focus:border-red-500 focus:ring-red-200"
+                          : isBackdatedProgramCompletion
+                            ? "border-amber-300 focus:border-amber-500 focus:ring-amber-200"
+                            : "border-[#CFDDE0] focus:border-[#1F4E5A] focus:ring-[#1F4E5A]/20"
+                      }`}
+                    />
+                    {reconcileCompletionDate !== todayIso && (
+                      <button
+                        type="button"
+                        onClick={() => setReconcileCompletionDate(todayIso)}
+                        className="h-9 rounded-lg border border-neutral-200 bg-white px-2.5 text-[11px] font-bold text-neutral-600 hover:bg-neutral-100 transition cursor-pointer"
+                      >
+                        Today
+                      </button>
+                    )}
+                  </div>
+                </div>
+
+                {isBackdatedProgramCompletion && (
+                  <p className="mt-2 flex items-center gap-1.5 text-[11px] font-semibold text-amber-800">
+                    <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-amber-600" />
+                    <span>
+                      Backdated Completion ({formatDate(reconcileCompletionDate)}) — Reports and Program History will record this completion date.
+                    </span>
+                  </p>
+                )}
+
+                {reconcileDateError && (
+                  <p className="mt-2 text-[11px] font-semibold text-red-600">
+                    {reconcileDateError}
+                  </p>
+                )}
+              </div>
             </div>
 
             <footer className="flex items-center justify-between border-t border-[#e5e7eb] px-6 py-4 bg-slate-50/50">
@@ -2803,14 +2901,20 @@ export default function OtherProgramsModule() {
               </button>
               <button
                 type="button"
-                disabled={!reconciliationSummary.isValid || isActionSaving}
+                disabled={
+                  !reconciliationSummary.isValid ||
+                  !reconcileCompletionDate ||
+                  Boolean(reconcileDateError) ||
+                  isActionSaving
+                }
+                title={reconcileDateError || ""}
                 onClick={handleConfirmReconcileAndComplete}
-                className="btn-primary inline-flex h-10 items-center gap-1.5 rounded-lg px-5 text-xs font-bold text-white shadow-xs transition cursor-pointer disabled:opacity-50"
+                className="btn-primary inline-flex h-10 items-center gap-1.5 rounded-lg px-5 text-xs font-bold text-white shadow-xs transition cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
               >
                 <CheckCircle2 className="h-4 w-4" />
                 {isActionSaving
                   ? "Finalizing Stock..."
-                  : `Confirm Completion & Deduct ${reconciliationSummary.totalDispensed.toLocaleString()} Units`}
+                  : "Confirm & Deduct"}
               </button>
             </footer>
           </div>

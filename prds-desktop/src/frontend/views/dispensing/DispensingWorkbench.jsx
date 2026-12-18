@@ -1676,9 +1676,13 @@ export default function DispensingWorkbench() {
 
         {activeTab === "HISTORY" ? (
           <DispensingHistoryView
+            availableMedicines={allAvailableMedicines}
             facilities={facilities}
             facilityId={profileFacilityId}
             isCho={isDispensingFromCho}
+            onBacklogRecorded={async () => {
+              await Promise.all([loadInventory(), runPatientSearch()]);
+            }}
             onVoid={() => {
               loadInventory();
               runPatientSearch();

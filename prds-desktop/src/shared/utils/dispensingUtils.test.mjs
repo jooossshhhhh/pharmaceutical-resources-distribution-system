@@ -29,6 +29,7 @@ import {
   getPatientDispensingStatus,
   getScopedSearchOverviewItems,
   matchesHistoryFilters,
+  normalizeBacklogDispenseDateIso,
   partitionPendingClaimItems,
   sortTransactions,
 } from "./dispensingUtils.js";
@@ -57,6 +58,32 @@ test("buildWalkInRpcPayload keeps the operation ID stable for retries", () => {
       ],
     }
   );
+});
+
+test("normalizeBacklogDispenseDateIso anchors YYYY-MM-DD at midday PHT and rejects invalid values", () => {
+  assert.equal(normalizeBacklogDispenseDateIso("2026-12-01"), "2026-12-01T12:00:00+08:00");
+  assert.equal(normalizeBacklogDispenseDateIso(" 2026-12-05 "), "2026-12-05T12:00:00+08:00");
+  assert.equal(
+    normalizeBacklogDispenseDateIso("2026-12-01T12:00:00+08:00"),
+    "2026-12-01T12:00:00+08:00"
+  );
+  assert.equal(normalizeBacklogDispenseDateIso(""), null);
+  assert.equal(normalizeBacklogDispenseDateIso(null), null);
+  assert.equal(normalizeBacklogDispenseDateIso("not-a-date"), null);
+});
+
+test("buildWalkInRpcPayload includes p_dispense_date anchored to midday PHT for backlog entries", () => {
+  const payload = buildWalkInRpcPayload({
+    dispenseDate: "2026-12-01",
+    operationId: "22222222-2222-4222-8222-222222222222",
+    patientId: "patient-2",
+    prescribedBy: "Dr. Cruz",
+    items: [{ medicine_id: "medicine-1", needed_quantity: 10, quantity: 10 }],
+  });
+
+  assert.equal(payload.p_dispense_date, "2026-12-01T12:00:00+08:00");
+  assert.equal(payload.p_patient_id, "patient-2");
+  assert.equal(payload.p_prescribed_by, "Dr. Cruz");
 });
 
 test("deductWalkInInventoryFefo deducts only the dispensing facility in FEFO order", () => {

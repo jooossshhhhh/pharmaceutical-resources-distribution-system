@@ -88,7 +88,7 @@ export function buildStockReturnPayloadInput({
     facility_code: facilityCode,
     reason: cleanReason,
     remarks: cleanReason || null,
-    status: isBhw ? "PENDING" : "CONFIRMED",
+    status: "PENDING",
     items: (items || []).map((it) => ({
       ...it,
       quantity: parseInt(it.quantity, 10),

@@ -543,9 +543,22 @@ export async function startOtherProgram({
   };
 }
 
+export function normalizeProgramCompletedAtIso(value) {
+  if (!value) return null;
+  const trimmed = String(value).trim();
+  if (!trimmed) return null;
+  if (/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) {
+    return `${trimmed}T12:00:00+08:00`;
+  }
+  const parsed = new Date(trimmed);
+  if (Number.isNaN(parsed.getTime())) return null;
+  return trimmed;
+}
+
 export async function completeOtherProgram({
   programId,
   returns = [],
+  completedAt = null,
   profile = null,
   program = null,
 }) {
@@ -560,12 +573,18 @@ export async function completeOtherProgram({
     normalizedReturns.map((r) => [String(r.medicine_id), r.quantity_returned])
   );
 
+  const normalizedCompletedAt = normalizeProgramCompletedAtIso(completedAt);
+  const rpcPayload = {
+    p_program_id: programId,
+    p_returns: normalizedReturns,
+  };
+  if (normalizedCompletedAt) {
+    rpcPayload.p_completed_at = normalizedCompletedAt;
+  }
+
   const { data, error, isOfflineQueued } = await dataClient.rpc(
     "complete_other_program",
-    {
-      p_program_id: programId,
-      p_returns: normalizedReturns,
-    },
+    rpcPayload,
     {
       userId: profile?.id,
       facilityId: profile?.facility_id,
@@ -580,6 +599,7 @@ export async function completeOtherProgram({
   try {
     const cachedPrograms = getSnapshot(STORAGE_KEYS.OTHER_PROGRAMS, []);
     const nowIso = new Date().toISOString();
+    const effectiveCompletedIso = normalizedCompletedAt || data?.completed_at || nowIso;
 
     const updatedPrograms = cachedPrograms.map((p) => {
       if (String(p.id) !== String(programId)) return p;
@@ -606,11 +626,16 @@ export async function completeOtherProgram({
         };
       });
 
+      const shouldAlignStartedAt =
+        Boolean(normalizedCompletedAt) &&
+        (!p.started_at ||
+          new Date(effectiveCompletedIso).getTime() < new Date(p.started_at).getTime());
+
       return normalizeProgramRecord({
         ...p,
         status: "COMPLETED",
-        started_at: p.started_at || nowIso,
-        completed_at: nowIso,
+        started_at: shouldAlignStartedAt ? effectiveCompletedIso : p.started_at || nowIso,
+        completed_at: effectiveCompletedIso,
         updated_at: nowIso,
         medicines: reconciledMedicines,
         is_offline_pending: Boolean(isOfflineQueued),

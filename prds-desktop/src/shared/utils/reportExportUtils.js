@@ -323,9 +323,66 @@ function removeCfbEntry(zip, pathSuffix) {
  * - Exact column widths and row heights
  * - Centered / left alignment
  */
+const appendCompletedOtherProgramRisItems = ({
+  choMap,
+  otherProgramsRows = [],
+  targetDateKey,
+  medicinesMap,
+  facilityId = null,
+}) => {
+  (otherProgramsRows || []).forEach((prog) => {
+    if (!prog) return;
+    const status = String(prog.status || "").toUpperCase();
+    if (status !== "COMPLETED") return;
+    if (facilityId && prog.facility_id && String(prog.facility_id) !== String(facilityId)) {
+      return;
+    }
+
+    const effectiveDateKey = toDateKey(prog.completed_at || prog.program_date || prog.created_at);
+    if (effectiveDateKey !== targetDateKey) return;
+
+    const area = String(prog.program_name || "OTHER PROGRAM").trim().toUpperCase() || "OTHER PROGRAM";
+    const meds = Array.isArray(prog.medicines)
+      ? prog.medicines
+      : Array.isArray(prog.items)
+        ? prog.items
+        : [];
+
+    meds.forEach((pm) => {
+      if (!pm) return;
+      const qty = Number(pm.quantity_used ?? 0);
+      if (!Number.isFinite(qty) || qty <= 0) return;
+
+      const med =
+        pm.medicine ||
+        (pm.medicine_id ? medicinesMap.get(String(pm.medicine_id)) : null) ||
+        {};
+      const generic = (med.generic_name || pm.generic_name || "").trim();
+      const dosage = (med.dosage || pm.dosage || "").trim();
+      const desc = formatItemDescription(generic, dosage);
+      const brand = (pm.brand_name || med.brand_name || "-").trim().toUpperCase() || "-";
+      const unit = (pm.unit_of_measure || med.unit_of_measure || "UNIT").trim().toUpperCase() || "UNIT";
+      const key = `${desc}__${brand}__${unit}__${area}`;
+
+      if (!choMap.has(key)) {
+        choMap.set(key, {
+          description: desc,
+          brand,
+          unit,
+          quantity: qty,
+          area,
+        });
+      } else {
+        choMap.get(key).quantity += qty;
+      }
+    });
+  });
+};
+
 export function buildDailyRisBuffer({
   dispensingRows = [],
   requestRows = [],
+  otherProgramsRows = [],
   selectedDate = new Date(),
   risNo = "",
   facilityName = "",
@@ -356,6 +413,7 @@ export function buildDailyRisBuffer({
     const wb = buildDailyRisWorkbook({
       dispensingRows,
       requestRows: scopedRequests,
+      otherProgramsRows,
       selectedDate,
       risNo: resolvedRisNo,
       facilityName,
@@ -375,6 +433,7 @@ export function buildDailyRisBuffer({
       const wb = buildDailyRisWorkbook({
         dispensingRows,
         requestRows: scopedRequests,
+        otherProgramsRows,
         selectedDate,
         risNo: resolvedRisNo,
         facilityName,
@@ -426,6 +485,15 @@ export function buildDailyRisBuffer({
         choMap.get(key).quantity += qty;
       }
     });
+    if (!isBhw && sheetScope !== "requests") {
+      appendCompletedOtherProgramRisItems({
+        choMap,
+        otherProgramsRows,
+        targetDateKey,
+        medicinesMap,
+        facilityId,
+      });
+    }
     const choItems = Array.from(choMap.values());
 
     // 2. Sheet 2 (BHW): Completed Requests to Barangay Health Stations
@@ -558,6 +626,7 @@ export function buildDailyRisBuffer({
 export function buildDailyRisWorkbook({
   dispensingRows = [],
   requestRows = [],
+  otherProgramsRows = [],
   selectedDate = new Date(),
   risNo = "",
   facilityName = "",
@@ -626,6 +695,15 @@ export function buildDailyRisWorkbook({
       choMap.get(key).quantity += qty;
     }
   });
+  if (!isBhw && sheetScope !== "requests") {
+    appendCompletedOtherProgramRisItems({
+      choMap,
+      otherProgramsRows,
+      targetDateKey,
+      medicinesMap,
+      facilityId,
+    });
+  }
   const choItems = Array.from(choMap.values());
 
   let choWs = wb.Sheets["CHO"];
@@ -1500,6 +1578,7 @@ export function buildMonthlyInventoryWorkbook({
 export async function exportDailyRisExcel({
   dispensingRows = [],
   requestRows = [],
+  otherProgramsRows = [],
   selectedDate = new Date(),
   risNo = "",
   facilityName = "",
@@ -1511,6 +1590,7 @@ export async function exportDailyRisExcel({
   const buffer = buildDailyRisBuffer({
     dispensingRows,
     requestRows,
+    otherProgramsRows,
     selectedDate,
     risNo,
     facilityName,
