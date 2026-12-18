@@ -18,7 +18,81 @@ import {
   formatBytes,
   formatReleaseDate,
   getAppVersion,
+  getCurrentReleaseNotes,
 } from "../../../backend/services/updaterService";
+
+function parseReleaseNotesLines(rawNotes) {
+  const text = String(rawNotes || "").trim();
+  if (!text) return { intro: "", items: [] };
+
+  const lines = text
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter(Boolean);
+
+  let intro = "";
+  const items = [];
+
+  for (const line of lines) {
+    const bulletMatch = line.match(/^(?:[-•*]\s+)(.+)$/);
+    const content = bulletMatch ? bulletMatch[1].trim() : line;
+
+    if (!bulletMatch && items.length === 0 && !intro && lines.length > 1) {
+      intro = content;
+      continue;
+    }
+
+    const splitMatch = content.match(/^([^—:–-]{2,45})\s*(?:—|–|:)\s+(.+)$/);
+    if (splitMatch) {
+      items.push({
+        label: splitMatch[1].replace(/\*\*/g, "").trim(),
+        detail: splitMatch[2].replace(/\*\*/g, "").trim(),
+      });
+    } else {
+      items.push({
+        label: "",
+        detail: content.replace(/\*\*/g, "").trim(),
+      });
+    }
+  }
+
+  return { intro, items };
+}
+
+function ReleaseNotesList({ notes, fallbackText = "Performance enhancements, bug fixes, and security patches." }) {
+  const { intro, items } = parseReleaseNotesLines(notes);
+
+  if (items.length === 0 && !intro) {
+    return <p className="text-xs text-[#333a44] leading-relaxed">{fallbackText}</p>;
+  }
+
+  return (
+    <div className="space-y-2.5 text-left">
+      {intro && (
+        <p className="text-xs font-bold text-[#0d1117] leading-snug">
+          {intro}
+        </p>
+      )}
+      <ul className="space-y-2">
+        {items.map((item, idx) => (
+          <li key={`${item.label || "item"}-${idx}`} className="flex items-start gap-2.5 text-xs leading-relaxed text-[#333a44]">
+            <span className="mt-1.5 h-1.5 w-1.5 shrink-0 rounded-full bg-[#007f5f]" />
+            <span>
+              {item.label ? (
+                <>
+                  <strong className="font-bold text-[#0d1117]">{item.label}:</strong>{" "}
+                  {item.detail}
+                </>
+              ) : (
+                item.detail
+              )}
+            </span>
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
+}
 
 export default function AppUpdateModal({ isOpen, onClose, initialCheck = true }) {
   const [status, setStatus] = useState("checking"); // 'checking' | 'up_to_date' | 'update_available' | 'downloading' | 'ready_to_restart' | 'error'
@@ -182,26 +256,50 @@ export default function AppUpdateModal({ isOpen, onClose, initialCheck = true })
           )}
 
           {/* State 2: Up to Date */}
-          {status === "up_to_date" && (
-            <div className="flex flex-col items-center justify-center py-6 text-center space-y-4">
-              <div className="flex h-16 w-16 items-center justify-center rounded-3xl bg-emerald-50 text-emerald-600 border border-emerald-100 shadow-xs">
-                <CheckCircle2 className="h-8 w-8" />
-              </div>
-              <div className="space-y-1.5">
-                <h3 className="text-base font-black text-[#0d1117]">
-                  You're Up to Date!
-                </h3>
-                <p className="text-xs text-[#5f6673] max-w-sm mx-auto">
-                  PRDS Naga is running the latest official release (<strong className="text-[#0d1117]">v{currentVersion}</strong>). No new updates are available at this time.
-                </p>
-              </div>
+          {status === "up_to_date" && (() => {
+            const currentNotes = getCurrentReleaseNotes(currentVersion);
+            return (
+              <div className="space-y-4">
+                <div className="flex flex-col items-center justify-center pt-2 text-center space-y-3">
+                  <div className="flex h-14 w-14 items-center justify-center rounded-3xl bg-emerald-50 text-emerald-600 border border-emerald-100 shadow-xs">
+                    <CheckCircle2 className="h-7 w-7" />
+                  </div>
+                  <div className="space-y-1">
+                    <h3 className="text-base font-black text-[#0d1117]">
+                      You're Up to Date!
+                    </h3>
+                    <p className="text-xs text-[#5f6673] max-w-sm mx-auto">
+                      PRDS Naga is running the latest official release (<strong className="text-[#0d1117]">v{currentVersion}</strong>).
+                    </p>
+                  </div>
+                </div>
 
-              <div className="flex items-center gap-2 rounded-xl border border-[#e2e4e8] bg-[#f8f9fc] px-4 py-2.5 text-xs text-[#5f6673]">
-                <ShieldCheck className="h-4 w-4 text-emerald-600 shrink-0" />
-                <span>Cryptographic signatures & channel verification active</span>
+                {currentNotes && (
+                  <div className="space-y-2">
+                    <div className="flex items-center justify-between text-xs">
+                      <span className="font-black uppercase tracking-wider text-[#0d1117]">
+                        What's New in v{currentVersion}
+                      </span>
+                      <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-emerald-700">
+                        <ShieldCheck className="h-3.5 w-3.5" />
+                        Installed
+                      </span>
+                    </div>
+                    <div className="max-h-48 overflow-y-auto rounded-xl border border-[#d8dadc] bg-[#f8f9fc] p-3.5 prds-modal-scrollbar">
+                      <ReleaseNotesList notes={currentNotes} />
+                    </div>
+                  </div>
+                )}
+
+                {!currentNotes && (
+                  <div className="flex items-center justify-center gap-2 rounded-xl border border-[#e2e4e8] bg-[#f8f9fc] px-4 py-2.5 text-xs text-[#5f6673]">
+                    <ShieldCheck className="h-4 w-4 text-emerald-600 shrink-0" />
+                    <span>Cryptographic signatures &amp; channel verification active</span>
+                  </div>
+                )}
               </div>
-            </div>
-          )}
+            );
+          })()}
 
           {/* State 3: Update Available */}
           {status === "update_available" && (
@@ -246,8 +344,8 @@ export default function AppUpdateModal({ isOpen, onClose, initialCheck = true })
                     Verified Build
                   </span>
                 </div>
-                <div className="max-h-48 overflow-y-auto rounded-xl border border-[#d8dadc] bg-[#f8f9fc] p-3.5 text-xs text-[#333a44] leading-relaxed prds-modal-scrollbar whitespace-pre-line font-medium">
-                  {releaseNotes || "Performance enhancements, bug fixes, and security patches."}
+                <div className="max-h-52 overflow-y-auto rounded-xl border border-[#d8dadc] bg-[#f8f9fc] p-3.5 prds-modal-scrollbar">
+                  <ReleaseNotesList notes={releaseNotes} />
                 </div>
               </div>
             </div>

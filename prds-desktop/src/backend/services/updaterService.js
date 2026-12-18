@@ -9,6 +9,25 @@ import { isTauriEnvironment } from "../database/sqliteClient.js";
 
 const DEFAULT_FALLBACK_VERSION = "1.3.0";
 
+export const RELEASE_NOTES_BY_VERSION = {
+  "1.3.0": [
+    "Dispensing — Dedicated Record Backlog modal in Dispensing History with past-date entry, keyboard patient search, and fast Save & Add Next batch mode (daily New Dispensing stays untouched).",
+    "Medicine Requests — Added CHO Completion Date backlogging, fixed leading-zero Release Quantity input, and updated Completed/Approved date headers.",
+    "Stock Returns — 2-step Pending Confirmation workflow with chronological Return and Confirmation Date pickers.",
+    "Other Programs — Supports past Scheduled Dates, Stage 3 Completion Date (Confirm & Deduct), and clean single-modal switching.",
+    "Reports (CHO Daily RIS) — Completed Other Programs are now included on the CHO tab with the Program Name in the AREA column.",
+  ],
+};
+
+export function getCurrentReleaseNotes(version) {
+  const normalized = String(version || DEFAULT_FALLBACK_VERSION).replace(/^v/i, "").trim();
+  const items = RELEASE_NOTES_BY_VERSION[normalized];
+  if (!Array.isArray(items) || items.length === 0) {
+    return "";
+  }
+  return items.map((line) => `• ${line}`).join("\n");
+}
+
 /**
  * Format raw byte size into human readable string (e.g., "14.2 MB")
  * @param {number} bytes

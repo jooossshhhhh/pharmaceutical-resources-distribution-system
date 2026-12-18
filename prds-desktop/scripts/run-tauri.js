@@ -115,7 +115,14 @@ function generateLatestManifest() {
 
     const manifest = {
       version,
-      notes: `PRDS Naga Desktop v${version} — Added full Backlog Recording across Dispensing (dedicated Record Backlog modal in History), Medicine Requests (CHO Completion Date), Stock Returns (2-step Pending Confirmation with chronological Return/Confirmation dates), and Other Programs (past Scheduled Date + Stage 3 Completion Date & single-modal switching); included completed Other Programs in CHO Daily RIS Excel exports; fixed Request Release Quantity leading-zero input and Completed modal date subtitle.`,
+      notes: [
+        `What's New in PRDS Naga v${version}`,
+        `• Dispensing — Dedicated Record Backlog modal in Dispensing History with past-date entry, keyboard patient search, and fast Save & Add Next batch mode (daily New Dispensing stays untouched).`,
+        `• Medicine Requests — Added CHO Completion Date backlogging, fixed leading-zero Release Quantity input, and updated Completed/Approved date headers.`,
+        `• Stock Returns — 2-step Pending Confirmation workflow with chronological Return and Confirmation Date pickers.`,
+        `• Other Programs — Supports past Scheduled Dates, Stage 3 Completion Date (Confirm & Deduct), and clean single-modal switching.`,
+        `• Reports (CHO Daily RIS) — Completed Other Programs are now included on the CHO tab with the Program Name in the AREA column.`,
+      ].join("\n"),
       pub_date: new Date().toISOString(),
       platforms: {
         "windows-x86_64": {
