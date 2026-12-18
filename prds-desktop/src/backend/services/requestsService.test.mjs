@@ -175,3 +175,47 @@ test("confirmRequestReceived and reject reviewMedicineRequest queue idempotent R
   }
 });
 
+test("confirmRequestReceived forwards midday PHT p_completed_at when CHO backdates completion", async () => {
+  localStorage.removeItem("prds_offline_outbox_queue");
+  await refreshPendingCount();
+  setNetworkOnlineState(true);
+  saveUserSession(
+    { id: "user-req-backdate", email: "pharma@naga.gov.ph" },
+    { id: "user-req-backdate", role: "PHARMA_II", facility_id: "fac-cho" }
+  );
+  saveSnapshot(STORAGE_KEYS.REQUESTS, [
+    {
+      id: "req-202",
+      status: "APPROVED",
+      facility_id: "fac-bhw-1",
+      approved_at: "2026-12-18T02:00:00.000Z",
+      items: [],
+    },
+  ]);
+
+  const originalRpc = supabase.rpc;
+  supabase.rpc = async () => {
+    throw new TypeError("Failed to fetch");
+  };
+
+  try {
+    const res = await confirmRequestReceived({
+      requestId: "req-202",
+      completedAt: "2026-12-11",
+    });
+    assert.equal(res[0].queued, true);
+    assert.equal(res[0].status, "COMPLETED");
+    assert.equal(res[0].received_at, "2026-12-11T12:00:00+08:00");
+
+    const pending = await getPendingMutations();
+    assert.equal(pending.length, 1);
+    const payload = JSON.parse(pending[0].payload_json);
+    assert.equal(payload.request_id, "req-202");
+    assert.equal(payload.p_completed_at, "2026-12-11T12:00:00+08:00");
+  } finally {
+    supabase.rpc = originalRpc;
+    localStorage.removeItem("prds_offline_outbox_queue");
+    await refreshPendingCount();
+  }
+});
+

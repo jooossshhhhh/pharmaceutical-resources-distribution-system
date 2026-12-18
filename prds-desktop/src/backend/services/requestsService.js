@@ -620,21 +620,59 @@ export const createManualMedicineRequest = async ({
   });
 };
 
-export const confirmRequestReceived = async ({ requestId }) => {
-  const res = await callQueueableRequestRpc("confirm_request_received_idempotent", {
+export const normalizeRequestCompletionDateIso = (value) => {
+  if (!value) {
+    return null;
+  }
+
+  const trimmed = String(value).trim();
+  if (!trimmed) {
+    return null;
+  }
+
+  if (/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) {
+    return `${trimmed}T12:00:00+08:00`;
+  }
+
+  const parsed = new Date(trimmed);
+  if (Number.isNaN(parsed.getTime())) {
+    return null;
+  }
+
+  return trimmed;
+};
+
+export const confirmRequestReceived = async ({ requestId, completedAt = null }) => {
+  const normalizedCompletedAt = normalizeRequestCompletionDateIso(completedAt);
+  const rpcPayload = {
     request_id: requestId,
-  });
+  };
+  if (normalizedCompletedAt) {
+    rpcPayload.p_completed_at = normalizedCompletedAt;
+  }
+
+  const res = await callQueueableRequestRpc("confirm_request_received_idempotent", rpcPayload);
 
   if (res?.queued) {
     const nowIso = new Date().toISOString();
+    const effectiveCompletedIso = normalizedCompletedAt || nowIso;
     const cached = getSnapshot(STORAGE_KEYS.REQUESTS, []);
-    const updated = (Array.isArray(cached) ? cached : []).map((row) =>
-      row?.id === requestId
-        ? { ...row, status: "COMPLETED", received_at: nowIso, updated_at: nowIso }
-        : row
-    );
+    const updated = (Array.isArray(cached) ? cached : []).map((row) => {
+      if (row?.id !== requestId) return row;
+      const shouldAlignApprovedAt =
+        Boolean(normalizedCompletedAt) &&
+        (!row.approved_at ||
+          new Date(effectiveCompletedIso).getTime() < new Date(row.approved_at).getTime());
+      return {
+        ...row,
+        status: "COMPLETED",
+        received_at: effectiveCompletedIso,
+        approved_at: shouldAlignApprovedAt ? effectiveCompletedIso : row.approved_at,
+        updated_at: nowIso,
+      };
+    });
     saveSnapshot(STORAGE_KEYS.REQUESTS, updated);
-    return [{ id: requestId, status: "COMPLETED", received_at: nowIso, queued: true }];
+    return [{ id: requestId, status: "COMPLETED", received_at: effectiveCompletedIso, queued: true }];
   }
 
   return res;

@@ -159,19 +159,56 @@ export const FOLLOW_UP_ACTIONS = {
   refer: "REFER_TO_BARANGAY",
 };
 
-export const buildWalkInRpcPayload = ({ items, operationId, patientId, prescribedBy }) => ({
-  p_items: items.map((item) => ({
-    follow_up_action: item.follow_up_action || null,
-    follow_up_date: item.follow_up_date || null,
-    medicine_id: item.medicine_id,
-    needed_quantity: Number(item.needed_quantity ?? item.quantity),
-    quantity: Number(item.quantity),
-    referred_facility_id: item.referred_facility_id || null,
-  })),
-  p_operation_id: operationId,
-  p_patient_id: patientId,
-  p_prescribed_by: prescribedBy,
-});
+export const normalizeBacklogDispenseDateIso = (value) => {
+  if (!value) {
+    return null;
+  }
+
+  const trimmed = String(value).trim();
+  if (!trimmed) {
+    return null;
+  }
+
+  if (/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) {
+    return `${trimmed}T12:00:00+08:00`;
+  }
+
+  const parsed = new Date(trimmed);
+  if (Number.isNaN(parsed.getTime())) {
+    return null;
+  }
+
+  return trimmed;
+};
+
+export const buildWalkInRpcPayload = ({
+  dispenseDate = null,
+  items,
+  operationId,
+  patientId,
+  prescribedBy,
+}) => {
+  const payload = {
+    p_items: items.map((item) => ({
+      follow_up_action: item.follow_up_action || null,
+      follow_up_date: item.follow_up_date || null,
+      medicine_id: item.medicine_id,
+      needed_quantity: Number(item.needed_quantity ?? item.quantity),
+      quantity: Number(item.quantity),
+      referred_facility_id: item.referred_facility_id || null,
+    })),
+    p_operation_id: operationId,
+    p_patient_id: patientId,
+    p_prescribed_by: prescribedBy,
+  };
+
+  const normalizedDispenseDate = normalizeBacklogDispenseDateIso(dispenseDate);
+  if (normalizedDispenseDate) {
+    payload.p_dispense_date = normalizedDispenseDate;
+  }
+
+  return payload;
+};
 
 /**
  * Allocates and deducts walk-in or manual dispensing quantities using strict FEFO ordering

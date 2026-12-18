@@ -789,14 +789,39 @@ export async function createStockReturn({
  * If unexpired: places as ACTIVE so it is available for walk-in dispensing and other programs.
  * If expired: places as EXPIRED for condemnation protocol.
  */
-export async function confirmStockReturn(returnId, confirmedByUserId = null) {
+export function normalizeStockReturnConfirmedAtIso(value) {
+  if (!value) {
+    return null;
+  }
+  const trimmed = String(value).trim();
+  if (!trimmed) {
+    return null;
+  }
+  if (/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) {
+    return `${trimmed}T12:00:00+08:00`;
+  }
+  const parsed = new Date(trimmed);
+  if (Number.isNaN(parsed.getTime())) {
+    return null;
+  }
+  return trimmed;
+}
+
+export async function confirmStockReturn(returnId, confirmedByUserId = null, confirmedAt = null) {
   const nowIso = new Date().toISOString();
-  const updatePayload = {
-    id: returnId,
+  const normalizedConfirmedAt = normalizeStockReturnConfirmedAtIso(confirmedAt);
+  const effectiveConfirmedIso = normalizedConfirmedAt || nowIso;
+
+  const updateFields = {
     status: "CONFIRMED",
     confirmed_by_id: confirmedByUserId,
-    confirmed_at: nowIso,
+    confirmed_at: effectiveConfirmedIso,
     updated_at: nowIso,
+  };
+
+  const updatePayload = {
+    id: returnId,
+    ...updateFields,
   };
 
   // 1. Update stock return record in SQLite
@@ -809,7 +834,7 @@ export async function confirmStockReturn(returnId, confirmedByUserId = null) {
              confirmed_by_id = ?, confirmed_at = ?,
              updated_at = ?
          WHERE id = ?`,
-        [confirmedByUserId, nowIso, nowIso, returnId]
+        [confirmedByUserId, effectiveConfirmedIso, nowIso, returnId]
       );
     } catch (err) {
       console.warn("[stockReturnsService] SQLite confirm error:", err);
@@ -821,12 +846,7 @@ export async function confirmStockReturn(returnId, confirmedByUserId = null) {
     try {
       const { error } = await supabase
         .from("stock_returns")
-        .update({
-          status: "CONFIRMED",
-          confirmed_by_id: confirmedByUserId,
-          confirmed_at: nowIso,
-          updated_at: nowIso,
-        })
+        .update(updateFields)
         .eq("id", returnId);
       if (error) throw error;
     } catch (cloudErr) {

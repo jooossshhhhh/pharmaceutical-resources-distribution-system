@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import {
   Calendar,
+  CalendarClock,
   CheckCircle2,
   Clock,
   Download,
@@ -28,11 +29,14 @@ import { formatPatientName } from "@shared/utils/patientUtils";
 import { exportMonthlyDispensingExcel } from "@shared/utils/dispensingExportUtils";
 import { PatientCategoryBadge } from "../patients/patientComponents";
 import DispensingTransactionModal from "./DispensingTransactionModal";
+import RecordBacklogDispensingModal from "./RecordBacklogDispensingModal";
 
 export default function DispensingHistoryView({
+  availableMedicines = [],
   facilities = [],
   facilityId = null,
   isCho = false,
+  onBacklogRecorded,
   onVoid,
 }) {
   const [historyRows, setHistoryRows] = useState([]);
@@ -46,6 +50,7 @@ export default function DispensingHistoryView({
   const [customEndDate, setCustomEndDate] = useState("");
   const [selectedFacilityId, setSelectedFacilityId] = useState(isCho ? "ALL" : facilityId || "ALL");
   const [selectedTransaction, setSelectedTransaction] = useState(null);
+  const [isBacklogModalOpen, setIsBacklogModalOpen] = useState(false);
   const sortOrder = "newest"; // newest | oldest
 
   // Load Dispensing History
@@ -293,7 +298,17 @@ export default function DispensingHistoryView({
             </div>
 
             {/* Quick Actions */}
-            <div className="flex items-center gap-2">
+            <div className="flex items-center gap-2 flex-wrap">
+              <button
+                type="button"
+                onClick={() => setIsBacklogModalOpen(true)}
+                className="btn-primary h-10 inline-flex items-center gap-1.5 rounded-xl px-3.5 text-xs font-bold transition cursor-pointer"
+                title="Encode past paper-logbook dispensing records"
+              >
+                <CalendarClock className="h-3.5 w-3.5" />
+                <span>Record Backlog</span>
+              </button>
+
               <button
                 type="button"
                 onClick={loadHistory}
@@ -645,6 +660,20 @@ export default function DispensingHistoryView({
           onVoid?.();
         }}
       />
+
+      {/* Backlog Entry Modal */}
+      {isBacklogModalOpen && (
+        <RecordBacklogDispensingModal
+          availableMedicines={availableMedicines}
+          facilityId={facilityId}
+          isCho={isCho}
+          onClose={() => setIsBacklogModalOpen(false)}
+          onSaved={async () => {
+            await loadHistory();
+            await onBacklogRecorded?.();
+          }}
+        />
+      )}
     </div>
   );
 }

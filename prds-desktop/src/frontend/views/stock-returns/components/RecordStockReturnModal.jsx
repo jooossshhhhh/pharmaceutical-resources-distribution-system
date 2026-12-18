@@ -2,7 +2,6 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { AlertTriangle, Building2, Plus, RotateCcw, Trash2 } from "lucide-react";
 
 import ModalShell from "../../../components/ModalShell";
-import StockReturnConfirmDialog from "./StockReturnConfirmDialog";
 import {
   createStockReturn,
   fetchLiveReturnableInventory,
@@ -12,7 +11,6 @@ import {
 } from "@backend/services/stockReturnsService";
 import { formatDate } from "@shared/utils/inventoryUtils";
 import {
-  buildStockReturnConfirmSummary,
   buildStockReturnPayloadInput,
   validateStockReturnForm,
 } from "@shared/utils/stockReturnFormUtils";
@@ -32,9 +30,18 @@ const createEmptyItem = () => ({
   available_stock: 0,
 });
 
+const getLocalTodayIso = (reference = new Date()) => {
+  const date = reference instanceof Date ? reference : new Date(reference);
+  if (Number.isNaN(date.getTime())) return "";
+  return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(
+    date.getDate()
+  ).padStart(2, "0")}`;
+};
+
 const createInitialForm = (profile) => ({
   reason: "",
   facility_id: profile?.role === "BHW" ? profile?.facility_id || "" : "",
+  return_date: getLocalTodayIso(),
 });
 
 export default function RecordStockReturnModal({
@@ -48,10 +55,10 @@ export default function RecordStockReturnModal({
   onInventorySynced,
 }) {
   const isBhw = currentUserProfile?.role === "BHW";
+  const todayIso = useMemo(() => getLocalTodayIso(), []);
   const [formValues, setFormValues] = useState(() => createInitialForm(currentUserProfile));
   const [items, setItems] = useState(() => [createEmptyItem()]);
   const [isSubmitting, setIsSubmitting] = useState(false);
-  const [isConfirmOpen, setIsConfirmOpen] = useState(false);
   const [isLoadingInventory, setIsLoadingInventory] = useState(false);
   const [syncedOverride, setSyncedOverride] = useState(null);
   const [formError, setFormError] = useState("");
@@ -122,7 +129,6 @@ export default function RecordStockReturnModal({
       setItems([createEmptyItem()]);
       setSyncedOverride(null);
       setFormError("");
-      setIsConfirmOpen(false);
       setIsSubmitting(false);
     });
 
@@ -275,20 +281,9 @@ export default function RecordStockReturnModal({
     return { totalUnits: units, totalEstimatedCost: cost };
   }, [items]);
 
-  const confirmSummary = useMemo(
-    () =>
-      buildStockReturnConfirmSummary({
-        formValues,
-        items,
-        selectedFacility,
-        currentUserProfile,
-        isBhw,
-      }),
-    [formValues, items, selectedFacility, currentUserProfile, isBhw]
-  );
-
-  const handleRequestConfirm = (event) => {
+  const handleDirectSubmit = async (event) => {
     event?.preventDefault();
+    if (isSubmitting) return;
     setFormError("");
 
     const validation = validateStockReturnForm({ formValues, items });
@@ -297,23 +292,20 @@ export default function RecordStockReturnModal({
       return;
     }
 
-    setIsConfirmOpen(true);
-  };
-
-  const handleCancelConfirm = () => {
-    if (isSubmitting) return;
-    setFormError("");
-    setIsConfirmOpen(false);
-  };
-
-  const handleConfirmSubmit = async () => {
-    setFormError("");
-
-    const validation = validateStockReturnForm({ formValues, items });
-    if (!validation.valid) {
-      setFormError(validation.error);
-      setIsConfirmOpen(false);
-      return;
+    let backdatedSubmittedAt = null;
+    if (!isBhw) {
+      const trimmedReturnDate = String(formValues.return_date || "").trim();
+      if (!trimmedReturnDate) {
+        setFormError("Please select a return date.");
+        return;
+      }
+      if (trimmedReturnDate > todayIso) {
+        setFormError("Return date cannot be in the future.");
+        return;
+      }
+      if (/^\d{4}-\d{2}-\d{2}$/.test(trimmedReturnDate) && trimmedReturnDate < todayIso) {
+        backdatedSubmittedAt = `${trimmedReturnDate}T12:00:00+08:00`;
+      }
     }
 
     setIsSubmitting(true);
@@ -329,6 +321,10 @@ export default function RecordStockReturnModal({
         returnId: generatedId,
         finalReason: validation.reason,
       });
+
+      if (backdatedSubmittedAt) {
+        payloadInput.submitted_at = backdatedSubmittedAt;
+      }
 
       const result = await createStockReturn({
         stockReturnData: payloadInput,
@@ -349,26 +345,12 @@ export default function RecordStockReturnModal({
 
   return (
     <ModalShell
-      labelledBy={isConfirmOpen ? "stock-return-confirm-title" : "record-stock-return-title"}
-      onClose={isConfirmOpen ? handleCancelConfirm : () => { if (!isSubmitting) onClose(); }}
+      labelledBy="record-stock-return-title"
+      onClose={() => { if (!isSubmitting) onClose(); }}
       overlayClassName="bg-slate-950/40 backdrop-blur-sm"
-      panelClassName={
-        isConfirmOpen
-          ? "max-w-lg w-full p-0 overflow-hidden rounded-2xl border border-[#CFDDE0] bg-[#F9FBFB] shadow-2xl shadow-neutral-950/25"
-          : "max-w-3xl w-full p-0 overflow-hidden rounded-xl bg-white shadow-2xl"
-      }
+      panelClassName="max-w-3xl w-full p-0 overflow-hidden rounded-xl bg-white shadow-2xl"
     >
-      {isConfirmOpen ? (
-        <StockReturnConfirmDialog
-          summary={confirmSummary}
-          isBhw={isBhw}
-          isSubmitting={isSubmitting}
-          error={formError}
-          onCancel={handleCancelConfirm}
-          onConfirm={handleConfirmSubmit}
-        />
-      ) : (
-        <form onSubmit={handleRequestConfirm} className="flex max-h-[90vh] w-full flex-col overflow-hidden">
+      <form onSubmit={handleDirectSubmit} className="flex max-h-[90vh] w-full flex-col overflow-hidden">
           {/* Standard PRDS Modal Header */}
           <div className="border-b border-neutral-100 px-6 py-3.5">
             <h3 id="record-stock-return-title" className="text-lg font-black leading-tight text-[#0d1117]">
@@ -390,7 +372,7 @@ export default function RecordStockReturnModal({
             <p className="text-[11px] font-black uppercase tracking-[0.14em] text-neutral-700 mb-2.5">
               Facility &amp; Return Purpose
             </p>
-            <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+            <div className={`grid grid-cols-1 gap-3 ${isBhw ? "md:grid-cols-2" : "md:grid-cols-3"}`}>
               <div>
                 <label className="mb-1 block text-xs font-bold text-neutral-700">
                   Returning Facility <span className="text-red-500">*</span>
@@ -420,6 +402,28 @@ export default function RecordStockReturnModal({
                   </select>
                 )}
               </div>
+
+              {!isBhw && (
+                <div>
+                  <label
+                    htmlFor="cho-stock-return-date"
+                    className="mb-1 block text-xs font-bold text-neutral-700"
+                  >
+                    Return Date <span className="text-red-500">*</span>
+                  </label>
+                  <input
+                    id="cho-stock-return-date"
+                    type="date"
+                    max={todayIso}
+                    value={formValues.return_date || todayIso}
+                    onChange={(event) =>
+                      setFormValues((prev) => ({ ...prev, return_date: event.target.value }))
+                    }
+                    className="h-10 w-full rounded-lg border border-neutral-200 bg-white px-3 text-xs font-bold text-[#0d1117] outline-none focus:border-emerald-500 focus:ring-2 focus:ring-emerald-100"
+                    required
+                  />
+                </div>
+              )}
 
               <div>
                 <label className="mb-1 block text-xs font-bold text-neutral-700">
@@ -690,7 +694,6 @@ export default function RecordStockReturnModal({
           </button>
         </div>
       </form>
-      )}
     </ModalShell>
   );
 }

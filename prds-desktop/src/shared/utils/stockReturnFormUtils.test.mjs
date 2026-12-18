@@ -134,7 +134,7 @@ test("buildStockReturnConfirmSummary aggregates totals and normalizes line items
   assert.equal(summary.lineItems[1].brandName, "Biogesic");
 });
 
-test("buildStockReturnPayloadInput sets PENDING for BHW and CONFIRMED for CHO with numeric quantities", () => {
+test("buildStockReturnPayloadInput sets PENDING for both BHW and CHO with numeric quantities", () => {
   const bhwPayload = buildStockReturnPayloadInput({
     formValues: { facility_id: "fac-1", reason: "  Nearing expiry " },
     items: [validItem],
@@ -157,7 +157,7 @@ test("buildStockReturnPayloadInput sets PENDING for BHW and CONFIRMED for CHO wi
     finalReason: "Overstock",
   });
 
-  assert.equal(choPayload.status, "CONFIRMED");
+  assert.equal(choPayload.status, "PENDING");
   assert.equal(choPayload.facility_code, "CHO");
 });
 

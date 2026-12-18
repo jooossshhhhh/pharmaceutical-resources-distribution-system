@@ -233,6 +233,7 @@ export function Textarea(props) {
 export function DispensingModal({
   children,
   closeLabel,
+  footer = null,
   onClose,
   subtitle,
   title,
@@ -246,8 +247,8 @@ export function DispensingModal({
       overlayClassName="bg-slate-950/40 backdrop-blur-sm"
       panelClassName={widthClass}
     >
-      <div className="max-h-[86vh] w-full overflow-hidden rounded-xl border border-[#CFDDE0] bg-[#F9FBFB] shadow-2xl">
-        <div className="flex items-start justify-between gap-4 border-b border-[#CFDDE0] px-5 py-4">
+      <div className="flex max-h-[86vh] w-full flex-col overflow-hidden rounded-xl border border-[#CFDDE0] bg-[#F9FBFB] shadow-2xl">
+        <div className="flex shrink-0 items-start justify-between gap-4 border-b border-[#CFDDE0] px-5 py-4">
           <div>
             <h2 id="dispensing-modal-title" className="text-lg font-bold text-[#1B2B30]">
               {title}
@@ -275,7 +276,12 @@ export function DispensingModal({
             )
           )}
         </div>
-        <div className="max-h-[calc(86vh-76px)] overflow-auto p-5">{children}</div>
+        <div className="flex-1 overflow-auto p-5">{children}</div>
+        {footer && (
+          <div className="shrink-0 border-t border-[#CFDDE0] bg-white px-5 py-3.5">
+            {footer}
+          </div>
+        )}
       </div>
     </ModalShell>
   );
