@@ -360,7 +360,7 @@ export async function ensureLowStockAndExpiryNotifications({
     }
   });
 
-  const appendAlertIfNew = (metaKey, title, message, meta = {}) => {
+  const appendAlertIfNew = (metaKey, title, message, meta = {}, { persistRemote = true } = {}) => {
     const sessionKey = `${activeProfile.id}:${metaKey}`;
     if (emittedAlertKeysThisSession.has(sessionKey)) return;
 
@@ -406,30 +406,39 @@ export async function ensureLowStockAndExpiryNotifications({
     };
     addedNotifications.push(notif);
     checkList.unshift(notif);
-    void tryPersistOwnNotification(notif, activeProfile);
+    if (persistRemote) {
+      void tryPersistOwnNotification(notif, activeProfile);
+    }
   };
 
-  for (const bucket of medicineBuckets.values()) {
-    if (bucket.threshold <= 0) continue;
-    const stockState = getStockStatus({
-      quantity: bucket.usableQty,
-      threshold: bucket.threshold,
-    });
-    if (stockState.key === "CRITICAL" || stockState.key === "LOW") {
-      const title =
-        stockState.key === "CRITICAL" ? "Critical Stock Alert" : "Low Stock Alert";
-      const message =
-        bucket.usableQty === 0
-          ? `${bucket.medLabel} at ${bucket.facilityName} is out of stock (0 remaining; min: ${bucket.threshold}).`
-          : stockState.key === "CRITICAL"
-            ? `${bucket.medLabel} at ${bucket.facilityName} is critically low (${bucket.usableQty} remaining; min: ${bucket.threshold}).`
-            : `${bucket.medLabel} at ${bucket.facilityName} is low (${bucket.usableQty} remaining; min: ${bucket.threshold}).`;
-      appendAlertIfNew(
-        `stock-alert-${bucket.facilityId}-${bucket.medId}-${stockState.key}-${todayKey}`,
-        title,
-        message,
-        bucket
-      );
+  // When online, PostgreSQL triggers (trg_inventory_low_critical_stock_notify and
+  // trg_threshold_low_critical_stock_notify) are the single authoritative source of
+  // Low/Critical Stock alerts. Evaluating local snapshots while online can race between
+  // STORAGE_KEYS.THRESHOLDS and STORAGE_KEYS.INVENTORY and persist ghost alerts.
+  if (!isCurrentNetworkOnline()) {
+    for (const bucket of medicineBuckets.values()) {
+      if (bucket.threshold <= 0) continue;
+      const stockState = getStockStatus({
+        quantity: bucket.usableQty,
+        threshold: bucket.threshold,
+      });
+      if (stockState.key === "CRITICAL" || stockState.key === "LOW") {
+        const title =
+          stockState.key === "CRITICAL" ? "Critical Stock Alert" : "Low Stock Alert";
+        const message =
+          bucket.usableQty === 0
+            ? `${bucket.medLabel} at ${bucket.facilityName} is out of stock (0 remaining; min: ${bucket.threshold}).`
+            : stockState.key === "CRITICAL"
+              ? `${bucket.medLabel} at ${bucket.facilityName} is critically low (${bucket.usableQty} remaining; min: ${bucket.threshold}).`
+              : `${bucket.medLabel} at ${bucket.facilityName} is low (${bucket.usableQty} remaining; min: ${bucket.threshold}).`;
+        appendAlertIfNew(
+          `stock-alert-${bucket.facilityId}-${bucket.medId}-${stockState.key}-${todayKey}`,
+          title,
+          message,
+          bucket,
+          { persistRemote: false }
+        );
+      }
     }
   }
 

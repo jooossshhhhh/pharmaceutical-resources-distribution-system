@@ -1692,6 +1692,26 @@ export function useInventoryData({ isBhw = false }) {
           throw insertRes.error;
         }
 
+        // Optimistically prepend newly inserted batches into STORAGE_KEYS.INVENTORY
+        // BEFORE updating STORAGE_KEYS.THRESHOLDS so local snapshots never pair a new
+        // auto-adjusted threshold with stale pre-intake stock quantities.
+        const hydratedNewRecords = recordsToInsert.map((rec) => ({
+          ...rec,
+          facility: facilities.find((f) => f.id === rec.facility_id) || null,
+          origin_facility: facilities.find((f) => f.id === rec.origin_facility_id) || null,
+          medicine: medicines.find((m) => m.id === rec.medicine_id) || null,
+          supplier: suppliers.find((s) => s.id === rec.supplier_id) || null,
+        }));
+        setInventory((prev) => {
+          const existingIds = new Set(hydratedNewRecords.map((r) => String(r.id)));
+          const next = [
+            ...hydratedNewRecords,
+            ...(Array.isArray(prev) ? prev.filter((r) => !existingIds.has(String(r?.id))) : []),
+          ];
+          saveSnapshot(STORAGE_KEYS.INVENTORY, next);
+          return next;
+        });
+
         if (uniqueThresholdsToUpsert.length > 0) {
           try {
             const { error: thrErr } = await supabase

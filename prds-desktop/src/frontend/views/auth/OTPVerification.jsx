@@ -5,6 +5,7 @@ import { Clock, RotateCcw } from "lucide-react";
 import {
   getAuthErrorMessage,
   logoutUser,
+  resendSignupEmailOtp,
   sendEmailOtp,
   verifyEmailOtp,
 } from "@backend/services/auth/authService";
@@ -14,8 +15,10 @@ import {
   PHONE_OTP_PURPOSES,
 } from "@backend/services/auth/pendingPhoneOtpStore";
 import {
+  createGoogleProfile,
   getProfileById,
 } from "@backend/services/auth/profileService";
+import { useAuth } from "@frontend/context/useAuth";
 import citySeal from "@frontend/assets/city-of-naga-seal.png";
 import nagaGarbo from "@frontend/assets/naga-atong-garbo.png";
 import prdsLogo from "@frontend/assets/prds-logo-main.svg";
@@ -41,6 +44,7 @@ function maskEmail(email) {
 
 export default function OTPVerification() {
   const navigate = useNavigate();
+  const { refreshProfile } = useAuth();
   const [pendingOtp] = useState(() => getPendingOtp());
   const [otpDigits, setOtpDigits] = useState(() => Array(OTP_LENGTH).fill(""));
   const inputRefs = useRef([]);
@@ -104,9 +108,11 @@ export default function OTPVerification() {
   const {
     email,
     purpose,
+    registrationProfile,
   } = pendingOtp;
 
   const isPasswordResetOtp = purpose === PHONE_OTP_PURPOSES.PASSWORD_RESET;
+  const isRegistrationOtp = purpose === PHONE_OTP_PURPOSES.REGISTRATION;
   const isOtpExpired = secondsRemaining <= 0;
   const canResend =
     resendCooldown <= 0 || isOtpExpired || failedAttempts >= MAX_OTP_ATTEMPTS;
@@ -140,11 +146,30 @@ export default function OTPVerification() {
     try {
       const { user } = await verifyEmailOtp({
         email,
+        type: isRegistrationOtp ? "signup" : "email",
         verificationCode: cleanCode,
       });
 
       if (!user) {
         throw new Error("Unable to verify Gmail code. Please try again.");
+      }
+
+      if (isRegistrationOtp) {
+        if (registrationProfile) {
+          await createGoogleProfile({
+            email: registrationProfile.email || email,
+            facilityId: registrationProfile.facilityId,
+            firstName: registrationProfile.firstName,
+            lastName: registrationProfile.lastName,
+            phoneNumber: registrationProfile.phoneNumber || null,
+            role: registrationProfile.role,
+            userId: user.id,
+          });
+        }
+        await refreshProfile?.();
+        clearPendingOtp();
+        navigate("/pending-approval", { replace: true });
+        return;
       }
 
       if (isPasswordResetOtp) {
@@ -284,7 +309,11 @@ export default function OTPVerification() {
     setIsResending(true);
 
     try {
-      await sendEmailOtp(email, { shouldCreateUser: false });
+      if (isRegistrationOtp) {
+        await resendSignupEmailOtp(email);
+      } else {
+        await sendEmailOtp(email, { shouldCreateUser: false });
+      }
       setResendNotice("A new verification code has been sent to your Gmail.");
       setSecondsRemaining(OTP_EXPIRY_SECONDS);
       setResendCooldown(RESEND_COOLDOWN_SECONDS);
@@ -301,9 +330,11 @@ export default function OTPVerification() {
   const handleChangeDestination = () => {
     clearPendingOtp();
     navigate(
-      isPasswordResetOtp
-        ? "/forgot-password"
-        : "/",
+      isRegistrationOtp
+        ? "/register"
+        : isPasswordResetOtp
+          ? "/forgot-password"
+          : "/",
       { replace: true }
     );
   };
@@ -459,9 +490,11 @@ export default function OTPVerification() {
             >
               {isSubmitting
                 ? "Verifying Code..."
-                : isPasswordResetOtp
-                  ? "Verify Code and Reset Password"
-                  : "Verify Code and Log In"}
+                : isRegistrationOtp
+                  ? "Verify & Continue"
+                  : isPasswordResetOtp
+                    ? "Verify Code and Reset Password"
+                    : "Verify Code and Log In"}
             </button>
 
             <button
@@ -470,9 +503,11 @@ export default function OTPVerification() {
               disabled={isSubmitting}
               className="mt-4 w-full text-center text-sm font-bold text-[#1F4E5A] transition hover:text-[#286575] hover:underline disabled:cursor-not-allowed disabled:opacity-70 cursor-pointer"
             >
-              {isPasswordResetOtp
-                ? "Use a different email address"
-                : "Back to log in"}
+              {isRegistrationOtp
+                ? "Change Gmail"
+                : isPasswordResetOtp
+                  ? "Use a different email address"
+                  : "Back to log in"}
             </button>
 
             <div className="text-center mt-8 text-sm text-[#5B7077] font-medium">

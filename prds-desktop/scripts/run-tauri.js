@@ -117,11 +117,11 @@ function generateLatestManifest() {
       version,
       notes: [
         `What's New in PRDS Naga v${version}`,
-        `• Dispensing — Dedicated Record Backlog modal in Dispensing History with past-date entry, keyboard patient search, and fast Save & Add Next batch mode (daily New Dispensing stays untouched).`,
-        `• Medicine Requests — Added CHO Completion Date backlogging, fixed leading-zero Release Quantity input, and updated Completed/Approved date headers.`,
-        `• Stock Returns — 2-step Pending Confirmation workflow with chronological Return and Confirmation Date pickers.`,
-        `• Other Programs — Supports past Scheduled Dates, Stage 3 Completion Date (Confirm & Deduct), and clean single-modal switching.`,
-        `• Reports (CHO Daily RIS) — Completed Other Programs are now included on the CHO tab with the Program Name in the AREA column.`,
+        `• Notifications — Permanently fixed ghost Low/Critical Stock alerts when adding new stock batches.`,
+        `• Registration — Added 6-digit Gmail OTP verification for Gmail + Password signups so mistyped or non-existent Gmail addresses are caught before account creation.`,
+        `• Profile Settings — Verified Gmail + Password accounts now accurately display Verified & Linked with Update Gmail.`,
+        `• Password Reset — Added pre-send Gmail & active-account validation, fixed recovery token double-verification, and added automatic desktop confirmation when password reset completes in the browser.`,
+        `• Software Updates — Added automatic What's New update popup on the Login screen with Update Later and Download & Install options.`,
       ].join("\n"),
       pub_date: new Date().toISOString(),
       platforms: {

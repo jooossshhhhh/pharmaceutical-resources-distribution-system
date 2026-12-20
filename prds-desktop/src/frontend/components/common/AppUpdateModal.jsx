@@ -94,9 +94,14 @@ function ReleaseNotesList({ notes, fallbackText = "Performance enhancements, bug
   );
 }
 
-export default function AppUpdateModal({ isOpen, onClose, initialCheck = true }) {
+export default function AppUpdateModal({
+  isOpen,
+  onClose,
+  initialCheck = true,
+  preloadedUpdate = null,
+}) {
   const [status, setStatus] = useState("checking"); // 'checking' | 'up_to_date' | 'update_available' | 'downloading' | 'ready_to_restart' | 'error'
-  const [currentVersion, setCurrentVersion] = useState("1.3.0");
+  const [currentVersion, setCurrentVersion] = useState("1.3.5");
   const [newVersion, setNewVersion] = useState(null);
   const [releaseDate, setReleaseDate] = useState("");
   const [releaseNotes, setReleaseNotes] = useState("");
@@ -149,7 +154,22 @@ export default function AppUpdateModal({ isOpen, onClose, initialCheck = true })
   useEffect(() => {
     const timer = setTimeout(() => {
       if (isOpen) {
-        if (initialCheck) {
+        if (
+          preloadedUpdate?.available &&
+          preloadedUpdate?.rawUpdate &&
+          statusRef.current !== "downloading" &&
+          statusRef.current !== "ready_to_restart"
+        ) {
+          if (preloadedUpdate.currentVersion) {
+            setCurrentVersion(preloadedUpdate.currentVersion);
+          }
+          setNewVersion(preloadedUpdate.newVersion || null);
+          setReleaseDate(preloadedUpdate.releaseDate || "");
+          setReleaseNotes(preloadedUpdate.releaseNotes || "");
+          setRawUpdate(preloadedUpdate.rawUpdate);
+          setErrorMessage("");
+          setStatus("update_available");
+        } else if (initialCheck && statusRef.current !== "downloading") {
           runUpdateCheck();
         }
       } else if (statusRef.current !== "downloading") {
@@ -158,7 +178,7 @@ export default function AppUpdateModal({ isOpen, onClose, initialCheck = true })
       }
     }, 0);
     return () => clearTimeout(timer);
-  }, [isOpen, initialCheck, runUpdateCheck]);
+  }, [isOpen, initialCheck, preloadedUpdate, runUpdateCheck]);
 
   if (!isOpen) return null;
 
@@ -471,7 +491,7 @@ export default function AppUpdateModal({ isOpen, onClose, initialCheck = true })
                   onClick={onClose}
                   className="h-9 rounded-xl border border-[#d8dadc] bg-white px-4 text-xs font-bold text-[#42474e] hover:bg-[#f1f3f5] transition cursor-pointer"
                 >
-                  Later
+                  Update Later
                 </button>
                 <button
                   type="button"

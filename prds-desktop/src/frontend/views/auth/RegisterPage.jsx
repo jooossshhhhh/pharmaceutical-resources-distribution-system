@@ -37,6 +37,11 @@ import {
   updateUserPassword,
 } from "@backend/services/auth/authService";
 import {
+  OTP_CHANNELS,
+  OTP_PURPOSES,
+  setPendingOtp,
+} from "@backend/services/auth/pendingPhoneOtpStore";
+import {
   createGoogleProfile,
   getProfileByIdForRegistration,
 } from "@backend/services/auth/profileService";
@@ -324,6 +329,31 @@ export default function RegisterPage() {
 
       if (signUpError) {
         throw signUpError;
+      }
+
+      // Supabase returns an empty identities array when the email is already registered & confirmed.
+      if (Array.isArray(signUpData?.user?.identities) && signUpData.user.identities.length === 0) {
+        throw new Error("This Gmail address is already registered. Please log in instead.");
+      }
+
+      // When Confirm Email is enabled in Supabase, no active session is issued yet —
+      // require 6-digit Gmail OTP verification before creating the profile row.
+      if (!signUpData?.session) {
+        setPendingOtp({
+          channel: OTP_CHANNELS.EMAIL,
+          email: cleanEmail,
+          purpose: OTP_PURPOSES.REGISTRATION,
+          registrationProfile: {
+            email: cleanEmail,
+            facilityId: facilityIdValue,
+            firstName: sanitizedFirstName,
+            lastName: sanitizedLastName,
+            phoneNumber: normalizedPhoneNumber,
+            role: roleValue,
+          },
+        });
+        navigate("/otp-verification", { replace: true });
+        return;
       }
 
       if (signUpData?.user?.id) {
