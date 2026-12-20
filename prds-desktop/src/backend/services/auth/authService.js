@@ -125,6 +125,48 @@ export const sendEmailOtp = async (
   return data;
 };
 
+export const checkPasswordResetEligibility = async (email) => {
+  const cleanEmail = String(email || "").trim().toLowerCase();
+  if (!cleanEmail) {
+    return "NOT_FOUND";
+  }
+
+  const { data, error } = await supabaseAuth.rpc("check_password_reset_eligibility", {
+    p_email: cleanEmail,
+  });
+
+  if (error) {
+    // If the RPC has not yet been deployed to an environment, allow the fallback flow
+    const msg = String(error?.message || "").toLowerCase();
+    if (error?.code === "PGRST202" || msg.includes("could not find the function")) {
+      return "ELIGIBLE";
+    }
+    throw error;
+  }
+
+  return typeof data === "string" ? data.toUpperCase() : "NOT_FOUND";
+};
+
+export const checkPasswordResetCompleted = async (email, requestedAtIso) => {
+  const cleanEmail = String(email || "").trim().toLowerCase();
+  if (!cleanEmail || !requestedAtIso) {
+    return false;
+  }
+
+  try {
+    const { data, error } = await supabaseAuth.rpc("check_password_reset_completed", {
+      p_email: cleanEmail,
+      p_requested_at: requestedAtIso,
+    });
+    if (error) {
+      return false;
+    }
+    return Boolean(data);
+  } catch {
+    return false;
+  }
+};
+
 export const sendPasswordResetEmail = async (email) => {
   const publicBaseUrl = (import.meta.env.VITE_PUBLIC_SITE_URL || window.location.origin).replace(/\/+$/, "");
   const redirectTo = `${publicBaseUrl}/reset-password`;
@@ -281,12 +323,13 @@ export const verifyPhoneOtp = async ({
 
 export const verifyEmailOtp = async ({
   email,
+  type = "email",
   verificationCode,
 }) => {
   const { data, error } = await supabaseAuth.auth.verifyOtp({
     email: (email || "").trim().toLowerCase(),
     token: (verificationCode || "").trim(),
-    type: "email",
+    type,
   });
 
   if (error) {
@@ -300,7 +343,23 @@ export const verifyEmailOtp = async ({
     data.user.last_sign_in_at = now;
   }
   await syncTerminalPasscodeFromAuth(data);
-  await recordAuthActivity("User Signed In");
+  if (type !== "signup") {
+    await recordAuthActivity("User Signed In");
+  }
+  return data;
+};
+
+export const resendSignupEmailOtp = async (email) => {
+  const cleanEmail = (email || "").trim().toLowerCase();
+  const { data, error } = await supabaseAuth.auth.resend({
+    email: cleanEmail,
+    type: "signup",
+  });
+
+  if (error) {
+    throw error;
+  }
+
   return data;
 };
 
@@ -349,6 +408,9 @@ export const resendPhoneChangeOtp = async (phoneNumber) => {
 export const updateUserPassword = async (password) => {
   const { data, error } = await supabaseAuth.auth.updateUser({
     password,
+    data: {
+      password_reset_completed_at: new Date().toISOString(),
+    },
   });
 
   if (error) {

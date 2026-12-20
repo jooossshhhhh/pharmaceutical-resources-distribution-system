@@ -98,7 +98,15 @@ export default function ProfileSettingsModule() {
     identities: authIdentities,
     profileEmail: profile?.email || "",
   });
-  const hasGmailLogin = !!googleIdentity && !!linkedGmailEmail;
+  const confirmedAuthEmail =
+    authUser?.email_confirmed_at || supabaseUser?.email_confirmed_at
+      ? String(authUser?.email || supabaseUser?.email || profile?.email || "")
+          .trim()
+          .toLowerCase()
+      : "";
+  const hasVerifiedEmailGmail = confirmedAuthEmail.endsWith("@gmail.com");
+  const hasGmailLogin =
+    (!!googleIdentity && !!linkedGmailEmail) || hasVerifiedEmailGmail;
   const loginMethodAction = getLoginMethodAction({ hasGmailLogin });
   const hasPasscodeActive = Boolean(
     profile?.has_passcode ||

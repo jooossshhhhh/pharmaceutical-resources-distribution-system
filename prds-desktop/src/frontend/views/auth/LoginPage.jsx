@@ -74,11 +74,25 @@ export default function LoginPage() {
   const [, setFailedLoginAttempts] = useState(0);
   const [lockoutRemainingSeconds, setLockoutRemainingSeconds] = useState(0);
   const [isUpdateModalOpen, setIsUpdateModalOpen] = useState(false);
-  const [appVersion, setAppVersion] = useState("1.3.0");
+  const [appVersion, setAppVersion] = useState("1.3.5");
   const [pendingUpdateInfo, setPendingUpdateInfo] = useState(() =>
     typeof window !== "undefined" ? window.__PRDS_PENDING_UPDATE__ || null : null
   );
   const canShowDesktopUpdater = isTauriEnvironment() || import.meta.env.DEV;
+  const DISMISSED_UPDATE_SESSION_KEY = "prds_dismissed_login_update_version";
+
+  const maybeAutoOpenUpdateModal = (updateInfo) => {
+    if (!updateInfo?.available || !updateInfo?.newVersion) return;
+    try {
+      const dismissedVersion = window.sessionStorage.getItem(DISMISSED_UPDATE_SESSION_KEY);
+      if (dismissedVersion === String(updateInfo.newVersion)) {
+        return;
+      }
+    } catch {
+      // ignore sessionStorage errors
+    }
+    setIsUpdateModalOpen(true);
+  };
 
   useEffect(() => {
     if (!canShowDesktopUpdater) return undefined;
@@ -90,12 +104,17 @@ export default function LoginPage() {
       })
       .catch(() => {});
 
-    initBackgroundUpdateCheck(3000);
+    initBackgroundUpdateCheck(1500);
+
+    if (typeof window !== "undefined" && window.__PRDS_PENDING_UPDATE__?.available) {
+      maybeAutoOpenUpdateModal(window.__PRDS_PENDING_UPDATE__);
+    }
 
     const handleUpdateAvailable = (event) => {
       if (!active) return;
       if (event?.detail?.available) {
         setPendingUpdateInfo(event.detail);
+        maybeAutoOpenUpdateModal(event.detail);
       }
     };
 
@@ -1173,8 +1192,21 @@ export default function LoginPage() {
       {canShowDesktopUpdater && (
         <AppUpdateModal
           isOpen={isUpdateModalOpen}
-          onClose={() => setIsUpdateModalOpen(false)}
+          onClose={() => {
+            if (pendingUpdateInfo?.available && pendingUpdateInfo?.newVersion) {
+              try {
+                window.sessionStorage.setItem(
+                  DISMISSED_UPDATE_SESSION_KEY,
+                  String(pendingUpdateInfo.newVersion)
+                );
+              } catch {
+                // ignore sessionStorage errors
+              }
+            }
+            setIsUpdateModalOpen(false);
+          }}
           initialCheck={true}
+          preloadedUpdate={pendingUpdateInfo}
         />
       )}
     </div>

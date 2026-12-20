@@ -23,6 +23,18 @@ import {
 } from "lucide-react";
 import prdsEmblem from "@frontend/assets/prds-emblem.svg";
 
+// Deduplicate single-use token_hash / PKCE code verification across React StrictMode
+// double-mounts so the second mount awaits the same promise instead of re-consuming
+// an already-used recovery token and falsely showing "Reset Link Expired".
+const recoveryVerificationCache = new Map();
+
+const verifyRecoveryTokenOnce = (cacheKey, verifier) => {
+  if (!recoveryVerificationCache.has(cacheKey)) {
+    recoveryVerificationCache.set(cacheKey, Promise.resolve().then(verifier));
+  }
+  return recoveryVerificationCache.get(cacheKey);
+};
+
 export default function ForgotPassword() {
   const navigate = useNavigate();
   const location = useLocation();
@@ -80,12 +92,15 @@ export default function ForgotPassword() {
         const searchParams = new URLSearchParams(window.location.search);
         const hashParams = new URLSearchParams(window.location.hash.replace(/^#/, ""));
 
-        // 1. If PKCE code is in query params (?code=...), exchange it for a recovery session
+        // 1. If PKCE code is in query params (?code=...), exchange it once for a recovery session
         const code = searchParams.get("code");
         if (code) {
-          const { data, error } = await supabaseAuth.auth.exchangeCodeForSession(code);
+          const { data, error } = await verifyRecoveryTokenOnce(`code:${code}`, () =>
+            supabaseAuth.auth.exchangeCodeForSession(code)
+          );
           if (!error && data?.session && isMounted) {
             setHasRecoverySession(true);
+            setUrlError("");
           } else if (error && isMounted) {
             const msg = String(error?.message || "").toLowerCase();
             if (msg.includes("expired") || msg.includes("invalid") || error?.code === "otp_expired") {
@@ -94,16 +109,21 @@ export default function ForgotPassword() {
           }
         }
 
-        // 2. If token_hash is in query params (?token_hash=...), verify OTP for recovery
+        // 2. If token_hash is in query params (?token_hash=...), verify OTP once for recovery
         const tokenHash = searchParams.get("token_hash");
         const type = searchParams.get("type") || "recovery";
         if (tokenHash) {
-          const { data, error } = await supabaseAuth.auth.verifyOtp({
-            token_hash: tokenHash,
-            type,
-          });
+          const { data, error } = await verifyRecoveryTokenOnce(
+            `token_hash:${type}:${tokenHash}`,
+            () =>
+              supabaseAuth.auth.verifyOtp({
+                token_hash: tokenHash,
+                type,
+              })
+          );
           if (!error && data?.session && isMounted) {
             setHasRecoverySession(true);
+            setUrlError("");
           } else if (error && isMounted) {
             const msg = String(error?.message || "").toLowerCase();
             if (msg.includes("expired") || msg.includes("invalid") || error?.code === "otp_expired") {

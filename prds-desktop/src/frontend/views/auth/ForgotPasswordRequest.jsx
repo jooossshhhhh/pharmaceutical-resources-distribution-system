@@ -3,6 +3,8 @@ import { Link, useNavigate } from "react-router-dom";
 import { ArrowLeft, Mail, CheckCircle2, Monitor } from "lucide-react";
 
 import {
+  checkPasswordResetCompleted,
+  checkPasswordResetEligibility,
   getAuthErrorMessage,
   sendPasswordResetEmail,
 } from "@backend/services/auth/authService";
@@ -36,12 +38,12 @@ const readStoredCooldown = () => {
   }
 };
 
-const writeStoredCooldown = (email, expiresAt) => {
+const writeStoredCooldown = (email, expiresAt, requestedAt) => {
   try {
     if (typeof window === "undefined") return;
     window.localStorage.setItem(
       COOLDOWN_STORAGE_KEY,
-      JSON.stringify({ email, expiresAt })
+      JSON.stringify({ email, expiresAt, requestedAt })
     );
   } catch {
     // ignore storage errors
@@ -66,7 +68,11 @@ export default function ForgotPasswordRequest() {
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [errorMessage, setErrorMessage] = useState("");
   const [sentEmail, setSentEmail] = useState(initialCooldown?.email || "");
+  const [requestedAtIso, setRequestedAtIso] = useState(
+    initialCooldown?.requestedAt || ""
+  );
   const [expiresAt, setExpiresAt] = useState(initialCooldown?.expiresAt || 0);
+  const [isResetCompleted, setIsResetCompleted] = useState(false);
   const [remainingSeconds, setRemainingSeconds] = useState(() =>
     initialCooldown?.expiresAt
       ? Math.max(0, Math.ceil((initialCooldown.expiresAt - Date.now()) / 1000))
@@ -90,7 +96,7 @@ export default function ForgotPasswordRequest() {
 
   // Exact wall-clock countdown synced to 2-minute (120s) Supabase link expiry
   useEffect(() => {
-    if (!expiresAt) {
+    if (!expiresAt || isResetCompleted) {
       return undefined;
     }
 
@@ -102,16 +108,65 @@ export default function ForgotPasswordRequest() {
       }
     }, 500);
     return () => clearInterval(timer);
-  }, [expiresAt]);
+  }, [expiresAt, isResetCompleted]);
+
+  // Detect when the user completes the password reset in their external browser
+  useEffect(() => {
+    if (!sentEmail || !requestedAtIso || isResetCompleted) {
+      return undefined;
+    }
+
+    let cancelled = false;
+    let isChecking = false;
+
+    const verifyCompletion = async () => {
+      if (cancelled || isChecking) return;
+      isChecking = true;
+      try {
+        const done = await checkPasswordResetCompleted(sentEmail, requestedAtIso);
+        if (!cancelled && done) {
+          clearStoredCooldown();
+          setExpiresAt(0);
+          setRemainingSeconds(0);
+          setIsResetCompleted(true);
+        }
+      } finally {
+        isChecking = false;
+      }
+    };
+
+    const handleVisibilityOrFocus = () => {
+      if (typeof document === "undefined" || document.visibilityState === "visible") {
+        void verifyCompletion();
+      }
+    };
+
+    void verifyCompletion();
+    const intervalId = window.setInterval(() => {
+      void verifyCompletion();
+    }, 4000);
+    window.addEventListener("focus", handleVisibilityOrFocus);
+    document.addEventListener("visibilitychange", handleVisibilityOrFocus);
+
+    return () => {
+      cancelled = true;
+      window.clearInterval(intervalId);
+      window.removeEventListener("focus", handleVisibilityOrFocus);
+      document.removeEventListener("visibilitychange", handleVisibilityOrFocus);
+    };
+  }, [sentEmail, requestedAtIso, isResetCompleted]);
 
   const startTwoMinuteWindow = (email, startedAtMs = Date.now()) => {
     const nextExpiresAt = startedAtMs + RESET_LINK_LIFETIME_SECONDS * 1000;
+    const requestedIso = new Date(startedAtMs).toISOString();
+    setIsResetCompleted(false);
     setSentEmail(email);
+    setRequestedAtIso(requestedIso);
     setExpiresAt(nextExpiresAt);
     setRemainingSeconds(
       Math.max(0, Math.ceil((nextExpiresAt - Date.now()) / 1000))
     );
-    writeStoredCooldown(email, nextExpiresAt);
+    writeStoredCooldown(email, nextExpiresAt, requestedIso);
   };
 
   // Production Website Guard: requesting reset links is only available in PRDS Desktop
@@ -171,6 +226,26 @@ export default function ForgotPasswordRequest() {
     setIsSubmitting(true);
     const requestStartedAt = Date.now();
     try {
+      const eligibility = await checkPasswordResetEligibility(clean);
+      if (eligibility === "NOT_FOUND") {
+        setErrorMessage(
+          "No registered PRDS account was found for this Gmail address. Please check your spelling or register an account first."
+        );
+        return;
+      }
+      if (eligibility === "PENDING") {
+        setErrorMessage(
+          "This account is still pending CHO administrator approval and cannot reset its password yet."
+        );
+        return;
+      }
+      if (eligibility !== "ELIGIBLE") {
+        setErrorMessage(
+          "This account is currently inactive. Please contact the City Health Office administrator."
+        );
+        return;
+      }
+
       await sendPasswordResetEmail(clean);
       startTwoMinuteWindow(clean, requestStartedAt);
     } catch (err) {
@@ -194,6 +269,44 @@ export default function ForgotPasswordRequest() {
       setIsSubmitting(false);
     }
   };
+
+  // Case 0: Password Reset Completed in Browser
+  if (isResetCompleted && sentEmail) {
+    return (
+      <div className="flex min-h-screen w-full items-center justify-center bg-[#E5EFF1]/60 px-4 py-8 sm:px-6">
+        <div className="w-full max-w-md rounded-2xl border border-[#CFDDE0] bg-[#F9FBFB] p-6 shadow-xl shadow-slate-200/50 sm:p-8 md:p-9 text-center">
+          <img
+            src={prdsEmblem}
+            alt="PRDS Logo"
+            className="mx-auto mb-3.5 h-8 sm:h-9 w-auto object-contain"
+          />
+          <div className="mx-auto mb-4 flex h-14 w-14 items-center justify-center rounded-full bg-emerald-100 text-emerald-700">
+            <CheckCircle2 className="h-8 w-8 text-emerald-600" />
+          </div>
+
+          <h2 className="text-2xl font-black tracking-tight text-[#1B2B30]">
+            Password Reset Successful
+          </h2>
+
+          <p className="mt-2 text-xs sm:text-sm text-[#5B7077] leading-relaxed">
+            Your password for{" "}
+            <strong className="font-bold text-[#1B2B30]">{sentEmail}</strong>{" "}
+            has been updated. You can now sign in with your new password.
+          </p>
+
+          <div className="mt-6">
+            <Link
+              to="/"
+              replace
+              className="inline-flex w-full items-center justify-center gap-2 rounded-xl bg-[#1F4E5A] py-3 text-sm font-bold text-white shadow-sm transition hover:bg-[#173c46]"
+            >
+              Proceed to Log In
+            </Link>
+          </div>
+        </div>
+      </div>
+    );
+  }
 
   // Case 1: Email Reset Link Sent
   if (sentEmail) {
@@ -254,6 +367,8 @@ export default function ForgotPasswordRequest() {
               type="button"
               onClick={() => {
                 setSentEmail("");
+                setRequestedAtIso("");
+                setIsResetCompleted(false);
                 setExpiresAt(0);
                 setRemainingSeconds(0);
                 clearStoredCooldown();

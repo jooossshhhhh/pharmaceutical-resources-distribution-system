@@ -7,9 +7,16 @@
 
 import { isTauriEnvironment } from "../database/sqliteClient.js";
 
-const DEFAULT_FALLBACK_VERSION = "1.3.0";
+const DEFAULT_FALLBACK_VERSION = "1.3.5";
 
 export const RELEASE_NOTES_BY_VERSION = {
+  "1.3.5": [
+    "Notifications — Permanently fixed ghost Low/Critical Stock alerts when adding new stock batches.",
+    "Registration — Added 6-digit Gmail OTP verification for Gmail + Password signups so mistyped or non-existent Gmail addresses are caught before account creation.",
+    "Profile Settings — Verified Gmail + Password accounts now accurately display Verified & Linked with Update Gmail.",
+    "Password Reset — Added pre-send Gmail & active-account validation, fixed recovery token double-verification, and added automatic desktop confirmation when password reset completes in the browser.",
+    "Software Updates — Added automatic What's New update popup on the Login screen with Update Later and Download & Install options.",
+  ],
   "1.3.0": [
     "Dispensing — Dedicated Record Backlog modal in Dispensing History with past-date entry, keyboard patient search, and fast Save & Add Next batch mode (daily New Dispensing stays untouched).",
     "Medicine Requests — Added CHO Completion Date backlogging, fixed leading-zero Release Quantity input, and updated Completed/Approved date headers.",
